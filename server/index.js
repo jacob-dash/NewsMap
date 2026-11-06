@@ -1,9 +1,10 @@
+import './log.js';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, DATA_DIR } from './config.js';
-import { store } from './store.js';
+import { store, searchArchive } from './store.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, CATEGORIES } from './triage.js';
 import { streamAnswer } from './ask.js';
@@ -21,6 +22,35 @@ app.use(express.static(path.join(here, '..', 'public'), { etag: false, maxAge: 0
 // Admin page (pipeline, models, traffic, elections, sources). The page is static; everything it shows comes from
 // login-protected endpoints.
 app.get('/admin', (_req, res) => res.sendFile(path.join(here, '..', 'public', 'admin.html')));
+// Shareable event link: /e/<id> serves the map with the event focused, with title tags for link previews.
+const indexHtml = fs.readFileSync(path.join(here, '..', 'public', 'index.html'), 'utf8');
+const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+app.get('/e/:id', (req, res) => {
+  const id = String(req.params.id).slice(0, 40);
+  const ev = store.events.get(id) || searchArchive({ id, limit: 1 })[0];
+  const title = ev ? ev.headline : 'News';
+  const desc = ev ? `${ev.summary || ''} ${ev.place ? `(${ev.place}${ev.country && ev.country !== ev.place ? `, ${ev.country}` : ''})` : ''}`.trim() : 'Live world news map';
+  const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${config.publicUrl}/e/${id}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
+  // Relative asset paths become absolute so they resolve from /e/<id>.
+  res.type('html').send(indexHtml.replace('<title>News</title>', `<title>${escHtml(title)}</title>${meta}`).replace(/(href|src)="([^"/:#][^":]*)"/g, '$1="/$2"'));
+});
+// Liveness for an uptime probe: 200 while sources are being polled and triage is keeping up, 503 otherwise.
+app.get('/api/health', (_req, res) => {
+  const t = triageStatus();
+  const lastPoll = sourceSummary().lastPollAt;
+  const stale = (iso, mins) => !iso || Date.now() - Date.parse(iso) > mins * 60_000;
+  const problems = [];
+  if (stale(lastPoll, 15)) problems.push('no source polled in 15 min');
+  if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt, 30)) problems.push('triage has not run in 30 min');
+  if (t.mode === 'heuristic' && config.apiKey) problems.push(t.reason);
+  res.status(problems.length ? 503 : 200).json({ ok: !problems.length, problems, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() });
+});
+// Past events (older than the live window) from data/archive: ?q=words&from=YYYY-MM-DD&to=YYYY-MM-DD&id=ev_x&limit=200
+app.get('/api/archive', (req, res) => {
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+  res.json({ events: searchArchive({ q: String(req.query.q || '').slice(0, 200), from: day(req.query.from), to: day(req.query.to), id: String(req.query.id || '').slice(0, 40), limit }), now: new Date().toISOString() });
+});
 app.post('/api/login', login);
 app.post('/api/logout', logout);
 app.get('/api/me', me);

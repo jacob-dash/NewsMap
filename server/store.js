@@ -6,9 +6,54 @@ import { tokens, jaccard, hoursAgo, haversineKm } from './util.js';
 import { translate } from './translate.js';
 
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const ARCHIVE_DIR = path.join(DATA_DIR, 'archive');
+
+// Events that age out of the live store are appended to data/archive/YYYY-MM-DD.jsonl (the day they started), so the
+// map can search past days and a pin's link keeps working. One line per event, trimmed to what the page shows.
+function archive(events) {
+  try {
+    fs.mkdirSync(ARCHIVE_DIR, { recursive: true });
+    const byDay = new Map();
+    for (const e of events) {
+      const day = String(e.firstSeen || e.lastUpdate).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+      const slim = { ...e, sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
+      (byDay.get(day) || byDay.set(day, []).get(day)).push(JSON.stringify(slim));
+    }
+    for (const [day, lines] of byDay) fs.appendFileSync(path.join(ARCHIVE_DIR, `${day}.jsonl`), lines.join('\n') + '\n');
+    // Keep ARCHIVE_DAYS of history.
+    const keep = config.archiveDays;
+    for (const f of fs.readdirSync(ARCHIVE_DIR)) if (/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f) && f.slice(0, 10) < new Date(Date.now() - keep * 86400_000).toISOString().slice(0, 10)) fs.unlinkSync(path.join(ARCHIVE_DIR, f));
+  } catch (e) { console.error('[store] archive', e.message); }
+}
+
+// Search the archive: free text over headline, summary, place and country; optional day range (inclusive, UTC) and
+// a single event id. Files are read newest first until `limit` hits are found; a month of days is a few MB.
+export function searchArchive({ q = '', from = '', to = '', id = '', limit = 200 } = {}) {
+  const out = [];
+  let files = [];
+  try { files = fs.readdirSync(ARCHIVE_DIR).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse(); } catch { return out; }
+  const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+  for (const f of files) {
+    const day = f.slice(0, 10);
+    if ((from && day < from) || (to && day > to)) continue;
+    let text = '';
+    try { text = fs.readFileSync(path.join(ARCHIVE_DIR, f), 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      if (id && !line.includes(`"id":"${id}"`)) continue;
+      let e; try { e = JSON.parse(line); } catch { continue; }
+      if (id && e.id !== id) continue;
+      if (terms.length) { const hay = `${e.headline} ${e.summary || ''} ${e.place || ''} ${e.country || ''} ${e.category}`.toLowerCase(); if (!terms.every((t) => hay.includes(t))) continue; }
+      out.push(e);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
 
 // Wide-net items (cheap model, pre-filtered, capped): low-trust tier 3/4 sources and the Google News country editions.
-const isWideItem = (it) => !it.direct && (it.trust || 1) <= 1 && ((it.tier || 1) >= 3 || /^gn:/.test(it.sourceId || ''));
+export const isWideItem = (it) => !it.direct && (it.trust || 1) <= 1 && ((it.tier || 1) >= 3 || /^gn:/.test(it.sourceId || ''));
 
 // Two clocks per event. `lastUpdate` is the last development (the event was created, or the desk gave it a new
 // headline): it orders the feed and drives "just now". `lastSeen` is the last attached source of any kind: it keeps the
@@ -51,6 +96,9 @@ class Store extends EventEmitter {
         this.events.set(e.id, e);
       }
       for (const [k, v] of s.seen || []) this.seen.set(k, v);
+      // Per-source yield counters (items sent on, items that became or joined an event) survive restarts; the poll
+      // state does not, so a feed starts "pending" again but keeps its record.
+      for (const [id, h] of s.sourceHealth || []) this.sourceHealth.set(id, { ok: 0, fail: 0, items: h.items || 0, shown: h.shown || 0 });
       // Re-split persisted queues so wide-net items never end up on the main model after a restart.
       const all = [...(Array.isArray(s.queue) ? s.queue : []), ...(Array.isArray(s.wideQueue) ? s.wideQueue : [])];
       this.queue = all.filter((it) => !isWideItem(it));
@@ -66,16 +114,28 @@ class Store extends EventEmitter {
     if (!this.dirty) return;
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = STATE_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], seen: [...this.seen.entries()], queue: this.queue, wideQueue: this.wideQueue.slice(-5000), candidates: this.candidates }));
+    const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
+    fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], seen: [...this.seen.entries()], queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
     fs.renameSync(tmp, STATE_FILE);
     this.dirty = false;
   }
 
   prune() {
     const cutoff = hoursAgo(config.maxAgeHours);
-    for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); this.dirty = true; }
+    const gone = [];
+    for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); gone.push(e); this.dirty = true; }
+    if (gone.length) archive(gone);
     const seenCutoff = hoursAgo(config.maxAgeHours * 2);
     for (const [id, ts] of this.seen) if (ts < seenCutoff) this.seen.delete(id);
+  }
+
+  // Yield bookkeeping per source: `items` = items that entered the queues, `shown` = items that became an event or
+  // joined one. A wide-net feed with hundreds of items and nothing shown is polled less often and ranked lower.
+  creditSource(sourceId) {
+    if (!sourceId) return;
+    const h = this.sourceHealth.get(sourceId) || { ok: 0, fail: 0 };
+    h.shown = (h.shown || 0) + 1; h.quiet = false;
+    this.sourceHealth.set(sourceId, h);
   }
 
   hasSeen(id) { return this.seen.has(id); }
@@ -203,6 +263,7 @@ class Store extends EventEmitter {
     if (event.sources.some((s) => s.url === item.url || s.sourceId === item.sourceId && s.title === item.title)) return event;
     const src = { sourceId: item.sourceId, name: item.source, title: item.title, url: item.url, ts: item.ts, trust: item.trust, kind: item.kind, country: item.sourceCountry, lang: item.lang || '' };
     event.sources.push(src);
+    this.creditSource(item.sourceId);
     translate(src.title, src.lang, (en) => { src.titleEn = en; this.dirty = true; this.emit('event.update', event); });
     event.sourceCount = new Set(event.sources.map((s) => s.sourceId)).size;
     const now = new Date().toISOString();

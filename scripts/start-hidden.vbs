@@ -6,7 +6,8 @@ Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 root = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
 sh.CurrentDirectory = root
-cmd = "cmd.exe /c ""(if exist data\server.log move /y data\server.log data\server.prev.log >nul) & node server\index.js > data\server.log 2>&1"""
+' The server writes its own daily logs to data\logs (see server/log.js); NM_QUIET_STDOUT keeps server.log to startup errors.
+cmd = "cmd.exe /c ""(if exist data\server.log move /y data\server.log data\server.prev.log >nul) & set NM_QUIET_STDOUT=1& node server\index.js > data\server.log 2>&1"""
 Do
   rc = sh.Run(cmd, 0, True)
   WScript.Sleep 10000

@@ -51,6 +51,9 @@ export const config = {
   minScore: Math.max(0, Math.min(100, num(process.env.MIN_SCORE, 55))),
   bootstrapHours: num(process.env.BOOTSTRAP_HOURS, 6),
   maxAgeHours: num(process.env.MAX_AGE_HOURS, 72),
+  // Events older than MAX_AGE_HOURS move to data/archive/<day>.jsonl, searchable from the map ("older" window) and by
+  // event link, for this many days.
+  archiveDays: num(process.env.ARCHIVE_DAYS, 60),
   includeRssDirectory: (process.env.INCLUDE_RSS_DIRECTORY ?? 'true') !== 'false',
   // Poll intervals per tier (ms). Tier 1 = breaking/wire, 2 = major outlets, 3 = wide net.
   pollIntervals: { 1: 60_000, 2: 180_000, 3: 600_000, 4: num(process.env.TIER4_MINUTES, 30) * 60_000 },

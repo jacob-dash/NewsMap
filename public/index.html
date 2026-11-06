@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>News</title>
+<meta name="theme-color" content="#1b1a18" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="News" />
+<link rel="icon" href="favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" crossorigin="anonymous" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="map"></div>
+
+<aside id="feed">
+  <button class="sheet-handle" id="sheetHandle" aria-label="Expand or collapse the feed"><i></i></button>
+  <div class="panel-tools">
+    <a class="brand" href="/admin" title="Admin">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path class="arc2" d="M16.31 0.49A11 11 0 0 1 20.62 6.65"/><path class="arc1" d="M14.59 2.95A8 8 0 0 1 17.73 7.43"/><path class="pin" d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z"/><circle class="hole" cx="10" cy="9.5" r="2.6"/></svg>
+    </a>
+    <div class="search-wrap">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+      <input id="search" type="search" placeholder="Search headlines, places" autocomplete="off" />
+    </div>
+    <button id="askBtn" class="btn" title="Ask the desk about today's news (press /)">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg><span>Ask</span>
+    </button>
+    <select id="window" title="Time window">
+      <option value="1">1h</option>
+      <option value="3">3h</option>
+      <option value="6">6h</option>
+      <option value="12">12h</option>
+      <option value="24" selected>24h</option>
+      <option value="72">72h</option>
+    </select>
+    <label class="sev" title="Minimum severity">sev <input id="minSev" type="range" min="1" max="5" value="1" /><span id="minSevVal">1</span></label>
+  </div>
+
+  <div class="feed-head" id="feedHead">
+    <span class="feed-title">Live feed <span id="feedMeta" class="count"></span></span>
+    <span class="chip bad hidden" id="liveDot">offline</span>
+    <span class="chip warn hidden" id="aiWarn"></span>
+    <button id="newBanner" class="hidden"><span id="newCount">0</span> new ↑</button>
+  </div>
+  <div id="feedList"></div>
+</aside>
+
+<div id="legend">
+  <div class="legend-head">
+    <span class="legend-title">Layers</span>
+    <span class="legend-actions"><button id="legendAll" class="link">all</button><span class="sep">·</span><button id="legendNone" class="link">none</button></span>
+    <button id="legendToggle" aria-label="Collapse layers panel" title="Collapse"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+  </div>
+  <div class="legend-body">
+    <div class="legend-sub">Events</div>
+    <div id="legendItems" class="chips"></div>
+    <div class="legend-sub">Happenings</div>
+    <div id="happeningItems" class="rows"></div>
+    <div id="barItems" class="rows"></div>
+    <div class="legend-sub">Elections</div>
+    <div id="electionItems" class="rows"></div>
+    <div class="legend-sub">Traffic</div>
+    <div id="trafficItems" class="rows"></div>
+    <div id="trafficNote"></div>
+  </div>
+</div>
+<div id="ttip" class="hidden"></div>
+
+<div id="credit" title="Map tiles © Esri (Esri, DeLorme, NAVTEQ) · Map data © OpenStreetMap contributors · Built with Leaflet">©</div>
+
+<section id="console" class="hidden" aria-label="Ask the desk">
+  <div class="con-head">
+    <span class="con-title">Ask the desk</span>
+    <span class="con-sub" id="conSub"></span>
+    <button class="link hidden" id="conOut" title="Sign out">sign out</button>
+    <button class="link" id="conClear" title="Clear conversation">clear</button>
+    <button class="icon" id="conClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
+  </div>
+  <div class="con-log" id="conLog">
+    <div class="con-intro">
+      <p>Questions are answered from the events currently on the map, in the selected time window. Nothing else.</p>
+      <div class="con-sugg">
+        <button data-q="Brief me on the last 6 hours. What matters most?">Brief me on the last 6 hours</button>
+        <button data-q="What is the most serious thing happening right now, and how confirmed is it?">Most serious thing right now</button>
+        <button data-q="What are Russia, China and Iran's official channels claiming today?">What are state channels claiming?</button>
+        <button data-q="List anything single-source or unconfirmed that I should watch.">What's unconfirmed?</button>
+      </div>
+    </div>
+  </div>
+  <div class="con-gate hidden" id="conGate">
+    <div class="gate-row">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <div><b>Sign in to ask</b><div class="gate-note" id="gateNote"></div></div>
+    </div>
+    <div class="oauth-row" id="gateOauth"></div>
+    <div class="gate-or hidden" id="gateOr"><span>or</span></div>
+    <form id="gateForm" autocomplete="off">
+      <input type="password" id="gatePw" placeholder="Password" autocomplete="current-password" required />
+      <button type="submit" class="btn primary">Sign in</button>
+    </form>
+    <div class="err" id="gateErr"></div>
+  </div>
+  <form class="con-input hidden" id="conForm">
+    <textarea id="conText" rows="1" placeholder="Ask about today's news…" autocomplete="off"></textarea>
+    <button type="submit" class="btn primary" id="conSend">Send</button>
+    <div class="con-hint">Enter to send · Shift+Enter for a new line · answers come from the events in the current window only</div>
+  </form>
+</section>
+
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" crossorigin="anonymous"></script>
+<script src="app.js"></script>
+<script src="traffic.js"></script>
+<script src="elections.js"></script>
+<script src="happenings.js"></script>
+<script>if (location.search.includes('perf=1')) { const s = document.createElement('script'); s.src = 'diag.js'; document.body.appendChild(s); }
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});</script>
+</body>
+</html>

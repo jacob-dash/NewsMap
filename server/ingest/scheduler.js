@@ -1,0 +1,110 @@
+// Polls every source on its tier interval, dedupes, and pushes new items onto the triage queue.
+import { config } from '../config.js';
+import { store } from '../store.js';
+import { allSources } from '../sources.js';
+import { FETCHERS } from './fetchers.js';
+import { pLimit, hoursAgo } from '../util.js';
+
+const limit = pLimit(config.fetchConcurrency);
+let sources = [];
+const nextPoll = new Map();
+const disabled = new Set();
+let firstRunCutoff = hoursAgo(config.bootstrapHours);
+let started = false;
+
+// Health state, from the counters: ok · hiccup (one failure after a run of successes; retried on the next poll) ·
+// failing (two or more in a row, or never worked yet) · dead (auto-disabled; re-tried once a day) · pending.
+export function stateOf(h) {
+  if (!h || (!h.ok && !h.fail)) return 'pending';
+  if (h.autoDisabled) return 'dead';
+  if (!h.error) return 'ok';
+  if (h.ok === 0) return (h.streak || 0) >= 3 ? 'dead' : 'failing';
+  return (h.streak || 0) <= 1 ? 'hiccup' : 'failing';
+}
+export function getSources() {
+  return sources.map((s) => { const h = store.sourceHealth.get(s.id) || null; return { ...s, enabled: !disabled.has(s.id), health: h, state: stateOf(h) }; });
+}
+export function sourceSummary() {
+  const out = { total: sources.length, enabled: 0, ok: 0, hiccup: 0, failing: 0, dead: 0, pending: 0 };
+  for (const s of sources) { if (!disabled.has(s.id)) out.enabled++; out[stateOf(store.sourceHealth.get(s.id))]++; }
+  return out;
+}
+export function setSourceEnabled(id, enabled) {
+  const h = store.sourceHealth.get(id);
+  if (enabled) { disabled.delete(id); if (h) { h.autoDisabled = false; h.streak = 0; } nextPoll.set(id, Date.now()); }
+  else { disabled.add(id); if (h) h.autoDisabled = false; } // a manual off is not revived automatically
+}
+// Poll one source right now (admin "retry"); an auto-disabled source gets another chance the same way.
+export function retrySource(id) {
+  const s = sources.find((x) => x.id === id); if (!s) return false;
+  const h = store.sourceHealth.get(id);
+  if (h?.autoDisabled) { h.autoDisabled = false; h.streak = 0; disabled.delete(id); }
+  if (disabled.has(id)) return false;
+  nextPoll.set(id, 0);
+  return true;
+}
+
+async function pollSource(s) {
+  const fetcher = FETCHERS[s.type];
+  if (!fetcher) return;
+  const t0 = Date.now();
+  try {
+    const items = await fetcher(s);
+    let fresh = 0;
+    const minTs = Math.max(firstRunCutoff, hoursAgo(config.maxAgeHours));
+    for (const it of items) {
+      if (store.hasSeen(it.id)) continue;
+      store.markSeen(it.id);
+      if (Date.parse(it.ts) < minTs) continue;
+      // Clamp future-dated items (bad clocks) to now.
+      if (Date.parse(it.ts) > Date.now() + 5 * 60_000) it.ts = new Date().toISOString();
+      it.tier = s.tier;
+      if (s.kind) it.kind = s.kind;
+      if (s.country) it.sourceCountry = s.country;
+      store.enqueue(it);
+      fresh++;
+    }
+    const h = store.sourceHealth.get(s.id) || { ok: 0, fail: 0 };
+    if (h.autoDisabled) { disabled.delete(s.id); console.log(`[scheduler] revived ${s.id}`); }
+    store.setSourceHealth(s.id, { ok: h.ok + 1, streak: 0, lastOk: new Date().toISOString(), lastCount: items.length, lastFresh: fresh, ms: Date.now() - t0, error: null, autoDisabled: false });
+  } catch (e) {
+    const h = store.sourceHealth.get(s.id) || { ok: 0, fail: 0, streak: 0 };
+    const fail = h.fail + 1, streak = (h.streak || 0) + 1;
+    const patch = { fail, streak, lastFail: new Date().toISOString(), error: String(e.message || e).replace(/\s+/g, ' ').slice(0, 200) };
+    // Give up on sources that never work (3 straight failures with no success ever) or that have been dead for a
+    // long stretch (40 straight failures). They stay listed as "dead", get one more try a day, and can be retried or
+    // re-enabled by hand from /admin.
+    if (h.autoDisabled || (h.ok === 0 && streak >= 3) || streak >= 40) { patch.autoDisabled = true; disabled.add(s.id); nextPoll.set(s.id, Date.now() + 86400_000); }
+    else nextPoll.set(s.id, Date.now() + Math.min(3600_000, config.pollIntervals[s.tier] * 2 ** Math.min(streak, 5))); // back off, doubling up to 1 h
+    store.setSourceHealth(s.id, patch);
+    return;
+  }
+  nextPoll.set(s.id, Date.now() + config.pollIntervals[s.tier]);
+}
+
+async function tick() {
+  const now = Date.now();
+  // Enabled sources that are due, plus auto-disabled ones whose daily re-check has come round.
+  const due = sources.filter((s) => (nextPoll.get(s.id) || 0) <= now && (!disabled.has(s.id) || store.sourceHealth.get(s.id)?.autoDisabled)).slice(0, 200);
+  // Mark as scheduled before awaiting so a slow tick doesn't double-poll.
+  for (const s of due) nextPoll.set(s.id, now + 3600_000);
+  await Promise.all(due.map((s) => limit(() => pollSource(s))));
+}
+
+export function startScheduler() {
+  if (started) return;
+  started = true;
+  sources = allSources();
+  // Spread initial polls: tier 1 immediately, others over the first minutes so we don't hammer everything at once.
+  // Tier 4 (the discovered wide net) is spread evenly over its whole interval so the load is flat, not bursty.
+  const t4 = sources.filter((s) => s.tier === 4);
+  let i = 0, j = 0;
+  for (const s of sources) {
+    const delay = s.tier === 1 ? (i++ % 10) * 500 : s.tier === 2 ? 5_000 + (i++ % 40) * 1_000 : s.tier === 3 ? 30_000 + (i++ % 300) * 1_000 : 60_000 + Math.floor((j++ / Math.max(1, t4.length)) * config.pollIntervals[4]);
+    nextPoll.set(s.id, Date.now() + delay);
+  }
+  const n = (t) => sources.filter((s) => s.tier === t).length;
+  console.log(`[scheduler] ${sources.length} sources (tier1=${n(1)}, tier2=${n(2)}, tier3=${n(3)}, tier4=${n(4)}; telegram=${sources.filter((s) => s.type === 'telegram').length})`);
+  const loop = async () => { try { await tick(); } catch (e) { console.error('[scheduler]', e); } setTimeout(loop, 3_000); };
+  loop();
+}

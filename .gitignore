@@ -18,3 +18,4 @@ data/*backup*/
 data/directories
 data/archive/
 data/watchlists.json
+data/logs/

@@ -1,0 +1,96 @@
+// All configuration comes from the environment (.env). Nothing is editable from the UI.
+import 'dotenv/config';
+import path from 'node:path';
+
+export const ROOT = path.resolve(process.cwd());
+export const DATA_DIR = path.join(ROOT, 'data');
+
+const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v != null ? n : d; };
+
+export const config = {
+  port: num(process.env.PORT, 3000),
+  apiKey: (process.env.ANTHROPIC_API_KEY || '').trim(),
+  // Protects the Ask console and the /admin page (pipeline, models, sources). Either a plain password, a scrypt hash
+  // made with `node scripts/hash-password.mjs` (so the secret is not in .env), or OAuth2 (Google / GitHub) with an
+  // allowlist of accounts. Nothing configured = Ask and /admin disabled.
+  adminPassword: (process.env.ADMIN_PASSWORD || '').trim(),
+  adminPasswordHash: (process.env.ADMIN_PASSWORD_HASH || '').trim(),
+  sessionSecret: (process.env.SESSION_SECRET || '').trim(),
+  sessionDays: num(process.env.SESSION_DAYS, 30),
+  // Where the app is reachable from a browser; OAuth redirect URIs are built from it.
+  publicUrl: (process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, ''),
+  oauth: {
+    google: { id: (process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GOOGLE_CLIENT_SECRET || '').trim() },
+    github: { id: (process.env.OAUTH_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GITHUB_CLIENT_SECRET || '').trim() },
+    // Google e-mail addresses and/or GitHub logins allowed in (comma-separated, case-insensitive). Empty = nobody.
+    users: (process.env.ADMIN_USERS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  },
+  model: (process.env.TRIAGE_MODEL || 'claude-opus-5-5').trim(),
+  askModel: (process.env.ASK_MODEL || 'claude-opus-5-5').trim(),
+  // How many events (most severe first) the Ask console sends with a question; the main lever on its cost.
+  askMaxEvents: num(process.env.ASK_MAX_EVENTS, 180),
+  // Two-stage triage. Stage 1 screens every headline on a cheap model (thinking off, tiny schema); only the shortlist
+  // reaches the main model (TRIAGE_MODEL) for the full verdict, up to DESK_ITEMS_PER_HOUR (overflow is fully triaged on
+  // the cheap model instead).
+  stage1Model: (process.env.STAGE1_MODEL || process.env.WIDE_NET_MODEL || 'claude-haiku-5-5').trim(),
+  stage1BatchSize: num(process.env.STAGE1_BATCH_SIZE, 80),
+  stage1MinScore: num(process.env.STAGE1_MIN_SCORE, 60),
+  deskItemsPerHour: num(process.env.DESK_ITEMS_PER_HOUR, 250),
+  // Hybrid desk: shortlist items from trusted sources (wires, majors, official channels: trust >= 2) go to TRIAGE_MODEL;
+  // items from the wide net (trust 1) get the same full triage on this cheaper model.
+  deskModelWide: (process.env.DESK_MODEL_WIDE || 'claude-haiku-5-5').trim(),
+  // Shortlisted items whose headline closely matches an active event of the same category are attached as a source
+  // without a desk call (Jaccard on title tokens; 0 disables).
+  attachThreshold: Number(process.env.ATTACH_THRESHOLD ?? 0.5),
+  // Batching: a stage runs when it has at least this many items, or when its oldest item has waited this long.
+  // Per-call overhead (system prompt, active-events context) is what makes tiny batches expensive.
+  stage1MinBatch: num(process.env.STAGE1_MIN_BATCH, 20),
+  stage1MaxWaitMs: num(process.env.STAGE1_MAX_WAIT_SECONDS, 60) * 1000,
+  deskMinBatch: num(process.env.DESK_MIN_BATCH, 25),
+  deskMaxWaitMs: num(process.env.DESK_MAX_WAIT_SECONDS, 180) * 1000,
+  minScore: Math.max(0, Math.min(100, num(process.env.MIN_SCORE, 55))),
+  bootstrapHours: num(process.env.BOOTSTRAP_HOURS, 6),
+  maxAgeHours: num(process.env.MAX_AGE_HOURS, 72),
+  includeRssDirectory: (process.env.INCLUDE_RSS_DIRECTORY ?? 'true') !== 'false',
+  // Poll intervals per tier (ms). Tier 1 = breaking/wire, 2 = major outlets, 3 = wide net.
+  pollIntervals: { 1: 60_000, 2: 180_000, 3: 600_000, 4: num(process.env.TIER4_MINUTES, 30) * 60_000 },
+  fetchConcurrency: num(process.env.FETCH_CONCURRENCY, 16),
+  // Items from tier 3/4 low-trust sources only go to Claude if the keyword pre-filter thinks they might be an event.
+  prefilterMinScore: num(process.env.PREFILTER_MIN_SCORE, 30),
+  // Hard cost cap: at most this many tier 3/4 items per hour go to Claude; overflow is dropped (counted as `capped`).
+  wideNetClaudePerHour: num(process.env.WIDE_NET_CLAUDE_PER_HOUR, 3000),
+  triageIntervalMs: 12_000,
+  triageBatchSize: num(process.env.DESK_BATCH_SIZE, 30),
+  // Live traffic overlays (flights via OpenSky, military via adsb.lol, ships via aisstream.io). See README.
+  traffic: {
+    enabled: (process.env.TRAFFIC ?? 'true') !== 'false',
+    openskyId: (process.env.OPENSKY_CLIENT_ID || '').trim(),
+    openskySecret: (process.env.OPENSKY_CLIENT_SECRET || '').trim(),
+    // Anonymous OpenSky allows ~100 global snapshots a day (one every 15 min); a free account allows one every ~90 s.
+    flightsSeconds: num(process.env.FLIGHTS_SECONDS, process.env.OPENSKY_CLIENT_ID && process.env.OPENSKY_CLIENT_SECRET ? 90 : 900),
+    milSeconds: num(process.env.MIL_SECONDS, 60),
+    aisKey: (process.env.AISSTREAM_API_KEY || '').trim(),
+  },
+  // Elections layer: calendar from Wikidata, refreshed every few hours; window of past/future days to keep.
+  elections: {
+    enabled: (process.env.ELECTIONS ?? 'true') !== 'false',
+    refreshHours: num(process.env.ELECTIONS_REFRESH_HOURS, 6),
+    pastDays: 14,
+    futureDays: 60,
+  },
+  // Happenings layer: concerts, nightlife, sports, theatre and festivals happening today, by city. Ticketmaster's free
+  // Discovery API needs a key; festivals/fairs/conferences also come from Wikidata (keyless).
+  happenings: {
+    enabled: (process.env.HAPPENINGS ?? 'true') !== 'false',
+    ticketmasterKey: (process.env.TICKETMASTER_API_KEY || '').trim(),
+    refreshHours: num(process.env.HAPPENINGS_REFRESH_HOURS, 3),
+    // Ticketmaster markets to pull (two-letter codes). The default covers everywhere it has real inventory.
+    countries: (process.env.HAPPENINGS_COUNTRIES || 'US,CA,MX,BR,AR,CL,CO,PE,GB,IE,FR,DE,AT,CH,NL,BE,LU,ES,PT,IT,PL,CZ,SK,HU,RO,BG,HR,RS,SI,GR,TR,SE,NO,DK,FI,EE,LV,LT,IS,UA,GE,IL,AE,SA,ZA,MA,TN,AU,NZ,JP,KR,TW,HK,SG,MY,TH,IN').split(',').map((s) => s.trim().toUpperCase()).filter((s) => /^[A-Z]{2}$/.test(s)),
+    hoursAhead: num(process.env.HAPPENINGS_HOURS_AHEAD, 36),
+    // Club nights from Resident Advisor's (unofficial) GraphQL endpoint for these cities or countries, the places
+    // Ticketmaster does not reach. RA=false turns it off.
+    raEnabled: (process.env.RA ?? 'true') !== 'false',
+    raCities: (process.env.RA_CITIES || 'Tbilisi,Armenia,Moscow,Saint Petersburg,Egypt,Istanbul,Belgrade,Beijing,Shanghai,Azerbaijan,Kazakhstan,Kyiv,Dubai,Tel Aviv,Lagos,Nairobi,Bangkok,Mexico City,Bogotá,Buenos Aires,Sao Paulo,Cape Town,Mumbai,Seoul,Tokyo,Taipei,Jakarta,Manila,Singapore,Hanoi,Kuala Lumpur,Athens,Bucharest,Lisbon,Warsaw,Berlin,Amsterdam,London').split(',').map((s) => s.trim()).filter(Boolean),
+  },
+  userAgent: 'NewsMap/0.1 (personal live news map; contact: local)',
+};

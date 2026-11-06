@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>News · Admin</title>
+<meta name="theme-color" content="#1b1a18" />
+<link rel="icon" href="favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body class="admin">
+<div class="admin-wrap">
+  <header class="admin-head">
+    <a class="brand" href="/" title="Back to the map">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path class="arc2" d="M16.31 0.49A11 11 0 0 1 20.62 6.65"/><path class="arc1" d="M14.59 2.95A8 8 0 0 1 17.73 7.43"/><path class="pin" d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z"/><circle class="hole" cx="10" cy="9.5" r="2.6"/></svg>
+      <span class="wordmark">News</span><span class="admin-tag">admin</span>
+    </a>
+    <span class="admin-sub" id="adminSub"></span>
+    <span class="admin-user dim small hidden" id="adminUser"></span>
+    <a class="btn sm" href="/">← Map</a>
+    <button class="btn sm hidden" id="logout">Sign out</button>
+  </header>
+
+  <section class="login hidden" id="login">
+    <h2>Sign in</h2>
+    <p class="dim" id="loginIntro">Pipeline, models, traffic, elections, happenings and sources.</p>
+    <div class="oauth-row" id="loginOauth"></div>
+    <div class="gate-or hidden" id="loginOr"><span>or</span></div>
+    <form id="loginForm" autocomplete="off">
+      <input type="password" id="loginPw" placeholder="Password" autocomplete="current-password" required />
+      <button type="submit" class="btn primary">Sign in</button>
+    </form>
+    <div class="err hidden" id="loginErr"></div>
+  </section>
+
+  <main class="admin-grid" id="adminBody"></main>
+</div>
+<script src="admin.js"></script>
+</body>
+</html>

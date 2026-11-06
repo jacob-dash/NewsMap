@@ -18,6 +18,22 @@ const RULES = [
 const BREAKING = /\b(breaking|just in|developing|urgent|live:|at least \d+|dozens|hundreds|thousands|dead|killed|wounded|injured|evacuat|emergency|state of emergency|declares war|mobiliz)\b/i;
 const FLUFF = /\b(review|opinion|analysis|explainer|podcast|how to|what to know|quiz|recipe|celebrity|royal family|box office|fashion|horoscope|crossword|wordle|best deals|sale|premier league|nfl|nba|champions league|world cup|olympic|grammy|oscar|album|trailer|episode)\b/i;
 
+// Live alert chatter: air-raid sirens, "drones heading toward", all-clears, missile-launch warnings. Telegram trackers
+// post these every few minutes; once one becomes a source, every later post matches it by title and attaches. Dropped
+// at ingest (counted as `noise` on the admin page). A strike that hit something is worded differently and gets through.
+const ALERT_CHATTER = [
+  /повітрян\w*\s+тривог|відбій\s+(повітряної\s+)?тривог|тривога\s+(в|у|на)\s|загроза\s+(застосування|ударн|балістик|ракет|бпла|дронів)|ракетна\s+небезпека|курсом\s+на|у\s+напрямку\s|бпла\s+(курс|на\s|над\s|в\s+напрямку)|шахед\w*\s+(курс|на\s|над\s|рух)|зафіксовано\s+(пуск|зліт)|зліт\s+міг|міг-31|пуски?\s+(крилатих|балістичних)|увага!?\s+(загроза|тривога)|відбій\s+загрози/iu,
+  /воздушная\s+тревога|отбой\s+тревоги|ракетная\s+опасность|угроза\s+(применения|бпла|ракет|ударн|баллистик)|бпла\s+(курс|в\s+направлении|над\s)|пуски?\s+(крылатых|баллистических|ракет)|взл[её]т\s+миг|миг-31|шахед\w*\s+(курс|в\s+направлении|над\s)/iu,
+  /\bair[- ]?raid\s+(alert|siren|warning)s?\b|\bsirens?\s+(sound|heard|activated|wail|blar|in\s)|\ball[- ]clear\b|\b(missile|rocket|drone)\s+(alert|warning)s?\s+(issued|in|for|sounded)|\bdrones?\s+(heading|spotted|moving|flying)\s+(to|toward|towards|over)\b|\bthreat\s+of\s+(ballistic|missile|drone)|\bballistic\s+missile\s+threat\b|\bshahed\w*\s+(heading|toward|over)\b/i,
+  /צבע\s+אדום|אזעק(ה|ות)\s+(ב|נשמע)/u,
+];
+export function isAlertChatter(text) { return ALERT_CHATTER.some((re) => re.test(text)); }
+
+// What the cheap desk lets through now and then: sports, line-ups, product launches, show business. Only applied to
+// weak verdicts (severity <= 2 or category "other"), so a stadium collapse or a riot after a match is never touched.
+const JUNK_HEADLINE = /\b(line-?ups?|starting\s+(xi|eleven|five)|(signs?|signed|signing)\s+(with|for|a\s+\w+-year)|contract\s+extension|transfer\s+(window|fee|news)|(wins?|won|claims?|takes?|lifts?)\s+(the\s+)?(award|title|cup|league|match|game|trophy|medal|gold|championship|series|race|grand\s+prix)|season\s+(opener|finale)|play-?offs?|touchdown|quarterback|goalkeeper|striker|midfielder|home\s+run|half-?time|full-?time\s+score|final\s+score|\d+-\d+\s+(win|loss|draw|victory|defeat)|NBA|NFL|NHL|MLB|CFL|UFC|WWE|Premier\s+League|Champions\s+League|La\s+Liga|Serie\s+A|Bundesliga|Ligue\s+1|Super\s+Bowl|World\s+Series|Grand\s+Slam|Formula\s+(1|One)|box\s+office|album|trailer|premiere|red\s+carpet|streaming\s+(on|now)|gadget|smartphone|iPhone|Galaxy\s+S\d|unboxing|review:|hands-on|launches?\s+(new\s+)?(phone|laptop|app|feature|model|chip|console|headset|watch)|horoscope|recipe|celebrit)\b/i;
+export function looksLikeJunk(headline) { return JUNK_HEADLINE.test(headline || ''); }
+
 export function heuristicTriage(item) {
   const text = `${item.title}. ${item.text || ''}`;
   let best = { category: 'other', weight: 0 };

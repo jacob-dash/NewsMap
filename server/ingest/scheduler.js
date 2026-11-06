@@ -4,6 +4,7 @@ import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS } from './fetchers.js';
 import { pLimit, hoursAgo } from '../util.js';
+import { isAlertChatter } from '../heuristic.js';
 
 const limit = pLimit(config.fetchConcurrency);
 let sources = [];
@@ -11,12 +12,15 @@ const nextPoll = new Map();
 const disabled = new Set();
 let firstRunCutoff = hoursAgo(config.bootstrapHours);
 let started = false;
+const QUIET_AFTER = 300, QUIET_FACTOR = 8;
+let lastPollAt = null;
 
 // Health state, from the counters: ok · hiccup (one failure after a run of successes; retried on the next poll) ·
 // failing (two or more in a row, or never worked yet) · dead (auto-disabled; re-tried once a day) · pending.
 export function stateOf(h) {
   if (!h || (!h.ok && !h.fail)) return 'pending';
   if (h.autoDisabled) return 'dead';
+  if (h.quiet && !h.error) return 'quiet';
   if (!h.error) return 'ok';
   if (h.ok === 0) return (h.streak || 0) >= 3 ? 'dead' : 'failing';
   return (h.streak || 0) <= 1 ? 'hiccup' : 'failing';
@@ -25,8 +29,9 @@ export function getSources() {
   return sources.map((s) => { const h = store.sourceHealth.get(s.id) || null; return { ...s, enabled: !disabled.has(s.id), health: h, state: stateOf(h) }; });
 }
 export function sourceSummary() {
-  const out = { total: sources.length, enabled: 0, ok: 0, hiccup: 0, failing: 0, dead: 0, pending: 0 };
+  const out = { total: sources.length, enabled: 0, ok: 0, hiccup: 0, failing: 0, dead: 0, pending: 0, quiet: 0 };
   for (const s of sources) { if (!disabled.has(s.id)) out.enabled++; out[stateOf(store.sourceHealth.get(s.id))]++; }
+  out.lastPollAt = lastPollAt;
   return out;
 }
 export function setSourceEnabled(id, enabled) {
@@ -50,6 +55,7 @@ async function pollSource(s) {
   const t0 = Date.now();
   try {
     const items = await fetcher(s);
+    lastPollAt = new Date().toISOString();
     let fresh = 0;
     const minTs = Math.max(firstRunCutoff, hoursAgo(config.maxAgeHours));
     for (const it of items) {
@@ -58,6 +64,8 @@ async function pollSource(s) {
       if (Date.parse(it.ts) < minTs) continue;
       // Clamp future-dated items (bad clocks) to now.
       if (Date.parse(it.ts) > Date.now() + 5 * 60_000) it.ts = new Date().toISOString();
+      // Siren and drone-tracking chatter never enters the queue (see heuristic.js); only the item's own words count.
+      if (isAlertChatter(`${it.title} ${(it.text || '').slice(0, 300)}`)) { store.stats.noise = (store.stats.noise || 0) + 1; continue; }
       it.tier = s.tier;
       if (s.kind) it.kind = s.kind;
       if (s.country) it.sourceCountry = s.country;
@@ -66,7 +74,14 @@ async function pollSource(s) {
     }
     const h = store.sourceHealth.get(s.id) || { ok: 0, fail: 0 };
     if (h.autoDisabled) { disabled.delete(s.id); console.log(`[scheduler] revived ${s.id}`); }
-    store.setSourceHealth(s.id, { ok: h.ok + 1, streak: 0, lastOk: new Date().toISOString(), lastCount: items.length, lastFresh: fresh, ms: Date.now() - t0, error: null, autoDisabled: false });
+    // Yield: a wide-net feed that has sent QUIET_AFTER items on without one ever reaching the map is "quiet": polled
+    // every few hours instead of every half hour, and ranked lower in the queue. One shown item clears it.
+    const items2 = (h.items || 0) + fresh, shown = h.shown || 0;
+    const quiet = (s.tier || 1) >= 3 && items2 >= QUIET_AFTER && shown === 0;
+    if (quiet && !h.quiet) store.stats.quietSources = (store.stats.quietSources || 0) + 1;
+    store.setSourceHealth(s.id, { ok: h.ok + 1, streak: 0, lastOk: new Date().toISOString(), lastCount: items.length, lastFresh: fresh, ms: Date.now() - t0, error: null, autoDisabled: false, items: items2, shown, quiet });
+    nextPoll.set(s.id, Date.now() + config.pollIntervals[s.tier] * (quiet ? QUIET_FACTOR : 1));
+    return;
   } catch (e) {
     const h = store.sourceHealth.get(s.id) || { ok: 0, fail: 0, streak: 0 };
     const fail = h.fail + 1, streak = (h.streak || 0) + 1;

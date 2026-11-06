@@ -407,3 +407,13 @@ table.usage td.c, table.usage th.c { color: var(--text); font-weight: 500; }
 .usage-days div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; height: 100%; }
 .usage-days i { display: block; width: 100%; max-width: 48px; background: var(--accent); opacity: .75; border-radius: 3px 3px 0 0; }
 .usage-days span { font-size: 10px; color: var(--muted); }
+
+/* Watch list (Layers panel) */
+#watchBox { display: grid; gap: 5px; }
+#watchBox input[type=text] { width: 100%; box-sizing: border-box; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 12px; }
+#watchBox input[type=text]:focus { outline: none; border-color: var(--accent); }
+.watch-notify { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
+.badge.watch { color: var(--accent); border-color: rgba(217,119,87,.4); }
+.badge.archived { color: var(--muted); border-style: dotted; }
+.toast.watch { border-left-width: 4px; }
+.pop .share { float: right; margin: -2px 0 0 8px; }

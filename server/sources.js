@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DATA_DIR, config } from './config.js';
 import { countryCode } from './gazetteer.js';
 
+function loadJson(file) { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); } catch { return []; } }
 const rss = (id, name, url, { tier = 2, trust = 2, country = '', lang = 'en' } = {}) =>
   ({ id, name, type: 'rss', url, tier, trust, country, lang });
 const tg = (handle, name, { tier = 1, trust = 2, country = '', lang = 'en' } = {}) =>
@@ -218,6 +219,13 @@ export function loadDirectorySources() {
   }
 }
 
+// Direct feeds from local outlets in countries the curated list and the Google News editions reach only through
+// searches (data/regional_feeds.json: Sahel, Horn and southern Africa, Central Asia, the Pacific, the Andes...).
+// Verified to parse on 2026-11-05; tier 3, trust 1, own language, so they go through the wide net.
+export function loadRegionalSources() {
+  return loadJson('regional_feeds.json').map((s) => ({ id: 'rg:' + s.url.replace(/^https?:\/\//, '').replace(/[^a-z0-9]+/gi, '-').slice(0, 80), name: s.name, type: 'rss', url: s.url, tier: 3, trust: 1, country: s.country || '', lang: s.lang || '' }));
+}
+
 // Optional user additions: data/extra_sources.json = [{ id, name, type: "rss"|"telegram", url|handle, tier, trust, country }]
 export function loadUserSources() {
   try {
@@ -310,7 +318,6 @@ export function googleNewsSources() {
 }
 
 // Output of scripts/discover-feeds.mjs and scripts/discover-telegram.mjs (tier 4: polled every 30 min, pre-filtered before Claude).
-function loadJson(file) { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); } catch { return []; } }
 export function loadDiscoveredSources() {
   const feeds = loadJson('discovered_sources.json').map((s) => ({ ...s, type: 'rss', tier: 4, trust: 1, country: countryCode(s.country) || '' }));
   // Drop alert bots, radar/air-raid trackers, gossip and link-spam channels: anything posting more than ~150 times a day
@@ -329,7 +336,7 @@ export function loadOfficialSources() {
 }
 
 export function allSources() {
-  const list = [...loadOfficialSources(), ...CURATED, ...googleNewsSources(), ...loadUserSources()];
+  const list = [...loadOfficialSources(), ...CURATED, ...googleNewsSources(), ...loadRegionalSources(), ...loadUserSources()];
   if (config.includeRssDirectory) list.push(...loadDirectorySources());
   // Dedupe by URL across everything above (officials first, so they win over a curated duplicate), then append the wide net.
   const ids = new Set(), urls = new Set();

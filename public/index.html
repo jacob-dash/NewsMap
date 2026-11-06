@@ -38,6 +38,7 @@
       <option value="12">12h</option>
       <option value="24" selected>24h</option>
       <option value="72">72h</option>
+      <option value="archive">older</option>
     </select>
     <label class="sev" title="Minimum severity">sev <input id="minSev" type="range" min="1" max="5" value="1" /><span id="minSevVal">1</span></label>
   </div>
@@ -60,6 +61,11 @@
   <div class="legend-body">
     <div class="legend-sub">Events</div>
     <div id="legendItems" class="chips"></div>
+    <div class="legend-sub">Watch</div>
+    <div id="watchBox">
+      <input id="watchTerms" type="text" placeholder="Kyiv, Taiwan, sev:4 …" autocomplete="off" title="Comma-separated words to watch in headlines, places and countries; sev:N alerts on everything at severity N or above" />
+      <label class="watch-notify"><input type="checkbox" id="watchNotify" /> desktop notifications</label>
+    </div>
     <div class="legend-sub">Happenings</div>
     <div id="happeningItems" class="rows"></div>
     <div id="barItems" class="rows"></div>
@@ -121,6 +127,6 @@
 <script src="elections.js"></script>
 <script src="happenings.js"></script>
 <script>if (location.search.includes('perf=1')) { const s = document.createElement('script'); s.src = 'diag.js'; document.body.appendChild(s); }
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});</script>
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
 </body>
 </html>

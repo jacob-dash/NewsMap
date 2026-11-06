@@ -8,7 +8,7 @@
   const ls = { get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
   const state = {
-    events: new Map(), markers: new Map(), activeId: null, hours: 24, minSev: 1, search: '',
+    events: new Map(), markers: new Map(), activeId: null, hours: 24, minSev: 1, search: '', archive: false,
     cats: new Set(JSON.parse(ls.get('nm.cats', 'null')) || CATS), unseen: 0, lastStatus: null,
   };
 
@@ -167,8 +167,15 @@
     const upds = ev.updates.slice(-4).reverse().map((u) => `<div class="upd"><span class="t">${ago(u.ts)} · ${esc(u.source)}</span><br>${esc(u.headline)}</div>`).join('');
     // Live traffic near the event (traffic.js fills this in asynchronously and re-renders the popup when ready).
     const tnow = ev.precision !== 'global' && window.NewsMap?.trafficNow ? window.NewsMap.trafficNow(ev.lat, ev.lon, () => { const m = state.markers.get(ev.id); if (m?.isPopupOpen()) m.setPopupContent(popupHtml(state.events.get(ev.id) || ev)); }) : '';
-    return `<div class="pop"><h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}</div><p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
+    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button><h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div><p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
   }
+  // Shareable link: /e/<id> opens the map on that event (served with title tags for link previews).
+  const shareUrl = (id) => `${location.origin}/e/${encodeURIComponent(id)}`;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-share]'); if (!b) return;
+    const url = shareUrl(b.dataset.share);
+    (navigator.clipboard?.writeText(url) || Promise.reject()).then(() => { b.textContent = 'copied'; setTimeout(() => { b.textContent = 'link'; }, 1500); }).catch(() => { prompt('Link to this event', url); });
+  });
 
   const pendingPins = new Set();
   map.on('moveend', () => { map.getContainer().classList.remove('map-moving'); for (const id of pendingPins) { const ev = state.events.get(id); if (ev) upsertMarker(ev); } pendingPins.clear(); });
@@ -200,8 +207,9 @@
   function visible(ev) {
     if (!state.cats.has(ev.category)) return false;
     if (ev.severity < state.minSev) return false;
-    if (Date.parse(ev.lastUpdate) < Date.now() - state.hours * 3600_000) return false;
-    if (state.search) {
+    // Archived events show only in the "older" window, or when opened by link.
+    if (state.archive ? !ev.archived : (ev.archived ? state.hours !== Infinity : Date.parse(ev.lastUpdate) < Date.now() - state.hours * 3600_000)) return false;
+    if (state.search && !state.archive) {
       const q = state.search.toLowerCase();
       const hay = `${ev.headline} ${ev.summary} ${ev.place} ${ev.country} ${ev.sources.map((s) => s.name + ' ' + s.title + ' ' + (s.titleEn || '')).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -219,10 +227,12 @@
     const pips = [1, 2, 3, 4, 5].map((i) => `<i class="${i <= ev.severity ? 'on' : ''}"></i>`).join('');
     const badge = ev.status === 'confirmed' ? '<span class="badge confirmed">confirmed</span>' : ev.status === 'developing' ? '<span class="badge developing">developing</span>' : '';
     const nopin = ev.lat == null ? '<span class="badge nopin">no pin</span>' : '';
+    const watch = watchMatch(ev) ? '<span class="badge watch">watch</span>' : '';
+    const archived = ev.archived ? `<span class="badge archived" title="From the archive">${esc(String(ev.firstSeen).slice(0, 10))}</span>` : '';
     const n = ev.sourceCount || 1;
     const kinds = new Set(ev.sources.map((s) => s.kind).filter(Boolean));
     const official = kinds.has('government') || kinds.has('military') ? `<span class="badge official" title="${esc([...new Set(ev.sources.filter((s) => s.kind && s.kind !== 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">official</span>` : kinds.has('state-media') ? `<span class="badge state" title="${esc([...new Set(ev.sources.filter((s) => s.kind === 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">state media</span>` : '';
-    return `<div class="h">${esc(ev.headline)}</div><div class="m"><span class="cat"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category] || ev.category)}</span><span class="sevpips">${pips}</span><span>${ago(ev.lastUpdate)}</span><span class="dotsep">·</span><span>${esc(placeStr(ev))}</span><span class="dotsep">·</span><span>${n} source${n === 1 ? '' : 's'}</span>${badge}${official}${nopin}</div><div class="s">${esc(ev.summary || '')}${ev.sources[0] ? ` <a href="${esc(ev.sources[0].url)}" target="_blank" rel="noopener">${esc(ev.sources[0].name)} ↗</a>` : ''}</div>`;
+    return `<div class="h">${esc(ev.headline)}</div><div class="m"><span class="cat"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category] || ev.category)}</span><span class="sevpips">${pips}</span><span>${ago(ev.lastUpdate)}</span><span class="dotsep">·</span><span>${esc(placeStr(ev))}</span><span class="dotsep">·</span><span>${n} source${n === 1 ? '' : 's'}</span>${badge}${official}${watch}${nopin}${archived}</div><div class="s">${esc(ev.summary || '')}${ev.sources[0] ? ` <a href="${esc(ev.sources[0].url)}" target="_blank" rel="noopener">${esc(ev.sources[0].name)} ↗</a>` : ''}</div>`;
   }
 
   // While the user is scrolled down, brand-new events are held back (counted in the "N new" pill) so the list
@@ -237,7 +247,7 @@
     if (map.getContainer().classList.contains('map-moving')) { feedPending = true; return; }
     const list = sorted().filter((ev) => !held.has(ev.id));
     updateCount();
-    if (!list.length) { feedList.innerHTML = `<div class="empty">Nothing yet. ${state.events.size ? 'Try widening the filters.' : 'Feeds are being polled; first items usually land within a minute.'}</div>`; return; }
+    if (!list.length) { feedList.innerHTML = `<div class="empty">${state.archive ? (state.search ? 'Nothing in the archive matches.' : 'The archive is empty so far: events move there after 72 hours.') : `Nothing yet. ${state.events.size ? 'Try widening the filters.' : 'Feeds are being polled; first items usually land within a minute.'}`}</div>`; return; }
     const existing = new Map([...feedList.children].map((el) => [el.dataset.id, el]));
     const keep = new Set(list.map(ev => ev.id));
     for (const el of [...feedList.children]) if (!keep.has(el.dataset.id)) el.remove();
@@ -245,7 +255,7 @@
     for (const ev of list) {
       let el = existing.get(ev.id);
       if (!el) { el = document.createElement('div'); el.className = 'item'; el.dataset.id = ev.id; el.addEventListener('click', () => focusEvent(ev.id)); }
-      const v = `${ev.lastUpdate}|${ev.headline}|${ev.sourceCount}|${ev.status}`;
+      const v = `${ev.lastUpdate}|${ev.headline}|${ev.sourceCount}|${ev.status}|${watchMatch(ev) ? 'w' : ''}`;
       if (el.dataset.v !== v) { el.innerHTML = itemHtml(ev); el.dataset.v = v; }
       el.style.setProperty('--c', color(ev.category));
       el.classList.toggle('active', ev.id === state.activeId);
@@ -299,12 +309,49 @@
   legend.classList.toggle('collapsed', ls.get('nm.legend') === 'collapsed' || (ls.get('nm.legend') == null && mq.matches)); // phones start collapsed
   $('#legendToggle').onclick = () => { legend.classList.toggle('collapsed'); ls.set('nm.legend', legend.classList.contains('collapsed') ? 'collapsed' : 'open'); };
 
+  // ---- Watch list ----
+  // Comma-separated terms matched against headline, summary, place, country and category; "sev:N" matches anything at
+  // severity N or above. A hit gets a toast whatever its severity, a badge in the feed, and (opt-in) a desktop
+  // notification. Stored in the browser only.
+  const watch = { terms: [], minSev: 0, notify: ls.get('nm.watchNotify') === 'on' };
+  function parseWatch(s) {
+    watch.terms = []; watch.minSev = 0;
+    for (const raw of String(s || '').split(',')) {
+      const t = raw.trim().toLowerCase(); if (!t) continue;
+      const m = t.match(/^sev(?:erity)?\s*[:>=]+\s*([1-5])$/); if (m) { watch.minSev = Number(m[1]); continue; }
+      watch.terms.push(t);
+    }
+  }
+  function watchMatch(ev) {
+    if (!watch.terms.length && !watch.minSev) return false;
+    if (watch.minSev && ev.severity >= watch.minSev) return true;
+    if (!watch.terms.length) return false;
+    const hay = `${ev.headline} ${ev.summary || ''} ${ev.place || ''} ${ev.country || ''} ${ev.category}`.toLowerCase();
+    return watch.terms.some((t) => hay.includes(t));
+  }
+  const watchInput = $('#watchTerms'), watchNotify = $('#watchNotify');
+  watchInput.value = ls.get('nm.watch', ''); parseWatch(watchInput.value);
+  watchNotify.checked = watch.notify && 'Notification' in window && Notification.permission === 'granted';
+  let wt; watchInput.oninput = () => { clearTimeout(wt); wt = setTimeout(() => { ls.set('nm.watch', watchInput.value); parseWatch(watchInput.value); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); }, 250); };
+  watchNotify.onchange = async () => {
+    if (watchNotify.checked) {
+      if (!('Notification' in window)) { watchNotify.checked = false; return; }
+      const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+      watchNotify.checked = p === 'granted';
+    }
+    watch.notify = watchNotify.checked; ls.set('nm.watchNotify', watch.notify ? 'on' : 'off');
+  };
+  function notifyWatch(ev) {
+    if (!watch.notify || !('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
+    try { const n = new Notification(ev.headline, { body: `${CAT_LABEL[ev.category]} · sev ${ev.severity} · ${placeStr(ev)}`, tag: ev.id, icon: '/icons/apple-touch-icon.png' }); n.onclick = () => { window.focus(); focusEvent(ev.id); n.close(); }; } catch { /* not allowed here */ }
+  }
+
   // ---- Toasts / title ----
-  function toast(ev) {
-    const el = document.createElement('div'); el.className = 'toast'; el.style.setProperty('--c', color(ev.category));
-    el.innerHTML = `<div class="t"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category])} · sev ${ev.severity} · ${esc(placeStr(ev))}</div>${esc(ev.headline)}`;
+  function toast(ev, watched = false) {
+    const el = document.createElement('div'); el.className = `toast${watched ? ' watch' : ''}`; el.style.setProperty('--c', color(ev.category));
+    el.innerHTML = `<div class="t"><i class="gl">${glyph(ev)}</i>${watched ? 'Watch · ' : ''}${esc(CAT_LABEL[ev.category])} · sev ${ev.severity} · ${esc(placeStr(ev))}</div>${esc(ev.headline)}`;
     el.onclick = () => { focusEvent(ev.id); el.remove(); };
-    $('#toast').prepend(el); setTimeout(() => el.remove(), 9000);
+    $('#toast').prepend(el); setTimeout(() => el.remove(), watched ? 15000 : 9000);
     while ($('#toast').children.length > 4) $('#toast').lastChild.remove();
   }
   function updateTitle() { document.title = state.unseen && document.hidden ? `(${state.unseen}) News` : 'News'; }
@@ -317,7 +364,9 @@
     upsertMarker(ev);
     if (announce && !prev && visible(ev)) {
       if (document.hidden) { state.unseen++; updateTitle(); }
-      if (ev.severity >= 3) toast(ev);
+      const watched = watchMatch(ev);
+      if (watched) { toast(ev, true); notifyWatch(ev); }
+      else if (ev.severity >= 3) toast(ev);
       if (isScrolled()) { held.add(ev.id); $('#newCount').textContent = held.size; $('#newBanner').classList.remove('hidden'); }
       else setTimeout(() => feedList.querySelector(`[data-id="${CSS.escape(ev.id)}"]`)?.classList.add('new'), 0);
     }
@@ -327,6 +376,29 @@
     const r = await fetch(`/api/events?hours=${Math.max(state.hours, 24)}`); const j = await r.json();
     for (const ev of j.events) ingest(ev);
     renderFeed(); renderLegend();
+  }
+  // "older" window: the search box queries the archive on the server (events that aged out of the live store).
+  let archiveSeq = 0;
+  async function loadArchive() {
+    const seq = ++archiveSeq;
+    for (const [id, ev] of state.events) if (ev.archived) { state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); }
+    feedList.innerHTML = '<div class="empty">Searching the archive…</div>';
+    const r = await fetch(`/api/archive?q=${encodeURIComponent(state.search)}&limit=300`); const j = await r.json();
+    if (seq !== archiveSeq) return;
+    for (const ev of j.events) { ev.archived = true; if (!state.events.has(ev.id)) ingest(ev); }
+    applyFilters();
+  }
+  // /e/<id> or ?e=<id>: open on that event once the live set is in; fall back to the archive.
+  async function openLinked() {
+    const id = location.pathname.match(/^\/e\/([^/]+)/)?.[1] || new URLSearchParams(location.search).get('e');
+    if (!id) return;
+    const decoded = decodeURIComponent(id);
+    if (!state.events.has(decoded)) {
+      try { const j = await (await fetch(`/api/archive?id=${encodeURIComponent(decoded)}&limit=1`)).json(); const ev = j.events[0]; if (ev) { ev.archived = true; state.hours = Infinity; ingest(ev); } } catch { /* offline */ }
+    }
+    const ev = state.events.get(decoded); if (!ev) return;
+    if (ev.archived) { for (const el of feedList.children) el.dataset.v = ''; }
+    setTimeout(() => { focusEvent(decoded); setActive(decoded, { scroll: true }); }, 300);
   }
 
   function connect() {
@@ -349,9 +421,15 @@
   }
 
   // ---- Controls ----
-  $('#window').onchange = (e) => { state.hours = Number(e.target.value); if (state.hours > 24) loadEvents().then(applyFilters); else applyFilters(); };
+  $('#window').onchange = (e) => {
+    state.archive = e.target.value === 'archive';
+    if (state.archive) { state.hours = Infinity; loadArchive(); return; }
+    state.hours = Number(e.target.value);
+    for (const [id, ev] of state.events) if (ev.archived) { state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); }
+    if (state.hours > 24) loadEvents().then(applyFilters); else applyFilters();
+  };
   $('#minSev').oninput = (e) => { state.minSev = Number(e.target.value); $('#minSevVal').textContent = state.minSev; applyFilters(); };
-  let st; $('#search').oninput = (e) => { clearTimeout(st); st = setTimeout(() => { state.search = e.target.value.trim(); applyFilters(); }, 150); };
+  let st; $('#search').oninput = (e) => { clearTimeout(st); st = setTimeout(() => { state.search = e.target.value.trim(); if (state.archive) loadArchive(); else applyFilters(); }, state.archive ? 400 : 150); };
   $('#newBanner').onclick = () => { feedList.scrollTo({ top: 0, behavior: 'smooth' }); releaseHeld(); };
   feedList.addEventListener('scroll', () => { if (!isScrolled() && held.size) releaseHeld(); }, { passive: true });
 
@@ -481,7 +559,7 @@
   // Refresh relative times, freshness pulses, and time-window expiry every 30 s.
   setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); if (!con.classList.contains('hidden')) updateConSub(); }, 30_000);
 
-  loadEvents().then(connect).catch((e) => { console.error(e); connect(); });
+  loadEvents().then(connect).catch((e) => { console.error(e); connect(); }).then(openLinked);
   // Small surface for add-on modules (traffic.js).
   window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); }, askDesk: (q) => { openConsole(); if (authState?.authed) ask(q); else { pendingQ = q; renderGate(); } } };
 })();

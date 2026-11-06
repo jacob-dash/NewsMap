@@ -6,46 +6,51 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config } from './config.js';
-import { store } from './store.js';
-import { heuristicTriage } from './heuristic.js';
+import { store, isWideItem } from './store.js';
+import { heuristicTriage, looksLikeJunk } from './heuristic.js';
 import { sanitize, refine } from './geocode.js';
 import { countryName, findPlaceInText } from './gazetteer.js';
-import { sha1 } from './util.js';
+import { sha1, tokens } from './util.js';
 import { record as recordLedger } from './usage.js';
 
 export const CATEGORIES = ['conflict', 'terror', 'disaster', 'accident', 'unrest', 'politics', 'security', 'crime', 'health', 'economy', 'other'];
 
 // ---------- Stage 1: screen ----------
-const ScreenOutput = z.object({ items: z.array(z.object({
+const ScreenItem = z.object({
   id: z.string(),
   keep: z.boolean(),
   score: z.number().int().min(0).max(100),
   // Plain string, mapped onto CATEGORIES afterwards: a stray label must never invalidate a whole batch.
   category: z.string().describe(`One of: ${CATEGORIES.join(', ')}`),
-})) });
+});
+const ScreenOutput = z.object({ items: z.array(ScreenItem) });
 
 const SCREEN_SYSTEM = `You screen headlines for a live world-news map (like Liveuamap, global). Decide for each item whether it is an actual event worth a pin on that map right now.
 
 keep=true ONLY for real, current events: armed conflict (strikes, attacks, offensives, ceasefires, shootdowns), terrorism and mass-casualty violence, assassinations, significant disasters (M5.5+ quakes, storms at landfall, major floods/fires/eruptions), major accidents (air/rail crashes, big explosions, collapses), large protests/riots/coups/crackdowns, high politics with real-world effect (leaders resigning or dying, election results, sanctions, declarations of war or emergency, missile/nuclear tests, diplomatic ruptures), public-health emergencies, major infrastructure failures or cyberattacks, and economic shocks (crashes, defaults, currency collapses).
 keep=false for everything else: opinion, analysis, explainers, interviews, profiles, features, culture, sport, entertainment, lifestyle, business-as-usual, routine politics and statements, minor or local crime, promotional content, anniversaries, polls, roundups, speculation, and anything that is not a concrete event.
+Never keep: match results, line-ups, transfers, awards and player news of any sport; product launches, reviews and company news; films, music, television, celebrities; weather forecasts (a flood or storm that has hit is an event, a forecast is not); court cases and local crime without mass casualties; "X says/warns/urges" without a concrete action.
 Be strict: when in doubt, drop. Tabloid or state-media items (trust 1) need a higher bar.
 Items may carry kind=government|military|state-media (official channels: presidencies, ministries, armed forces, state agencies). Keep official items when they announce or claim a concrete action or event (strikes, mobilisation, sanctions, arrests, test launches, border closures, ultimatums, declarations), including claims that may be propaganda: the map wants to see what each state is saying happened. Drop routine protocol: meetings, congratulations, ceremonies, speeches without a concrete action. Drop live tracking and alert chatter: "missiles/drones heading toward X", air-raid sirens, "threat of ballistic missiles", "all clear". A strike that actually hit something is an event; the tracking of it is not.
 score: 90-100 world-changing or mass casualty; 75-89 major; 60-74 clearly map-worthy; 40-59 marginal; <40 not for the map.
 Return one result per item, same ids, same order.`;
 
 // ---------- Stage 2: desk ----------
+// Labels are plain strings mapped onto the known sets afterwards (a stray value must never cost the whole batch); the
+// descriptions still tell the model the allowed values.
+const PRECISIONS = ['city', 'region', 'country', 'global', 'none'];
 const Location = z.object({
   name: z.string().nullable().describe('Most specific place name for where the event is happening (city/town/region), or null'),
   country: z.string().nullable().describe('ISO 3166-1 alpha-2 country code, or null if global/unknown'),
   lat: z.number().nullable(),
   lon: z.number().nullable(),
-  precision: z.enum(['city', 'region', 'country', 'global', 'none']),
+  precision: z.string().describe(`One of: ${PRECISIONS.join(', ')}`),
 });
 const Result = z.object({
   id: z.string(),
   newsworthy: z.boolean(),
   score: z.number().int().min(0).max(100),
-  category: z.enum(CATEGORIES),
+  category: z.string().describe(`One of: ${CATEGORIES.join(', ')}`),
   severity: z.number().int().min(1).max(5),
   headline: z.string().describe('Tight, factual English headline, max 110 chars. Empty string if newsworthy=false.'),
   summary: z.string().describe('One or two sentences, English, what happened, where, scale. Max 240 chars. Empty string if newsworthy=false.'),
@@ -69,6 +74,7 @@ SHOW (score 60-100): things happening in the physical world that a globally-mind
 - Economy only when it is an event: market crashes, currency collapses, defaults, major strikes halting a sector.
 SCORE: 90-100 = world-changing or mass casualty; 75-89 = major, most outlets will lead with it; 60-74 = clearly worth a pin on the map; 40-59 = marginal (regional interest only); <40 = not for this map.
 DROP (newsworthy=false): opinion, analysis, explainers, interviews, profiles, culture, sport, entertainment, lifestyle, business-as-usual, minor crime, local-interest stories with no wider significance, promotional content, anniversaries, polls, roundups, speculation, and anything that is not an actual event. The screen is permissive; reject freely.
+The test for a borderline item: would a map of what is happening in the world right now be wrong without this pin? A football line-up, a player award, a phone launch, a telescope milestone, a box-office figure, a weather forecast, a court hearing, a minister's warning with no action behind it: no. Reject those even when the screen scored them well.
 Tabloid or state-media sources (trust 1) need a higher bar: a sensational claim from one trust-1 source alone should score lower than the same claim from a wire service. Do not drop legitimate reports just because the source is partisan; reflect uncertainty in the score instead.
 
 ## Official and state sources
@@ -95,6 +101,25 @@ function thinkingFor(model, stage = 'desk') {
   if (/claude-haiku/.test(model)) return stage === 'screen' ? { thinking: { type: 'disabled' } } : {};
   return {};
 }
+
+// ---------- Structured calls ----------
+// Every structured call goes through `create` and is validated item by item. The SDK's parse helper rejects a whole
+// response over one bad field (a desk batch of 30 was lost to a single invalid category), and the raw text is gone
+// with it. Here the good items are kept, the bad ones counted, and the caller decides what to retry.
+async function structured(c, params, itemSchema, key = 'items') {
+  const res = await c.messages.create(params);
+  if (res.stop_reason === 'refusal') return { res, items: [], bad: 0, refusal: true, issue: `refusal: ${res.stop_details?.category || ''}` };
+  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  let data = null;
+  try { data = JSON.parse(text); } catch { const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a >= 0 && b > a) { try { data = JSON.parse(text.slice(a, b + 1)); } catch { /* truncated */ } } }
+  const list = Array.isArray(data?.[key]) ? data[key] : [];
+  const items = [], issues = [];
+  for (const raw of list) { const r = itemSchema.safeParse(raw); if (r.success) items.push(r.data); else issues.push(`${r.error.issues[0]?.path?.join('.') || '?'}: ${r.error.issues[0]?.message || 'invalid'}`); }
+  if (!data) issues.push(`unparsable output (stop_reason=${res.stop_reason})`);
+  if (issues.length) console.warn(`[triage] ${issues.length} invalid item(s) in a ${params.model} answer: ${issues[0]}`);
+  return { res, items, bad: issues.length, issue: issues[0] || null, refusal: false };
+}
+const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
 
 // ---------- Client / status ----------
 let client = null, clientKey = '';
@@ -134,8 +159,34 @@ const wideWin = mkWindow();   // wide-net items admitted to stage 1
 const deskWin = mkWindow();   // items sent to the main (expensive) model
 
 // ---------- Queue intake ----------
+// The same headline arrives from several feeds (five Google News editions, a wire and its syndications) within minutes;
+// screening it five times is wasted money. The first copy goes through, later copies are dropped for six hours.
+const seenTitles = new Map(); // normalised title -> when first seen
+const titleKey = (t) => [...tokens(t)].sort().join(' ');
+function isRepeatTitle(item) {
+  const k = titleKey(item.title);
+  if (k.split(' ').length < 3) return false;
+  const now = Date.now();
+  const t = seenTitles.get(k);
+  if (t && now - t < 6 * 3600_000) return true;
+  seenTitles.set(k, now);
+  if (seenTitles.size > 50_000) for (const [key, ts] of seenTitles) { if (now - ts > 6 * 3600_000) seenTitles.delete(key); if (seenTitles.size < 40_000) break; }
+  return false;
+}
+// Wide-net items are screened best first: the keyword score (cached on the item) orders the queue, so when the hourly
+// cap binds it is the forecasts and features that wait, not the explosions. Items from quiet feeds rank a little lower.
+const heur = (it) => (it.hs ??= heuristicTriage(it).score - (store.sourceHealth.get(it.sourceId)?.quiet ? 10 : 0));
+function prioritiseWide() {
+  const q = store.wideQueue;
+  if (q.length < 2) return;
+  q.sort((a, b) => heur(b) - heur(a) || (a.qAt || 0) - (b.qAt || 0));
+  // The tail (the weakest items) is cut when the backlog is far beyond what an hour can admit.
+  const max = Math.max(2000, config.wideNetClaudePerHour * 2);
+  if (q.length > max) { store.stats.capped = (store.stats.capped || 0) + (q.length - max); store.stats.triaged += q.length - max; q.length = max; store.dirty = true; }
+}
+
 // Pull a batch off a queue for stage 1. Direct items (USGS/GDACS) and cheap local duplicate matches never touch a model.
-// Wide-net items also pass the keyword pre-filter and the hourly admission cap (overflow is triaged by keywords only).
+// Wide-net items also pass the keyword pre-filter and the hourly admission cap (overflow is dropped, see above).
 function takeBatch(queue, size, wide = false) {
   const batch = [];
   let n = 0;
@@ -144,9 +195,9 @@ function takeBatch(queue, size, wide = false) {
     if (item.direct) { applyDirect(item); continue; }
     const match = store.findFuzzyMatch(item.title);
     if (match) { store.addSourceToEvent(match, item); store.stats.triaged++; continue; }
+    if (!item.retries && isRepeatTitle(item)) { store.stats.triaged++; store.stats.repeats = (store.stats.repeats || 0) + 1; continue; }
     if (wide) {
-      const h = heuristicTriage(item);
-      if (h.score < config.prefilterMinScore) { store.stats.triaged++; store.stats.prefiltered = (store.stats.prefiltered || 0) + 1; continue; }
+      if (heur(item) < config.prefilterMinScore) { store.stats.triaged++; store.stats.prefiltered = (store.stats.prefiltered || 0) + 1; continue; }
       // Over the hourly cap: dropped, not keyword-triaged (keyword verdicts on raw titles put opinion pieces and sports
       // on the map with no location). Raise WIDE_NET_CLAUDE_PER_HOUR if this counter grows.
       if (wideWin.count() >= config.wideNetClaudePerHour) { store.stats.triaged++; store.stats.capped = (store.stats.capped || 0) + 1; continue; }
@@ -158,12 +209,23 @@ function takeBatch(queue, size, wide = false) {
   return batch;
 }
 
+// A batch the API could not answer goes back to its queue for another go; after two misses the items are judged by
+// keywords (screen) or dropped (desk). Nothing is keyword-triaged while the API is merely paused.
+function requeue(queue, batch, max = 2) {
+  const back = [];
+  for (const it of batch) { it.retries = (it.retries || 0) + 1; if (it.retries <= max) back.push(it); }
+  queue.unshift(...back);
+  return batch.filter((it) => it.retries > max);
+}
+
 async function runBatch() {
   if (busy) return;
   busy = true;
   try {
-    if (triageStatus().mode !== 'claude') {
-      // Heuristics are free: drain everything.
+    const mode = triageStatus().mode;
+    if (mode === 'backoff') { store.stats.mode = 'claude'; return; } // paused: the queues wait, nothing is keyword-triaged
+    if (mode !== 'claude') {
+      // No key, or a rejected one: heuristics are free, drain everything.
       let b;
       while ((b = takeBatch(store.queue, 200)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
       while ((b = takeBatch(store.wideQueue, 200, true)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
@@ -173,6 +235,7 @@ async function runBatch() {
       return;
     }
     store.stats.mode = 'claude';
+    prioritiseWide();
     const jobs = [];
     const now = Date.now();
     const oldest = (q) => q.length ? Math.min(...q.slice(0, 50).map((it) => it.qAt || 0)) : Infinity;
@@ -215,7 +278,8 @@ async function runBatch() {
 // Loosely similar pairs go to the cheap model instead: same incident or not. Every minute, each pair judged once;
 // a busy day is a few dozen pairs, a fraction of a cent. 24-hour window: a long-running event whose headline moved on
 // (an election night rolling into its results) can still be matched against a fresh event for the same result.
-const MergeOutput = z.object({ pairs: z.array(z.object({ pair: z.number().int(), same: z.boolean() })) });
+const MergePair = z.object({ pair: z.number().int(), same: z.boolean() });
+const MergeOutput = z.object({ pairs: z.array(MergePair) });
 const MERGE_SYSTEM = `You maintain the event list of a live world-news map. Each pair below is two event records that might describe the same incident. Answer same=true only when both records are about one and the same incident: another outlet's report of it, a casualty or detail update, or a later development of that specific incident. Answer same=false for distinct incidents even when they share a place, war, election or day: a different city struck, a different race or seat won, a different crash. Also same=false when one record is broader than the other: a roundup, overview, tally or briefing covering several incidents ("midterms reshape Congress", "23 nationals killed in the conflict", "MoD claims strikes on several targets") versus one of the incidents it covers; a reaction, statement, investigation or retaliation versus the incident it responds to. The test: would one pin with one headline represent both records faithfully? Use the times, places, numbers and names; when in doubt, same=false.`;
 const judged = new Map(); // "newerId|olderId" -> when it was judged (pairs are asked once)
 async function mergeCheck() {
@@ -227,19 +291,18 @@ async function mergeCheck() {
   const input = pairs.map((p, i) => ({ pair: i, a: brief(p.a), b: brief(p.b) }));
   try {
     store.stats.apiCalls++;
-    const res = await c.messages.parse({
+    const out = await structured(c, {
       model: config.stage1Model,
       max_tokens: 2000,
       ...thinkingFor(config.stage1Model, 'screen'),
       system: [{ type: 'text', text: MERGE_SYSTEM, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: `Current time: ${new Date().toISOString()}\n\n${JSON.stringify(input)}` }],
       output_config: { effort: 'low', format: zodOutputFormat(MergeOutput) },
-    });
-    recordUsage(config.stage1Model, res, pairs.length, 'merge');
-    if (!res.parsed_output) return;
+    }, MergePair, 'pairs');
+    recordUsage(config.stage1Model, out.res, pairs.length, 'merge');
     const now = Date.now();
     let merged = 0;
-    for (const r of res.parsed_output.pairs) {
+    for (const r of out.items) {
       const p = pairs[r.pair];
       if (!p) continue;
       judged.set(`${p.a.id}|${p.b.id}`, now);
@@ -258,13 +321,14 @@ async function mergeCheck() {
 // Events that ended up without a pin (the desk said "none", or a headline only became English after translation) get a
 // second chance every two minutes: first the gazetteer on the English headline and summary, then the cheap model for
 // the rest, in one batch. Each event is tried at most once every six hours.
-const LocateOutput = z.object({ items: z.array(z.object({
+const LocateItem = z.object({
   id: z.string(),
   place: z.string().nullable().describe('City, town, region or country name, else null'),
   country: z.string().nullable().describe('ISO 3166-1 alpha-2 code, else null'),
   lat: z.number().nullable(), lon: z.number().nullable(),
-  precision: z.enum(['city', 'region', 'country', 'global', 'none']),
-})) });
+  precision: z.string().describe(`One of: ${PRECISIONS.join(', ')}`),
+});
+const LocateOutput = z.object({ items: z.array(LocateItem) });
 const LOCATE_SYSTEM = `You place news events on a world map. For each event (headline, summary, outlet and the outlet's country) give the most specific place the text and your knowledge justify: the city or town where it happened, else the region, else the country, with lat/lon from your own knowledge. Place the EVENT, not the outlet and not a politician commenting on it. precision "global" for things with no single place (markets, a worldwide company, a UN vote); "none" only when the text gives no clue at all. Do not assume the outlet's country unless the text supports it.`;
 async function locatePass() {
   const c = getClient();
@@ -291,19 +355,19 @@ async function locatePass() {
     const input = batch.map((e) => { const s = e.sources[0] || {}; return { id: e.id, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }; });
     try {
       store.stats.apiCalls++;
-      const res = await c.messages.parse({
+      const out = await structured(c, {
         model: config.stage1Model,
         max_tokens: 4000,
         ...thinkingFor(config.stage1Model, 'screen'),
         system: [{ type: 'text', text: LOCATE_SYSTEM, cache_control: { type: 'ephemeral' } }],
         messages: [{ role: 'user', content: JSON.stringify(input) }],
         output_config: { effort: 'low', format: zodOutputFormat(LocateOutput) },
-      });
-      recordUsage(config.stage1Model, res, batch.length, 'locate');
-      for (const r of res.parsed_output?.items || []) {
+      }, LocateItem);
+      recordUsage(config.stage1Model, out.res, batch.length, 'locate');
+      for (const r of out.items) {
         const e = store.events.get(r.id);
         if (!e || e.lat != null) continue;
-        const loc = sanitize({ name: r.place, country: r.country, lat: r.lat, lon: r.lon, precision: r.precision });
+        const loc = sanitize({ name: r.place, country: r.country, lat: r.lat, lon: r.lon, precision: pick(r.precision, PRECISIONS, 'none') });
         if (loc.precision === 'none') continue;
         apply(e, loc); model++;
       }
@@ -338,31 +402,34 @@ function recordError(e) {
 // ---------- Stage 1 ----------
 async function screenBatch(batch) {
   const c = getClient();
-  let results = null;
+  let results = null, failed = !c;
   if (c) {
     lastKey = config.apiKey;
     // Title only: the headline decides nearly every screen verdict, and the snippet doubled the token bill.
     const items = batch.map((it) => ({ id: it.id, src: it.source, trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), title: it.title }));
     try {
       store.stats.apiCalls++;
-      const res = await c.messages.parse({
+      const out = await structured(c, {
         model: config.stage1Model,
         max_tokens: 6000,
         ...thinkingFor(config.stage1Model, 'screen'),
         system: [{ type: 'text', text: SCREEN_SYSTEM, cache_control: { type: 'ephemeral' } }],
         messages: [{ role: 'user', content: JSON.stringify(items) }],
         output_config: { effort: 'low', format: zodOutputFormat(ScreenOutput) },
-      });
-      recordUsage(config.stage1Model, res, batch.length, 'screen');
-      if (res.stop_reason === 'refusal') store.stats.lastError = `refusal: ${res.stop_details?.category || ''}`;
-      else if (!res.parsed_output) store.stats.lastError = `unparsable screen output (stop_reason=${res.stop_reason})`;
-      else { results = new Map(res.parsed_output.items.map((r) => [r.id, r])); store.stats.lastError = null; }
-    } catch (e) { recordError(e); }
+      }, ScreenItem);
+      recordUsage(config.stage1Model, out.res, batch.length, 'screen');
+      if (out.refusal || (!out.items.length && out.issue)) { store.stats.lastError = out.issue; failed = true; }
+      else { results = new Map(out.items.map((r) => [r.id, r])); store.stats.lastError = null; }
+    } catch (e) { recordError(e); failed = true; }
   }
+  // A failed call (API error, refusal, nothing parsable) is retried later; items the model skipped go back too.
+  const back = failed ? batch : batch.filter((it) => !results.has(it.id));
+  const giveUp = back.length ? [...requeue(store.queue, back.filter((it) => !isWideItem(it))), ...requeue(store.wideQueue, back.filter(isWideItem))] : [];
   for (const item of batch) {
     const r = results?.get(item.id);
+    if (!r && !giveUp.includes(item)) continue; // requeued
     let keep, score, category;
-    if (r) { keep = r.keep; score = r.score; category = CATEGORIES.includes(r.category) ? r.category : 'other'; }
+    if (r) { keep = r.keep; score = r.score; category = pick(r.category, CATEGORIES, 'other'); }
     else { const h = heuristicTriage(item); keep = h.newsworthy; score = h.score; category = h.category; }
     store.stats.screened = (store.stats.screened || 0) + 1;
     if (keep && score >= config.stage1MinScore) {
@@ -387,9 +454,13 @@ async function deskBatch(batch, wanted = config.model) {
     if (deskWin.count() + batch.length <= config.deskItemsPerHour) for (let i = 0; i < batch.length; i++) deskWin.mark();
     else { model = config.deskModelWide; store.stats.deskOverflow = (store.stats.deskOverflow || 0) + batch.length; }
   }
-  let results = await claudeTriage(batch, model);
-  if (!results) results = batch.map((it) => ({ id: it.id, ...heuristicTriage(it) }));
-  applyResults(batch, results);
+  const results = await claudeTriage(batch, model);
+  // Items without a verdict (API error, refusal, skipped or invalid in the answer) wait for another desk run; after two
+  // misses they are dropped rather than placed by keywords.
+  const got = new Set((results || []).map((r) => r.id));
+  const missing = batch.filter((it) => !got.has(it.id));
+  if (missing.length) { const dropped = requeue(store.candidates, missing); store.stats.triaged += dropped.length; store.stats.dropped += dropped.length; }
+  if (results?.length) applyResults(batch.filter((it) => got.has(it.id)), results);
 }
 
 async function claudeTriage(batch, model) {
@@ -405,7 +476,7 @@ async function claudeTriage(batch, model) {
   const user = `Current time: ${new Date(now).toISOString()}\n\nINCOMING ITEMS (${items.length}):\n${JSON.stringify(items)}`;
   try {
     store.stats.apiCalls++;
-    const res = await c.messages.parse({
+    const out = await structured(c, {
       model,
       max_tokens: 16000,
       ...thinkingFor(model),
@@ -415,13 +486,12 @@ async function claudeTriage(batch, model) {
       ],
       messages: [{ role: 'user', content: user }],
       output_config: { effort: 'low', format: zodOutputFormat(Output) },
-    });
-    recordUsage(model, res, batch.length, model === config.model ? 'desk' : 'desk-wide');
-    if (res.stop_reason === 'refusal') { store.stats.lastError = `refusal: ${res.stop_details?.category || ''}`; return null; }
-    if (!res.parsed_output) { store.stats.lastError = `unparsable output (stop_reason=${res.stop_reason})`; return null; }
-    const byId = new Map(res.parsed_output.items.map((r) => [r.id, r]));
+    }, Result);
+    recordUsage(model, out.res, batch.length, model === config.model ? 'desk' : 'desk-wide');
+    if (out.refusal || (!out.items.length && out.issue)) { store.stats.lastError = out.issue; return null; }
     store.stats.lastError = null;
-    return batch.map((it) => byId.get(it.id) || { id: it.id, ...heuristicTriage(it) });
+    const ids = new Set(batch.map((it) => it.id));
+    return out.items.filter((r) => ids.has(r.id)).map((r) => ({ ...r, category: pick(r.category, CATEGORIES, 'other'), location: { ...r.location, precision: pick(r.location?.precision, PRECISIONS, 'none') } }));
   } catch (e) { recordError(e); return null; }
 }
 
@@ -457,6 +527,8 @@ function applyResults(batch, results) {
     const r = byId.get(item.id);
     store.stats.triaged++;
     if (!r || !r.newsworthy || r.score < minScore) { store.stats.dropped++; continue; }
+    // Last guard on weak verdicts: sports, line-ups, launches and show business that the cheap desk still waves through.
+    if ((r.severity <= 2 || r.category === 'other') && looksLikeJunk(r.headline)) { store.stats.dropped++; store.stats.junk = (store.stats.junk || 0) + 1; continue; }
     let existing = r.event_id ? (store.events.get(r.event_id) || createdFor.get(r.event_id)) : null;
     // Guard against parallel batches (or an event outside the model's active list) creating the same incident twice:
     // fuzzy-match the rewritten headline against events of the same category started in the last two hours in the
@@ -474,6 +546,7 @@ function applyResults(batch, results) {
     const ev = makeEvent(item, r);
     createdFor.set(item.id, ev);
     store.upsertEvent(ev);
+    store.creditSource(item.sourceId);
     if (ev.lat != null) refine(ev).then((hit) => { if (hit) { ev.lat = hit.lat; ev.lon = hit.lon; ev.refined = true; store.upsertEvent(ev); } }).catch(() => {});
   }
 }

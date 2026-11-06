@@ -90,7 +90,7 @@
       <div class="usage-days">${bars}</div>
       <div class="sys-note">Estimates at list prices per model (input, output, cache read, cache write); "in" counts cached tokens, which cost a tenth. Booked per call in <code>data/usage.json</code>, so it survives restarts${proj}.</div></div>`;
   }
-  const STATE = { ok: ['ok', 'ok'], hiccup: ['warn', 'retrying'], failing: ['bad', 'failing'], dead: ['bad', 'dead'], pending: ['dim', 'pending'] };
+  const STATE = { ok: ['ok', 'ok'], quiet: ['dim', 'quiet'], hiccup: ['warn', 'retrying'], failing: ['bad', 'failing'], dead: ['bad', 'dead'], pending: ['dim', 'pending'] };
   function render() {
     const s = status; if (!s) { body.innerHTML = '<div class="empty">Loading…</div>'; return; }
     $('#adminSub').textContent = `${s.events} events · ${s.clients} viewer${s.clients === 1 ? '' : 's'} · updated ${ago(s.now)}`;
@@ -103,18 +103,19 @@
     const sum = s.sources || {};
     const byTier = [1, 2, 3, 4].map((t) => src.filter((x) => x.tier === t).length);
     const q = srcQuery.toLowerCase();
-    const matchF = (x) => srcFilter === 'all' || (srcFilter === 'problems' ? x.state === 'failing' || x.state === 'dead' : srcFilter === 'hiccup' ? x.state === 'hiccup' : srcFilter === 'dead' ? x.state === 'dead' : srcFilter === 'disabled' ? !x.enabled : srcFilter === 'official' ? x.id.startsWith('off:') : srcFilter === 'telegram' ? x.type === 'telegram' : String(x.tier) === srcFilter);
+    const matchF = (x) => srcFilter === 'all' || (srcFilter === 'problems' ? x.state === 'failing' || x.state === 'dead' : srcFilter === 'hiccup' ? x.state === 'hiccup' : srcFilter === 'dead' ? x.state === 'dead' : srcFilter === 'quiet' ? x.state === 'quiet' : srcFilter === 'disabled' ? !x.enabled : srcFilter === 'official' ? x.id.startsWith('off:') : srcFilter === 'regional' ? x.id.startsWith('rg:') : srcFilter === 'telegram' ? x.type === 'telegram' : String(x.tier) === srcFilter);
     const shown = src.filter((x) => matchF(x) && (!q || `${x.name} ${x.id} ${x.country || ''}`.toLowerCase().includes(q))).sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name)).slice(0, 400);
     const srow = (x) => {
       const h = x.health || {}, [cls, word] = STATE[x.state] || STATE.pending;
-      const detail = x.state === 'ok' ? `${h.lastFresh ?? 0} new · ${h.lastCount} items` : x.state === 'pending' ? 'pending' : `${word}${h.streak > 1 ? ` ×${h.streak}` : ''}${h.error ? ` · ${h.error.slice(0, 40)}` : ''}`;
+      const yieldTxt = h.items >= 20 ? ` · ${h.shown || 0}/${h.items} shown` : '';
+      const detail = x.state === 'ok' ? `${h.lastFresh ?? 0} new · ${h.lastCount} items${yieldTxt}` : x.state === 'quiet' ? `quiet · 0/${h.items} shown` : x.state === 'pending' ? 'pending' : `${word}${h.streak > 1 ? ` ×${h.streak}` : ''}${h.error ? ` · ${h.error.slice(0, 40)}` : ''}`;
       const retry = x.state !== 'ok' && x.state !== 'pending' ? `<button class="link rt" data-retry="${esc(x.id)}" title="Poll now">retry</button>` : '';
       return `<div class="srow"><input type="checkbox" data-id="${esc(x.id)}" ${x.enabled ? 'checked' : ''}/><span class="t">T${x.tier}</span><span class="nm" title="${esc(x.url)}${h.error ? `\n${esc(h.error)}` : ''}">${esc(x.name)}</span>${retry}${st(cls, detail, h.error || '')}</div>`;
     };
     const el = s.elections;
     body.innerHTML = `
       <div class="card"><h4>Pipeline ${mode}<span class="r">last triage ${stt.lastTriageAt ? ago(stt.lastTriageAt) : 'never'}</span></h4>
-        ${kv([['Ingested', fmt(stt.ingested)], ['Pre-filtered', fmt(stt.prefiltered || 0)], ['Screened', fmt(stt.screened || 0)], ['Attached', fmt(stt.attached || 0)], ['Merged', fmt(stt.merged || 0)], ['Located', fmt(stt.located || 0)], ['Capped', fmt(stt.capped || 0)], ['Shortlisted', fmt(stt.shortlisted || 0)], ['Shown', fmt(stt.shown)]])}
+        ${kv([['Ingested', fmt(stt.ingested)], ['Noise', fmt(stt.noise || 0), 'siren chatter'], ['Repeats', fmt(stt.repeats || 0), 'same title'], ['Pre-filtered', fmt(stt.prefiltered || 0)], ['Capped', fmt(stt.capped || 0)], ['Screened', fmt(stt.screened || 0)], ['Attached', fmt(stt.attached || 0)], ['Shortlisted', fmt(stt.shortlisted || 0)], ['Junk', fmt(stt.junk || 0), 'desk guard'], ['Merged', fmt(stt.merged || 0)], ['Located', fmt(stt.located || 0)], ['Shown', fmt(stt.shown)]])}
         <div class="sys-note">Queues: ${s.mainQueue} curated · ${s.wideQueue} wide net · ${s.candidates} shortlist. Min score ${s.minScore}.${s.triage.reason ? ` ${esc(s.triage.reason)}.` : ''}</div>
         ${stt.lastError ? `<div class="err-line">${esc(stt.lastError)}</div>` : ''}
       </div>
@@ -126,9 +127,9 @@
       ${el ? `<div class="card"><h4>Elections<span class="r">${el.enabled ? `${el.count} in window` : 'off'}</span></h4><div class="row-list"><div class="r"><span class="pill">Calendar</span><span class="n">${esc(el.source)}</span><span class="d">${el.lastError ? st('bad', el.lastError.slice(0, 48), el.lastError) : el.lastOk ? st('ok', `updated ${ago(el.lastOk)}`) : st('dim', 'pending')}</span></div></div><div class="sys-note">14 days back to 60 days ahead, refreshed every few hours. Status comes from the dates; headlines on the map supply the live picture.</div></div>` : ''}
       <div class="card wide"><h4>Sources<span class="r">${sum.enabled}/${sum.total} enabled · ${sum.ok || 0} ok · ${sum.hiccup || 0} retrying · ${(sum.failing || 0) + (sum.dead || 0)} failing</span></h4>
         ${kv([['Tier 1', byTier[0], 'breaking'], ['Tier 2', byTier[1], 'majors'], ['Tier 3', byTier[2], 'wide'], ['Tier 4', byTier[3], 'discovered'], ['Official', src.filter((x) => x.id.startsWith('off:')).length], ['Telegram', src.filter((x) => x.type === 'telegram').length]])}
-        <div class="src-tools" style="margin-top:12px"><input id="srcQ" placeholder="Filter sources" value="${esc(srcQuery)}"/><select id="srcF"><option value="all">all</option><option value="problems">failing (${(sum.failing || 0) + (sum.dead || 0)})</option><option value="hiccup">retrying (${sum.hiccup || 0})</option><option value="dead">dead (${sum.dead || 0})</option><option value="disabled">disabled</option><option value="official">official</option><option value="telegram">telegram</option><option value="1">tier 1</option><option value="2">tier 2</option><option value="3">tier 3</option><option value="4">tier 4</option></select></div>
+        <div class="src-tools" style="margin-top:12px"><input id="srcQ" placeholder="Filter sources" value="${esc(srcQuery)}"/><select id="srcF"><option value="all">all</option><option value="problems">failing (${(sum.failing || 0) + (sum.dead || 0)})</option><option value="hiccup">retrying (${sum.hiccup || 0})</option><option value="dead">dead (${sum.dead || 0})</option><option value="quiet">quiet (${sum.quiet || 0})</option><option value="disabled">disabled</option><option value="official">official</option><option value="regional">regional</option><option value="telegram">telegram</option><option value="1">tier 1</option><option value="2">tier 2</option><option value="3">tier 3</option><option value="4">tier 4</option></select></div>
         <div id="srcList" class="src-list">${src.length ? shown.map(srow).join('') + (shown.length === 400 ? '<div class="sys-note">Showing first 400; narrow the filter.</div>' : '') : '<div class="sys-note">Loading sources…</div>'}</div>
-        <div class="sys-note">A failed fetch is retried once a moment later, then backed off. <b>retrying</b> = one miss after working fine; <b>failing</b> = two or more in a row; <b>dead</b> = never worked, parked and re-checked once a day. Retry polls a source right now.</div>
+        <div class="sys-note">A failed fetch is retried once a moment later, then backed off. <b>retrying</b> = one miss after working fine; <b>failing</b> = two or more in a row; <b>dead</b> = never worked, parked and re-checked once a day; <b>quiet</b> = a wide-net feed whose last 300+ items never reached the map, polled every few hours and ranked lower until one does. Retry polls a source right now.</div>
       </div>`;
     const sq = $('#srcQ'), sf = $('#srcF'); sf.value = srcFilter;
     sq.oninput = () => { srcQuery = sq.value; const pos = sq.selectionStart; render(); const n = $('#srcQ'); n.focus(); n.setSelectionRange(pos, pos); };

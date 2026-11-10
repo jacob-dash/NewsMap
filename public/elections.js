@@ -7,7 +7,7 @@
   const NEWS_RE = /election|vote|voting|voter|ballot|\bpolls?\b|midterm|turnout|results?\b|candidate|runoff|referendum|landslide|concede|exit poll|count(ing)?\b/i;
   let list = [], on = ls.get('nm.elections', 'on') !== 'off';
   const markers = new Map();
-  const ballot = glyphSvg('ballot');
+  const ballot = NM.legendIcon('ballot');
 
   const when = (e) => (e.status === 'voting' ? 'today' : e.days > 0 ? `in ${e.days} day${e.days === 1 ? '' : 's'}` : `${-e.days} day${e.days === -1 ? '' : 's'} ago`);
   const fmtDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });

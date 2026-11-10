@@ -113,11 +113,16 @@ class Store extends EventEmitter {
   flush() {
     if (!this.dirty) return;
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = STATE_FILE + '.tmp';
+    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
     const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
-    fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], seen: [...this.seen.entries()], queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
-    fs.renameSync(tmp, STATE_FILE);
-    this.dirty = false;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], seen: [...this.seen.entries()], queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
+      fs.renameSync(tmp, STATE_FILE);
+      this.dirty = false;
+    } catch (e) {
+      // Keep dirty so the next flush retries; a transient filesystem failure must not kill the server.
+      console.warn(`[store] save failed; will retry: ${e.code || 'filesystem error'}`);
+    } finally { try { fs.unlinkSync(tmp); } catch { /* renamed or already removed */ } }
   }
 
   prune() {

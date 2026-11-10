@@ -167,7 +167,7 @@
     const count = !on ? '' : st ? `${n >= 1000 ? (n / 1000).toFixed(1) + 'k' : n} today` : '';
     const sub = Object.keys(KINDS).filter((k) => k !== 'nightlife').map((k) => `<span class="${off.has(k) ? 'off' : ''}" data-k="${k}" title="Toggle ${lbl(k)}"><i style="background:${col(k)}"></i>${lbl(k)}</span>`).join('');
     const note = !on ? '' : st && !st.tm.enabled ? 'Club nights and festivals only. Add a free <code>TICKETMASTER_API_KEY</code> for concerts, sports and theatre.' : st?.tm.lastError ? `Ticketmaster: ${esc(st.tm.lastError)}` : data?.mode === 'cities' ? 'Bubbles are cities; zoom in for venues.' : '';
-    $('#happeningItems').innerHTML = `<div class="lg hp ${on ? '' : 'off'}" style="--c:#d97757" title="Concerts, sports, theatre, festivals happening today (Ticketmaster + Wikidata)"><i class="lgi">${svg('music')}</i><span class="lbl">Happenings</span><span class="n">${count}</span></div>`
+    $('#happeningItems').innerHTML = `<div class="lg hp ${on ? '' : 'off'}" style="--c:#d97757" title="Concerts, sports, theatre, festivals happening today (Ticketmaster + Wikidata)"><i class="lgi">${NM.legendIcon('music')}</i><span class="lbl">Happenings</span><span class="n">${count}</span></div>`
       + (on ? `<div class="hp-sub">${sub}</div>${note ? `<div id="happeningNote">${note}</div>` : ''}` : '');
     $('#happeningItems').querySelector('.lg').onclick = () => { on = !on; ls.set('nm.happenings', on ? 'on' : 'off'); load(); loadBars(); };
     $('#happeningItems').querySelectorAll('.hp-sub span').forEach((s) => s.onclick = () => { const k = s.dataset.k; off.has(k) ? off.delete(k) : off.add(k); ls.set('nm.hkoff', JSON.stringify([...off])); clear(); data = null; load(); });
@@ -181,7 +181,7 @@
     const count = !on ? '' : bars ? `${total >= 1000 ? (total / 1000).toFixed(1) + 'k' : total} tonight` : '';
     const list = barsOn && top.length ? `<div class="el-next">${top.map((c) => `<div data-key="${esc(c.key)}" style="--c:${col('nightlife')}" title="${esc(cityName(c))}: ${c.n} bars & clubs with something on"><i></i><span>${esc(cityName(c))}</span><b>${c.n}</b></div>`).join('')}</div>` : '';
     const note = !barsOn ? '' : bars && !total ? 'Nothing listed at bars or clubs right now (listings come from Resident Advisor and Ticketmaster).' : '';
-    $('#barItems').innerHTML = `<div class="lg bc ${barsOn ? '' : 'off'}" style="--c:${col('nightlife')}" title="Bars, pubs and clubs with something on tonight. Club nights from Resident Advisor; anything Ticketmaster lists at a bar or club."><i class="lgi">${svg('nightlife')}</i><span class="lbl">Bars &amp; clubs</span><span class="n">${count}</span></div>${list}${note ? `<div class="hp-note">${note}</div>` : ''}`;
+    $('#barItems').innerHTML = `<div class="lg bc ${barsOn ? '' : 'off'}" style="--c:${col('nightlife')}" title="Bars, pubs and clubs with something on tonight. Club nights from Resident Advisor; anything Ticketmaster lists at a bar or club."><i class="lgi">${NM.legendIcon('nightlife')}</i><span class="lbl">Bars &amp; clubs</span><span class="n">${count}</span></div>${list}${note ? `<div class="hp-note">${note}</div>` : ''}`;
     $('#barItems').querySelector('.lg').onclick = () => {
       if (!on) { on = true; ls.set('nm.happenings', 'on'); off.delete('nightlife'); } else off.has('nightlife') ? off.delete('nightlife') : off.add('nightlife');
       ls.set('nm.hkoff', JSON.stringify([...off])); clear(); data = null; load(); loadBars();

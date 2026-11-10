@@ -1,7 +1,7 @@
 /* Service worker: makes the app installable and lets the shell open offline. Network first, so a deploy is picked up
    on the next load; the cache is only a fallback. API, auth and streams are never cached. */
-const CACHE = 'news-shell-v4';
-const SHELL = ['/map/world-dark.jpg', '/', '/style.css', '/app.js', '/traffic.js', '/elections.js', '/happenings.js', '/favicon.svg', '/manifest.webmanifest'];
+const CACHE = 'news-shell-v5';
+const SHELL = ['/map/world-dark.jpg', '/', '/style.css', '/app.js', '/traffic.js', '/elections.js', '/happenings.js', '/anime.js', '/favicon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))); self.clients.claim(); });

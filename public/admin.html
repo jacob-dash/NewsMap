@@ -8,6 +8,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="admin.css" />
 </head>
 <body class="admin">
 <div class="admin-wrap">
@@ -19,6 +20,7 @@
     <span class="admin-sub" id="adminSub"></span>
     <span class="admin-user dim small hidden" id="adminUser"></span>
     <a class="btn sm" href="/">← Map</a>
+    <button class="btn sm hidden" id="securityLink" type="button">Change password</button>
     <button class="btn sm hidden" id="logout">Sign out</button>
   </header>
 
@@ -34,8 +36,43 @@
     <div class="err hidden" id="loginErr"></div>
   </section>
 
-  <main class="admin-grid" id="adminBody"></main>
+  <div id="adminWorkspace" class="admin-workspace hidden">
+    <aside class="admin-sidebar">
+      <div class="nav-caption">WORKSPACE</div>
+      <nav id="adminNav" aria-label="Administration">
+        <button data-view="overview" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>Overview</button>
+        <button data-view="models"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg>AI models</button>
+        <button data-view="integrations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v4a6 6 0 0 1-12 0V8Zm6 10v4"/></svg>Integrations</button>
+        <button data-view="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v17h17M9 16v-5m5 5V7m5 9V4"/></svg>Usage &amp; costs</button>
+        <button data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1"/></svg>Sources</button>
+        <button data-view="security"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></svg>Security</button>
+      </nav>
+      <div class="sidebar-foot"><span class="status-dot"></span>Live monitoring<small>Refreshes every 5 seconds</small></div>
+    </aside>
+    <div class="admin-content">
+      <div class="page-heading"><div><p class="eyebrow">ADMINISTRATION</p><h1 id="pageTitle">Overview</h1><p id="pageDescription">Monitor the news pipeline and connected services.</p></div><span class="live-label"><i class="status-dot"></i> LIVE</span></div>
+      <div id="adminMetrics" class="admin-metrics"></div>
+      <main id="adminBody"></main>
+      <section id="securityOverview" class="card hidden">
+        <h4>Account security</h4><div class="security-setting"><div><h3>Administrator password</h3><p>Update your password and sign out other sessions.</p></div><button class="btn" id="openPassword" type="button">Change password</button></div>
+        <div class="security-setting"><div><h3>Sign-in protection</h3><p>Image verification and rate limits protect password sign-in.</p></div><span class="security-badge">Enabled</span></div>
+        <div class="security-setting"><div><h3>Session protection</h3><p>Signed, expiring cookies. Password changes revoke older sessions.</p></div><span class="security-badge">Enabled</span></div>
+      </section>
+    </div>
+  </div>
+  <dialog id="adminSecurity" class="password-dialog" aria-labelledby="passwordTitle" aria-describedby="passwordHelp">
+    <div class="dialog-heading"><div><p class="eyebrow">ACCOUNT SECURITY</p><h2 id="passwordTitle">Change password</h2></div><button id="closePassword" class="btn sm" type="button" aria-label="Close change password"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <p id="passwordHelp">Choose a password with at least 14 characters. Other sessions will be signed out.</p>
+    <form id="passwordForm" class="password-form">
+      <label>Current password<input id="currentPassword" type="password" autocomplete="current-password" maxlength="1024"></label>
+      <label>New password<input id="newPassword" type="password" autocomplete="new-password" minlength="14" maxlength="1024" required></label>
+      <label>Confirm new password<input id="confirmPassword" type="password" autocomplete="new-password" minlength="14" maxlength="1024" required></label>
+      <div class="dialog-actions"><button class="btn" type="button" id="cancelPassword">Cancel</button><button class="btn primary" type="submit">Update password</button></div>
+    </form>
+    <p id="passwordResult" class="sys-note" role="status"></p>
+  </dialog>
 </div>
+<script src="captcha.js"></script>
 <script src="admin.js"></script>
 </body>
 </html>

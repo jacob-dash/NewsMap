@@ -1,0 +1,61 @@
+NewsMap security review - 2026-11-07
+
+Scope: local source review of password/session/OAuth handling, HTTP middleware,
+admin/Ask sign-in, AniList account routes, watcher privacy, and npm dependencies.
+This is a targeted application review, not an independent penetration test.
+
+Fixed
+- Plaintext ADMIN_PASSWORD: migrated to a random-salt scrypt hash and removed
+  from .env. No plaintext backup was created and no credential was printed.
+- Added Admin > Security password changes with current-password verification,
+  a 14-character minimum, bounded input, atomic serialized persistence, and
+  invalidation of older sessions even when SESSION_SECRET is configured.
+- Added a single-use, IP-bound, five-minute raster image CAPTCHA to both
+  password forms. Verification is server-side; the answer is not sent as text.
+- Per-IP sign-in limits, aggregate password/CAPTCHA limits, asynchronous scrypt,
+  bounded limiter/challenge storage, endpoint throttles and SSE connection caps.
+- AniList list reads/writes, account connection/disconnection, watcher window
+  titles and detection injection now require authentication. Public schedule
+  responses no longer include the connected account identity.
+- Diagnostics file writes now require authentication and have a rate limit.
+- Cross-site writes, foreign Host headers and form-encoded writes are rejected.
+  Forwarding headers are trusted only with explicit TRUST_PROXY configuration.
+- Security headers: CSP, frame denial, nosniff, same-origin referrers, restricted
+  permissions, HSTS on HTTPS, and no-store on API/auth/admin responses.
+- Rejected malformed cookies safely, unsafe OAuth return paths, expired Google
+  ID tokens, and OAuth state cookies presented as authentication cookies.
+- Validated episode progress and removed HTTP stack traces from error responses.
+- Restored password/provider choices when an Ask session expires.
+
+Adult anime preference
+- ANIME_ADULT=true is now set locally and is the default for new installations.
+- The top-right 18+ button persists changes. Changing it requires login.
+- Search no longer hardcodes exclusion of adult titles; schedule/list/search
+  caches are refreshed or invalidated when the preference changes.
+
+Validation
+- Automated HTTP tests cover password migration and persistence, concurrent
+  settings updates, CAPTCHA success/replay, session revocation, password changes,
+  old-password rejection, malformed cookies, CSRF, content types, foreign hosts,
+  rate limiting, OAuth redirect restrictions and state/session separation.
+- Live unauthenticated probes returned 401 for admin data, private AniList data,
+  list writes, watcher data/test injection, diagnostics and settings changes.
+- Browser checked the rendered CAPTCHA and working anime page with 18+ enabled.
+- npm dependency audit: no known vulnerabilities at the time of this review.
+
+Limits and deployment notes
+- The local image CAPTCHA adds friction for basic bots; OCR/solver services can
+  defeat it. It is not MFA or a managed anti-bot service. Existing Google/GitHub
+  sign-in remains available when configured. The image has no audio alternative.
+- Limiters/challenges are in-process and reset on restart. Multiple server
+  instances would need a shared store. Network DDoS protection belongs upstream.
+- PUBLIC_URL must match the browser origin exactly. For remote access use HTTPS
+  and configure only actual proxy networks in TRUST_PROXY. Local HTTP does not
+  encrypt traffic. Filesystem/API/OAuth secrets remain server-side secrets and
+  depend on the Windows account's access controls.
+- Hashing cannot erase earlier .env versions held by OneDrive or other backups.
+  Use the new password form to rotate the previous password if that matters.
+- Logout clears the browser cookie; a copied stateless session remains valid
+  until expiry or password rotation. Password rotation revokes all old sessions.
+- Google/GitHub/AniList provider sign-in was reviewed but not performed against
+  external accounts. The actual user's password was not changed during testing.

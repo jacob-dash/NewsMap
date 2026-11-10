@@ -5,6 +5,7 @@ import Parser from 'rss-parser';
 import { execFile } from 'node:child_process';
 import { config } from '../config.js';
 import { sha1, canonicalUrl, stripHtml } from '../util.js';
+import { readText } from './network.js';
 
 const parser = new Parser({
   timeout: 20_000,
@@ -29,9 +30,9 @@ const looseParser = new Parser({ xml2js: { strict: false, normalizeTags: true },
 
 // Fetch the feed text ourselves so we can repair the sloppy XML many outlets publish before parsing.
 // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
-function curlText(url, ms = 25_000, ua = config.userAgent) {
+function curlText(url, ms = 25_000, ua = config.userAgent, signal) {
   return new Promise((resolve, reject) => {
-    execFile('curl', ['-sL', '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code}', url], { maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+    execFile('curl', ['-sL', '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code}', url], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
       if (err) return reject(new Error(`curl exit ${err.code ?? '?'}${err.code === 28 ? ' (timeout)' : err.code === 35 ? ' (TLS)' : err.code === 6 ? ' (DNS)' : err.code === 7 ? ' (connect)' : ''}`));
       const i = stdout.lastIndexOf('\n'); const code = Number(stdout.slice(i + 1));
       if (code !== 200) return reject(new Error(`HTTP ${code} (curl)`));
@@ -47,29 +48,33 @@ const ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text
 const transient = (e) => /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|aborted|curl exit (6|7|28|35|52|56)\b/i.test(`${e?.message || e} ${e?.cause?.message || ''}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function fetchOnce(url, timeoutMs) {
+async function fetchOnce(url, timeoutMs, signal) {
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' });
+    signal?.throwIfAborted();
+    const res = await fetch(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), redirect: 'follow' });
     if ([401, 403, 406, 429, 503].includes(res.status)) {
       // Probably a bot shield: one more go through curl with a browser UA before giving up.
-      try { return await curlText(url, timeoutMs, BROWSER_UA); } catch { throw new Error(`HTTP ${res.status}`); }
+      await res.body?.cancel().catch(() => {});
+      try { return await curlText(url, timeoutMs, BROWSER_UA, signal); } catch { signal?.throwIfAborted(); throw new Error(`HTTP ${res.status}`); }
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
+    return await readText(res);
   } catch (e) {
     // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
+    signal?.throwIfAborted();
     if (!/fetch failed|ECONNRESET|EPROTO|certificate|TLS|SSL/i.test(String(e.message) + String(e.cause?.message || ''))) throw e;
-    return curlText(url, timeoutMs);
+    return curlText(url, timeoutMs, config.userAgent, signal);
   }
 }
 
-export async function fetchFeedText(url, { timeoutMs = 20_000 } = {}) {
+export async function fetchFeedText(url, { timeoutMs = 20_000, signal } = {}) {
   let text;
-  try { text = await fetchOnce(url, timeoutMs); }
+  try { text = await fetchOnce(url, timeoutMs, signal); }
   catch (e) {
+    signal?.throwIfAborted();
     if (!transient(e)) throw e;
     await sleep(1500 + Math.random() * 2000);
-    text = await fetchOnce(url, timeoutMs);
+    text = await fetchOnce(url, timeoutMs, signal);
   }
   text = text.replace(/^﻿/, '');
   const start = text.search(/<\?xml|<rss|<feed|<rdf:RDF/i);
@@ -92,9 +97,9 @@ export async function parseFeed(url, opts = {}) {
   }
 }
 
-export async function fetchRss(source) {
+export async function fetchRss(source, { signal } = {}) {
   // The wide net is full of slow small sites: give tier 3/4 more time than the wires.
-  const feed = await parseFeed(source.url, { timeoutMs: (source.tier || 1) >= 3 ? 35_000 : 20_000 });
+  const feed = await parseFeed(source.url, { signal, timeoutMs: (source.tier || 1) >= 3 ? 35_000 : 20_000 });
   const out = [];
   for (const it of feed.items || []) {
     const title = stripHtml(txt(it.title));
@@ -117,10 +122,10 @@ export async function fetchRss(source) {
 }
 
 // Public Telegram channels expose their last ~20 posts at https://t.me/s/<handle> as plain HTML.
-export async function fetchTelegram(source) {
-  const res = await fetch(source.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NewsMap/0.1)' }, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const html = await res.text();
+export async function fetchTelegram(source, { signal } = {}) {
+  const res = await fetch(source.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NewsMap/0.1)' }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
+  if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
+  const html = await readText(res);
   const blocks = html.split('<div class="tgme_widget_message_wrap').slice(1);
   const out = [];
   for (const b of blocks) {
@@ -141,10 +146,10 @@ export async function fetchTelegram(source) {
   return out;
 }
 
-export async function fetchUsgs(source) {
-  const res = await fetch(source.url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const gj = await res.json();
+export async function fetchUsgs(source, { signal } = {}) {
+  const res = await fetch(source.url, { headers: { 'User-Agent': config.userAgent }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
+  if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
+  const gj = JSON.parse(await readText(res));
   const out = [];
   for (const f of gj.features || []) {
     const p = f.properties, [lon, lat] = f.geometry.coordinates;
@@ -163,8 +168,8 @@ export async function fetchUsgs(source) {
   return out;
 }
 
-export async function fetchGdacs(source) {
-  const feed = await parseFeed(source.url);
+export async function fetchGdacs(source, { signal } = {}) {
+  const feed = await parseFeed(source.url, { signal });
   const out = [];
   for (const it of feed.items || []) {
     const title = stripHtml(it.title);

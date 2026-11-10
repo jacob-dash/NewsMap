@@ -2,7 +2,7 @@
 # Stopping the task ends only the launcher loop, so the server process is stopped here explicitly.
 #   powershell -ExecutionPolicy Bypass -File scripts\restart-task.ps1
 Stop-ScheduledTask -TaskName 'NewsMap' -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'server\\index\.js' } |
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'server[\/]index\.js' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 2
 Start-ScheduledTask -TaskName 'NewsMap'

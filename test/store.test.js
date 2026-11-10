@@ -18,6 +18,17 @@ const ev = (id, headline, over = {}) => ({
   sources: [{ sourceId: 's1', name: 'Outlet', title: headline, url: `https://x/${id}`, ts: new Date().toISOString(), trust: 2 }], updates: [], ...over,
 });
 
+test('failed state-file replacement keeps changes pending and retries without crashing', (t) => {
+  store.dirty = true;
+  const rename = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('temporary filesystem failure'), { code: 'ENOENT' }); });
+  assert.doesNotThrow(() => store.flush());
+  assert.equal(store.dirty, true);
+  rename.mock.restore();
+  store.flush();
+  assert.equal(store.dirty, false);
+  assert.ok(fs.existsSync(path.join(tmp, 'data', 'state.json')));
+});
+
 test('two outlets wording one strike differently are duplicate candidates; a different city is not', () => {
   store.events.clear();
   store.upsertEvent(ev('a', 'Russian missile strike kills 12 in Kharkiv apartment block'));

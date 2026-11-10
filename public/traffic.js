@@ -160,7 +160,7 @@
         const c = {}; for (const it of data.sea) c[it[6]] = (c[it[6]] || 0) + 1;
         sub = `<div class="tl-sub">${SEA_LEGEND.map((cl) => `<span title="${cl} ships in view"><i style="background:${SEA_COLOR[cl]}"></i>${cl}${c[cl] ? ` ${c[cl]}` : ''}</span>`).join('')}</div>`;
       }
-      return `<div class="lg tl ${na ? 'na' : on.has(k) ? '' : 'off'}" data-kind="${k}" style="--c:${COLOR[k]}" title="${esc(title)}"><i class="${k}"></i>${LABEL[k]}<span class="n">${n}</span></div>${sub}`;
+      return `<div class="lg tl ${na ? 'na' : on.has(k) ? '' : 'off'}" data-kind="${k}" style="--c:${COLOR[k]}" title="${esc(title)}"><i class="lgi">${NM.legendIcon(k)}</i><span class="lbl">${LABEL[k]}</span><span class="n">${n}</span></div>${sub}`;
     }).join('');
     $('#trafficItems').innerHTML = rows;
     const a = status?.air;

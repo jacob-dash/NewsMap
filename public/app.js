@@ -68,37 +68,65 @@
   mq.addEventListener('change', applySheet);
   applySheet();
 
+  // ---- Desktop layout: drag the feed's left edge to resize it (double-click resets to the fluid default) ----
+  const resizer = $('#feedResizer');
+  const feedW = { px: Number(ls.get('nm.feedW', '')) || 0 };
+  function applyFeedW() {
+    const root = document.documentElement.style;
+    if (mq.matches || !feedW.px) root.removeProperty('--feed-w');
+    else root.setProperty('--feed-w', Math.round(Math.min(Math.max(feedW.px, 280), innerWidth * 0.6)) + 'px');
+  }
+  let rdrag = null, rraf = 0;
+  resizer.addEventListener('pointerdown', (e) => { rdrag = { x: e.clientX, w: $('#feed').offsetWidth }; resizer.classList.add('on'); document.body.classList.add('feed-resizing'); try { resizer.setPointerCapture(e.pointerId); } catch { /* synthetic events */ } });
+  resizer.addEventListener('pointermove', (e) => {
+    if (!rdrag) return;
+    feedW.px = rdrag.w + (rdrag.x - e.clientX); applyFeedW();
+    if (!rraf) rraf = requestAnimationFrame(() => { rraf = 0; map.invalidateSize({ pan: false }); });
+  });
+  const endResize = () => { if (!rdrag) return; rdrag = null; resizer.classList.remove('on'); document.body.classList.remove('feed-resizing'); ls.set('nm.feedW', String(Math.round(feedW.px))); map.invalidateSize(); fitMinZoom(); };
+  resizer.addEventListener('pointerup', endResize); resizer.addEventListener('pointercancel', endResize);
+  resizer.addEventListener('dblclick', () => { feedW.px = 0; ls.set('nm.feedW', ''); applyFeedW(); map.invalidateSize(); fitMinZoom(); });
+  mq.addEventListener('change', applyFeedW);
+  window.addEventListener('resize', applyFeedW);
+  applyFeedW();
+
   // ---- Glyphs ----
   // Stroke icons on a 24x24 grid. Each event gets one from its wording (earthquake, drone, ship, protest...) and falls
   // back to its category, so the map reads at a glance instead of as coloured circles.
   // Filled silhouettes where the shape allows it (they survive 11 px far better than thin strokes); strokes only for
   // line-like symbols (waves, seismograph, spiral, crosshair).
-  const F = 'fill="currentColor" stroke="none"';
+  // Icons are from Lucide (lucide.dev, ISC licence): one consistent line set at 2 px, round caps. The same drawing is
+  // used on the map pins (rasterised white on the category colour, slightly heavier stroke), in the feed, in toasts
+  // and in the Layers panel, so a symbol means the same thing everywhere.
   const ICONS = {
-    dot: `<circle cx="12" cy="12" r="3.6" ${F}/>`,
-    burst: `<path ${F} d="M12 2l1.9 5.6 5.4-2.4-2.4 5.4L22 12l-5.1 1.4 2.4 5.4-5.4-2.4L12 22l-1.9-5.6-5.4 2.4 2.4-5.4L2 12l5.1-1.4-2.4-5.4 5.4 2.4z"/>`,
-    crosshair: '<circle cx="12" cy="12" r="5.5"/><path d="M12 2.5v4.5M12 17v4.5M2.5 12H7M17 12h4.5"/>',
-    missile: `<path ${F} d="M21 3c-5.6.1-10.4 3.4-12.6 8.6l4 4C17.6 13.4 20.9 8.6 21 3z"/><path d="M8.4 11.6L4.5 12.6l2.2 2.2M12.4 15.6l-1 3.9 2.2-2.2M4 20l3.2-3.2"/>`,
-    jet: `<path ${F} d="M12 2.5l2.2 7.3L22 13v2.2l-7.6-1.2-1 5.2 2.3 2.1v1.2L12 21.4l-3.7 1.1v-1.2l2.3-2.1-1-5.2L2 15.2V13l7.8-3.2z"/>`,
-    ship: `<path ${F} d="M2.5 14.5h19L19.2 19H4.8z"/><path d="M7 13V9h10v4M11 9V5.5h2V9"/>`,
-    bomb: `<circle cx="10" cy="14.5" r="6.5" ${F}/><path d="M14.6 9.9L18 6.5M18 6.5l2.5-1M18 6.5l1 2.5"/>`,
-    waves: '<path stroke-width="2.6" d="M2.5 8.5c2.4 0 2.4-2.2 4.8-2.2s2.4 2.2 4.7 2.2 2.4-2.2 4.8-2.2 2.4 2.2 4.7 2.2M2.5 15.5c2.4 0 2.4-2.2 4.8-2.2s2.4 2.2 4.7 2.2 2.4-2.2 4.8-2.2 2.4 2.2 4.7 2.2"/>',
-    quake: '<path stroke-width="2.6" d="M2.5 12h3.3l2.2-6.5 3 13 3-9.5 2.2 6.5 1.6-3.5h3.7"/>',
-    flame: `<path ${F} d="M12.5 2.5c.8 4.2 5.5 5.8 5.5 11a6 6 0 0 1-12 0c0-2.3 1-3.6 2.3-4.8.1 2.2 1 3.3 2.2 3.3-.4-3.3-1.3-6.6 2-9.5z"/>`,
-    storm: '<path d="M12 12a2.5 2.5 0 1 0 2.5-2.5 5 5 0 1 0 5 5 8.5 8.5 0 1 1-8.5-8.5"/>',
-    warning: `<path ${F} fill-rule="evenodd" d="M12 2.5L23 21H1zM10.9 9h2.2v5.5h-2.2zm0 7.3h2.2v2.2h-2.2z"/>`,
-    megaphone: `<path ${F} d="M3 9.5v5h3.5L15 19V5L6.5 9.5z"/><path d="M18 9a4.5 4.5 0 0 1 0 6"/>`,
-    building: `<path ${F} d="M2.5 9.5L12 3l9.5 6.5V11h-19zM4 12.5h3V19H4zm5 0h2.5V19H9zm3.5 0H15V19h-2.5zm4.5 0h3V19h-3zM2.5 20h19v2h-19z"/>`,
-    ballot: `<path ${F} fill-rule="evenodd" d="M3 11.5h18V21H3zM8 13h8v1.8H8z"/><path d="M8 11.5V3.5h8v8M9.5 7.5l2 2 3.5-4"/>`,
-    shield: `<path ${F} d="M12 2.5l8.5 3.2v6.3c0 5.2-3.6 8.6-8.5 9.5-4.9-.9-8.5-4.3-8.5-9.5V5.7z"/>`,
-    gavel: `<path ${F} d="M13.5 2.5l8 8-3.2 3.2-8-8z"/><path d="M10.5 8.5l-7.5 7.5 3.2 3.2 7.5-7.5M2.5 21.5h11"/>`,
-    cross: `<path ${F} d="M9.5 3h5v6.5H21v5h-6.5V21h-5v-6.5H3v-5h6.5z"/>`,
-    virus: `<circle cx="12" cy="12" r="4.5" ${F}/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M5.3 5.3l2.8 2.8M15.9 15.9l2.8 2.8M18.7 5.3l-2.8 2.8M8.1 15.9l-2.8 2.8"/>`,
-    chart: `<path ${F} d="M3 13h4v8H3zm7-5h4v13h-4zm7-5h4v18h-4z"/>`,
-    train: `<path ${F} fill-rule="evenodd" d="M6 2.5h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3zM6 6h5v4.5H6zm7 0h5v4.5h-5z"/><path d="M8 22l1.5-4.5M16 22l-1.5-4.5"/>`,
-    nuclear: `<circle cx="12" cy="12" r="2.2" ${F}/><path ${F} d="M12 9.5a2.5 2.5 0 0 0-2.2 1.3L5.5 8.3a7.5 7.5 0 0 1 13 0l-4.3 2.5A2.5 2.5 0 0 0 12 9.5zM9.8 13.3a2.5 2.5 0 0 0 2.2 1.2v5a7.5 7.5 0 0 1-6.5-3.7zM14.2 13.3l4.3 2.5a7.5 7.5 0 0 1-6.5 3.7v-5a2.5 2.5 0 0 0 2.2-1.2z"/>`,
+    dot: '<circle cx="12" cy="12" r="3.5"/>',
+    swords: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>',
+    burst: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+    crosshair: '<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>',
+    missile: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+    jet: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+    ship: '<path d="M12 10.189V14"/><path d="M12 2v3"/><path d="M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6"/><path d="M19.38 20A11.6 11.6 0 0 0 21 14l-8.188-3.639a2 2 0 0 0-1.624 0L3 14a11.6 11.6 0 0 0 2.81 7.76"/><path d="M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1s1.2 1 2.5 1c2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
+    bomb: '<circle cx="11" cy="13" r="9"/><path d="M14.35 4.65 16.3 2.7a2.41 2.41 0 0 1 3.4 0l1.6 1.6a2.4 2.4 0 0 1 0 3.4l-1.95 1.95"/><path d="m22 2-1.5 1.5"/>',
+    waves: '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
+    quake: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+    flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+    storm: '<path d="M21 4H3"/><path d="M18 8H6"/><path d="M19 12H9"/><path d="M16 16h-6"/><path d="M11 20H9"/>',
+    warning: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    megaphone: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>',
+    building: '<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
+    ballot: '<path d="m9 12 2 2 4-4"/><path d="M5 7c0-1.1.9-2 2-2h10a2 2 0 0 1 2 2v12H5V7Z"/><path d="M22 19H2"/>',
+    shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+    gavel: '<path d="m14.5 12.5-8 8a2.119 2.119 0 1 1-3-3l8-8"/><path d="m16 16 6-6"/><path d="m8 8 6-6"/><path d="m9 7 8 8"/><path d="m21 11-8-8"/>',
+    cross: '<path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2h-2z"/>',
+    virus: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2.1 2.1M16.9 16.9 19 19M19 5l-2.1 2.1M7.1 16.9 5 19"/>',
+    chart: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+    train: '<path d="M8 3.1V7a4 4 0 0 0 8 0V3.1"/><path d="m9 15-1-1"/><path d="m15 15 1-1"/><path d="M9 19c-2.8 0-5-2.2-5-5v-4a8 8 0 0 1 16 0v4c0 2.8-2.2 5-5 5Z"/><path d="m8 19-2 3"/><path d="m16 19 2 3"/>',
+    nuclear: '<path d="M12 12h.01"/><path d="M7.5 4.2c-.3-.5-.9-.7-1.3-.4C3.9 5.5 2.3 8.1 2 11c-.1.5.4 1 1 1h5c0-1.5.8-2.8 2-3.4-1.1-1.9-2-3.5-2.5-4.4z"/><path d="M21 12c.6 0 1-.4 1-1-.3-2.9-1.8-5.5-4.1-7.1-.4-.3-1.1-.2-1.3.3-.6.9-1.5 2.5-2.6 4.3 1.2.7 2 2 2 3.5h5z"/><path d="M7.5 19.8c-.3.5-.1 1.1.4 1.3 2.6 1.2 5.6 1.2 8.2 0 .5-.2.7-.8.4-1.3-.5-.9-1.4-2.5-2.5-4.3-1.2.7-2.8.7-4 0-1.1 1.8-2 3.4-2.5 4.3z"/>',
+    music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    nightlife: '<path d="M8 22h8"/><path d="M12 11v11"/><path d="m19 3-7 8-7-8Z"/>',
+    radar: '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/>',
   };
-  const CAT_ICON = { conflict: 'burst', terror: 'bomb', disaster: 'waves', accident: 'warning', unrest: 'megaphone', politics: 'building', security: 'shield', crime: 'gavel', health: 'cross', economy: 'chart', other: 'dot' };
+  const CAT_ICON = { conflict: 'swords', terror: 'bomb', disaster: 'waves', accident: 'warning', unrest: 'megaphone', politics: 'building', security: 'shield', crime: 'gavel', health: 'cross', economy: 'chart', other: 'dot' };
   const KEYWORD_ICONS = [
     [/earthquake|\bquake\b|seismic|tremor|aftershock/i, 'quake'], [/wildfire|\bfires?\b|blaze|burning/i, 'flame'], [/\bflood|tsunami|storm surge|landslide|mudslide/i, 'waves'],
     [/hurricane|typhoon|cyclone|tornado|\bstorm\b|blizzard/i, 'storm'], [/nuclear|radiation|reactor/i, 'nuclear'], [/outbreak|\bvirus\b|measles|ebola|cholera|epidemic|pandemic|infection/i, 'virus'],
@@ -112,7 +140,10 @@
     for (const [re, k] of KEYWORD_ICONS) if (re.test(t)) return k;
     return CAT_ICON[ev.category] || 'dot';
   }
-  const glyphSvg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ICONS.dot}</svg>`;
+  const glyphSvg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ICONS.dot}</svg>`;
+  // Layer rows in the panel: categories by name, plus the other layers' symbols.
+  const LAYER_ICON = { air: 'jet', mil: 'radar', sea: 'ship' };
+  const legendIcon = (k) => glyphSvg(CAT_ICON[k] || LAYER_ICON[k] || k);
   const glyph = (ev) => glyphSvg(iconKey(ev));
 
   // Pin diameter: severity sets the size, corroboration adds a little; zoomed out to a continent the pins shrink so
@@ -146,10 +177,10 @@
           c.getContext('2d').drawImage(img, 0, 0, SPRITE_PX, SPRITE_PX); sp.canvas = c; sp.ready = true;
           if (!this._spriteFrame) this._spriteFrame = requestAnimationFrame(() => { this._spriteFrame = null; if (this._map) { this._redrawBounds = null; this._redraw(); } });
         };
-        const svg = icon.glyph.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" ').replaceAll('currentColor', '#fff');
+        const svg = icon.glyph.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" ').replace('stroke-width="2"', 'stroke-width="2.75"').replaceAll('currentColor', '#fff');
         img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
       }
-      if (sp.ready) ctx.drawImage(sp.canvas, p.x - r * .6, p.y - r * .6, r * 1.2, r * 1.2);
+      if (sp.ready) ctx.drawImage(sp.canvas, p.x - r * .66, p.y - r * .66, r * 1.32, r * 1.32);
     }
   }))({ padding: .25 });
   const NewsPin = L.CircleMarker.extend({
@@ -227,12 +258,11 @@
     const pips = [1, 2, 3, 4, 5].map((i) => `<i class="${i <= ev.severity ? 'on' : ''}"></i>`).join('');
     const badge = ev.status === 'confirmed' ? '<span class="badge confirmed">confirmed</span>' : ev.status === 'developing' ? '<span class="badge developing">developing</span>' : '';
     const nopin = ev.lat == null ? '<span class="badge nopin">no pin</span>' : '';
-    const watch = watchMatch(ev) ? '<span class="badge watch">watch</span>' : '';
     const archived = ev.archived ? `<span class="badge archived" title="From the archive">${esc(String(ev.firstSeen).slice(0, 10))}</span>` : '';
     const n = ev.sourceCount || 1;
     const kinds = new Set(ev.sources.map((s) => s.kind).filter(Boolean));
     const official = kinds.has('government') || kinds.has('military') ? `<span class="badge official" title="${esc([...new Set(ev.sources.filter((s) => s.kind && s.kind !== 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">official</span>` : kinds.has('state-media') ? `<span class="badge state" title="${esc([...new Set(ev.sources.filter((s) => s.kind === 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">state media</span>` : '';
-    return `<div class="h">${esc(ev.headline)}</div><div class="m"><span class="cat"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category] || ev.category)}</span><span class="sevpips">${pips}</span><span>${ago(ev.lastUpdate)}</span><span class="dotsep">·</span><span>${esc(placeStr(ev))}</span><span class="dotsep">·</span><span>${n} source${n === 1 ? '' : 's'}</span>${badge}${official}${watch}${nopin}${archived}</div><div class="s">${esc(ev.summary || '')}${ev.sources[0] ? ` <a href="${esc(ev.sources[0].url)}" target="_blank" rel="noopener">${esc(ev.sources[0].name)} ↗</a>` : ''}</div>`;
+    return `<div class="h">${esc(ev.headline)}</div><div class="m"><span class="cat"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category] || ev.category)}</span><span class="sevpips">${pips}</span><span>${ago(ev.lastUpdate)}</span><span class="dotsep">·</span><span>${esc(placeStr(ev))}</span><span class="dotsep">·</span><span>${n} source${n === 1 ? '' : 's'}</span>${badge}${official}${nopin}${archived}</div><div class="s">${esc(ev.summary || '')}${ev.sources[0] ? ` <a href="${esc(ev.sources[0].url)}" target="_blank" rel="noopener">${esc(ev.sources[0].name)} ↗</a>` : ''}</div>`;
   }
 
   // While the user is scrolled down, brand-new events are held back (counted in the "N new" pill) so the list
@@ -255,7 +285,7 @@
     for (const ev of list) {
       let el = existing.get(ev.id);
       if (!el) { el = document.createElement('div'); el.className = 'item'; el.dataset.id = ev.id; el.addEventListener('click', () => focusEvent(ev.id)); }
-      const v = `${ev.lastUpdate}|${ev.headline}|${ev.sourceCount}|${ev.status}|${watchMatch(ev) ? 'w' : ''}`;
+      const v = `${ev.lastUpdate}|${ev.headline}|${ev.sourceCount}|${ev.status}`;
       if (el.dataset.v !== v) { el.innerHTML = itemHtml(ev); el.dataset.v = v; }
       el.style.setProperty('--c', color(ev.category));
       el.classList.toggle('active', ev.id === state.activeId);
@@ -283,7 +313,7 @@
   // ---- Legend ----
   function renderLegend() {
     const counts = {}; for (const ev of state.events.values()) if (Date.parse(ev.lastUpdate) >= Date.now() - state.hours * 3600_000) counts[ev.category] = (counts[ev.category] || 0) + 1;
-    $('#legendItems').innerHTML = CATS.map((c) => `<div class="lg ${state.cats.has(c) ? '' : 'off'}" data-cat="${c}" style="--c:${color(c)}" title="${CAT_LABEL[c]}: click to toggle, shift-click to show only this"><i class="lgi">${glyphSvg(CAT_ICON[c])}</i><span class="lbl">${CAT_LABEL[c]}</span><span class="n">${counts[c] || ''}</span></div>`).join('');
+    $('#legendItems').innerHTML = CATS.map((c) => `<div class="lg ${state.cats.has(c) ? '' : 'off'}" data-cat="${c}" style="--c:${color(c)}" title="${CAT_LABEL[c]}: click to toggle, shift-click to show only this"><i class="lgi">${legendIcon(c)}</i><span class="lbl">${CAT_LABEL[c]}</span><span class="n">${counts[c] || ''}</span></div>`).join('');
   }
   $('#legendItems').addEventListener('click', (e) => {
     const el = e.target.closest('.lg'); if (!el) return;
@@ -309,49 +339,12 @@
   legend.classList.toggle('collapsed', ls.get('nm.legend') === 'collapsed' || (ls.get('nm.legend') == null && mq.matches)); // phones start collapsed
   $('#legendToggle').onclick = () => { legend.classList.toggle('collapsed'); ls.set('nm.legend', legend.classList.contains('collapsed') ? 'collapsed' : 'open'); };
 
-  // ---- Watch list ----
-  // Comma-separated terms matched against headline, summary, place, country and category; "sev:N" matches anything at
-  // severity N or above. A hit gets a toast whatever its severity, a badge in the feed, and (opt-in) a desktop
-  // notification. Stored in the browser only.
-  const watch = { terms: [], minSev: 0, notify: ls.get('nm.watchNotify') === 'on' };
-  function parseWatch(s) {
-    watch.terms = []; watch.minSev = 0;
-    for (const raw of String(s || '').split(',')) {
-      const t = raw.trim().toLowerCase(); if (!t) continue;
-      const m = t.match(/^sev(?:erity)?\s*[:>=]+\s*([1-5])$/); if (m) { watch.minSev = Number(m[1]); continue; }
-      watch.terms.push(t);
-    }
-  }
-  function watchMatch(ev) {
-    if (!watch.terms.length && !watch.minSev) return false;
-    if (watch.minSev && ev.severity >= watch.minSev) return true;
-    if (!watch.terms.length) return false;
-    const hay = `${ev.headline} ${ev.summary || ''} ${ev.place || ''} ${ev.country || ''} ${ev.category}`.toLowerCase();
-    return watch.terms.some((t) => hay.includes(t));
-  }
-  const watchInput = $('#watchTerms'), watchNotify = $('#watchNotify');
-  watchInput.value = ls.get('nm.watch', ''); parseWatch(watchInput.value);
-  watchNotify.checked = watch.notify && 'Notification' in window && Notification.permission === 'granted';
-  let wt; watchInput.oninput = () => { clearTimeout(wt); wt = setTimeout(() => { ls.set('nm.watch', watchInput.value); parseWatch(watchInput.value); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); }, 250); };
-  watchNotify.onchange = async () => {
-    if (watchNotify.checked) {
-      if (!('Notification' in window)) { watchNotify.checked = false; return; }
-      const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-      watchNotify.checked = p === 'granted';
-    }
-    watch.notify = watchNotify.checked; ls.set('nm.watchNotify', watch.notify ? 'on' : 'off');
-  };
-  function notifyWatch(ev) {
-    if (!watch.notify || !('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
-    try { const n = new Notification(ev.headline, { body: `${CAT_LABEL[ev.category]} · sev ${ev.severity} · ${placeStr(ev)}`, tag: ev.id, icon: '/icons/apple-touch-icon.png' }); n.onclick = () => { window.focus(); focusEvent(ev.id); n.close(); }; } catch { /* not allowed here */ }
-  }
-
   // ---- Toasts / title ----
-  function toast(ev, watched = false) {
-    const el = document.createElement('div'); el.className = `toast${watched ? ' watch' : ''}`; el.style.setProperty('--c', color(ev.category));
-    el.innerHTML = `<div class="t"><i class="gl">${glyph(ev)}</i>${watched ? 'Watch · ' : ''}${esc(CAT_LABEL[ev.category])} · sev ${ev.severity} · ${esc(placeStr(ev))}</div>${esc(ev.headline)}`;
+  function toast(ev) {
+    const el = document.createElement('div'); el.className = 'toast'; el.style.setProperty('--c', color(ev.category));
+    el.innerHTML = `<div class="t"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category])} · sev ${ev.severity} · ${esc(placeStr(ev))}</div>${esc(ev.headline)}`;
     el.onclick = () => { focusEvent(ev.id); el.remove(); };
-    $('#toast').prepend(el); setTimeout(() => el.remove(), watched ? 15000 : 9000);
+    $('#toast').prepend(el); setTimeout(() => el.remove(), 9000);
     while ($('#toast').children.length > 4) $('#toast').lastChild.remove();
   }
   function updateTitle() { document.title = state.unseen && document.hidden ? `(${state.unseen}) News` : 'News'; }
@@ -364,9 +357,7 @@
     upsertMarker(ev);
     if (announce && !prev && visible(ev)) {
       if (document.hidden) { state.unseen++; updateTitle(); }
-      const watched = watchMatch(ev);
-      if (watched) { toast(ev, true); notifyWatch(ev); }
-      else if (ev.severity >= 3) toast(ev);
+      if (ev.severity >= 3) toast(ev);
       if (isScrolled()) { held.add(ev.id); $('#newCount').textContent = held.size; $('#newBanner').classList.remove('hidden'); }
       else setTimeout(() => feedList.querySelector(`[data-id="${CSS.escape(ev.id)}"]`)?.classList.add('new'), 0);
     }
@@ -439,6 +430,7 @@
   let asking = false;
   // The console is behind a login (ADMIN_PASSWORD in .env) because every question spends tokens.
   let authState = null, pendingQ = null;
+  const gateCaptcha = window.NewsCaptcha($('#gateForm'));
   async function checkAuth() { try { authState = await (await fetch('/api/me')).json(); } catch { authState = { enabled: false, authed: false }; } renderGate(); }
   const OAUTH_ICON = {
     google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.4z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.4 14a6 6 0 0 1 0-3.9V7.5H3.1a10 10 0 0 0 0 9z"/><path fill="#EA4335" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5L6.4 10C7.2 7.8 9.4 6 12 6z"/></svg>',
@@ -457,20 +449,21 @@
       gate.classList.remove('hidden'); form.classList.add('hidden');
       $('#gateOauth').innerHTML = oauthButtons(prov, '/#ask');
       $('#gateForm').classList.toggle('hidden', !authState.password);
+      if (authState.password) gateCaptcha.ensure();
       $('#gateOr').classList.toggle('hidden', !(prov.length && authState.password));
       $('#gateNote').textContent = authState.enabled ? (pendingQ ? 'Sign in to send that question.' : '') : 'Set ADMIN_PASSWORD or an OAuth client in .env and restart to enable Ask.';
       if (authState.password && !mq.matches) $('#gatePw').focus();
     }
   }
-  $('#conOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); authState = { ...authState, authed: false, user: null }; renderGate(); };
+  $('#conOut').onclick = async () => { await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); authState = { ...authState, authed: false, user: null }; renderGate(); };
   // Coming back from an OAuth redirect lands on /#ask: open the console straight away.
   if (location.hash === '#ask') { history.replaceState(null, '', location.pathname); setTimeout(openConsole, 0); }
   $('#gateForm').onsubmit = async (e) => {
     e.preventDefault();
     const err = $('#gateErr'); err.textContent = '';
-    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#gatePw').value }) });
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#gatePw').value, ...gateCaptcha.value() }) });
     if (r.ok) { $('#gatePw').value = ''; authState = { enabled: true, authed: true }; renderGate(); }
-    else { const j = await r.json().catch(() => ({})); err.textContent = j.error || 'Login failed'; }
+    else { const j = await r.json().catch(() => ({})); err.textContent = j.error || 'Login failed'; await gateCaptcha.refresh(); }
   };
   function openConsole() { con.classList.remove('hidden'); $('#askBtn').classList.add('on'); updateConSub(); if (!authState) checkAuth(); else renderGate(); }
   function closeConsole() { con.classList.add('hidden'); $('#askBtn').classList.remove('on'); }
@@ -502,7 +495,7 @@
     let text = '', trailer = null;
     try {
       const r = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: history, hours: state.hours }) });
-      if (r.status === 401) { authState = { enabled: true, authed: false }; pendingQ = q; el.remove(); history.pop(); asking = false; conSend.disabled = false; renderGate(); return; }
+      if (r.status === 401) { authState = null; pendingQ = q; el.remove(); history.pop(); asking = false; conSend.disabled = false; await checkAuth(); return; }
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       const reader = r.body.getReader(), dec = new TextDecoder();
       for (;;) {
@@ -561,5 +554,5 @@
 
   loadEvents().then(connect).catch((e) => { console.error(e); connect(); }).then(openLinked);
   // Small surface for add-on modules (traffic.js).
-  window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); }, askDesk: (q) => { openConsole(); if (authState?.authed) ask(q); else { pendingQ = q; renderGate(); } } };
+  window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); }, askDesk: (q) => { openConsole(); if (authState?.authed) ask(q); else { pendingQ = q; renderGate(); } } };
 })();

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>NewsMap</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid; place-items: center;
+    background: #1b1a18; color: #e8e4dc;
+    font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
+    -webkit-user-select: none; user-select: none;
+  }
+  main { text-align: center; max-width: 34rem; padding: 2rem 1.5rem; }
+  .logo { width: 72px; height: 72px; margin: 0 auto 1.25rem; display: block; }
+  h1 { font-size: 1.35rem; font-weight: 600; margin: 0 0 .5rem; }
+  p { margin: .35rem 0; color: #b8b2a6; }
+  code { background: #2a2825; color: #e8e4dc; padding: .1rem .4rem; border-radius: 4px; font-size: .92em; }
+  .status { margin-top: 1.25rem; font-size: .9rem; color: #8f897d; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #d97757; margin-right: .45rem; animation: pulse 1.6s ease-in-out infinite; vertical-align: middle; }
+  @keyframes pulse { 0%, 100% { opacity: .25 } 50% { opacity: 1 } }
+  button {
+    margin-top: 1rem; padding: .5rem 1.1rem; border-radius: 8px; cursor: pointer;
+    border: 1px solid #3a3733; background: #2a2825; color: #e8e4dc; font: inherit;
+  }
+  button:hover { background: #343129; }
+  button:disabled { opacity: .6; cursor: default; }
+</style>
+</head>
+<body data-tauri-drag-region>
+<main data-tauri-drag-region>
+  <svg class="logo" data-tauri-drag-region viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <rect width="64" height="64" rx="14" fill="#22211e"/>
+    <g transform="translate(5 5) scale(2.25)" fill="none" stroke-linecap="round">
+      <path d="M16.31 0.49A11 11 0 0 1 20.62 6.65" stroke="#d97757" stroke-width="1.8" opacity=".45"/>
+      <path d="M14.59 2.95A8 8 0 0 1 17.73 7.43" stroke="#d97757" stroke-width="1.8" opacity=".75"/>
+      <path d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z" fill="#d97757"/>
+      <circle cx="10" cy="9.5" r="2.6" fill="#22211e"/>
+    </g>
+  </svg>
+  <h1 data-tauri-drag-region>NewsMap server is not running</h1>
+  <p data-tauri-drag-region>Nothing is answering at <code id="url">http://localhost:3000/</code>.</p>
+  <p data-tauri-drag-region>Start it with <code>npm start</code> in the NewsMap folder, or check the
+     <code>NewsMap</code> scheduled task. This window will connect by itself once the server is up.</p>
+  <button id="retry" type="button">Retry now</button>
+  <div class="status"><span class="dot"></span><span id="msg">Retrying every 3 seconds…</span></div>
+</main>
+<script>
+  (function () {
+    var t = window.__TAURI__;
+    var msg = document.getElementById('msg');
+    var btn = document.getElementById('retry');
+    if (!t) { msg.textContent = 'Open this app through NewsMap.exe.'; return; }
+    t.core.invoke('shell_info').then(function (info) {
+      document.getElementById('url').textContent = info.serverUrl;
+    }).catch(function () {});
+    t.event.listen('server-check', function (e) {
+      msg.textContent = 'Still not reachable (attempt ' + e.payload + '). Retrying every 3 seconds…';
+    });
+    btn.addEventListener('click', function () {
+      btn.disabled = true;
+      t.core.invoke('check_server').then(function (ok) {
+        if (!ok) msg.textContent = 'Still not reachable. Retrying every 3 seconds…';
+      }).finally(function () { btn.disabled = false; });
+    });
+  })();
+</script>
+</body>
+</html>

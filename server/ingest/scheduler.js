@@ -1,19 +1,35 @@
 // Polls every source on its tier interval, dedupes, and pushes new items onto the triage queue.
-import { config } from '../config.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { config, DATA_DIR } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS } from './fetchers.js';
 import { pLimit, hoursAgo } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
+import { withPollDeadline } from './network.js';
 
 const limit = pLimit(config.fetchConcurrency);
 let sources = [];
 const nextPoll = new Map();
-const disabled = new Set();
+// Sources switched off by hand on the admin page, kept in data/settings.json so a restart does not revive them.
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return {}; } };
+const disabled = new Set(Array.isArray(readSettings().disabledSources) ? readSettings().disabledSources : []);
+const saveDisabled = () => fs.promises.writeFile(SETTINGS_FILE, JSON.stringify({ ...readSettings(), disabledSources: [...disabled] }, null, 1)).catch((e) => console.warn(`[scheduler] cannot write settings.json: ${e.message}`));
 let firstRunCutoff = hoursAgo(config.bootstrapHours);
 let started = false;
 const QUIET_AFTER = 300, QUIET_FACTOR = 8;
 let lastPollAt = null;
+// Hard ceiling on one poll. The fetchers have their own timeouts, but a promise that never settles would stop
+// all polling, because a tick only ends when every poll in it has (seen on 2026-11-06: the whole tick waited on one
+// source from 11:35 UTC until a restart). Past the deadline the poll counts as a failure and the loop moves on.
+const POLL_DEADLINE = 120_000;
+const inflight = new Map();
+function withDeadline(run, ms, id) {
+  inflight.set(id, Date.now());
+  return withPollDeadline(run, ms).finally(() => inflight.delete(id));
+}
 
 // Health state, from the counters: ok · hiccup (one failure after a run of successes; retried on the next poll) ·
 // failing (two or more in a row, or never worked yet) · dead (auto-disabled; re-tried once a day) · pending.
@@ -32,12 +48,14 @@ export function sourceSummary() {
   const out = { total: sources.length, enabled: 0, ok: 0, hiccup: 0, failing: 0, dead: 0, pending: 0, quiet: 0 };
   for (const s of sources) { if (!disabled.has(s.id)) out.enabled++; out[stateOf(store.sourceHealth.get(s.id))]++; }
   out.lastPollAt = lastPollAt;
+  out.inflight = inflight.size;
   return out;
 }
 export function setSourceEnabled(id, enabled) {
   const h = store.sourceHealth.get(id);
   if (enabled) { disabled.delete(id); if (h) { h.autoDisabled = false; h.streak = 0; } nextPoll.set(id, Date.now()); }
   else { disabled.add(id); if (h) h.autoDisabled = false; } // a manual off is not revived automatically
+  saveDisabled();
 }
 // Poll one source right now (admin "retry"); an auto-disabled source gets another chance the same way.
 export function retrySource(id) {
@@ -54,7 +72,7 @@ async function pollSource(s) {
   if (!fetcher) return;
   const t0 = Date.now();
   try {
-    const items = await fetcher(s);
+    const items = await withDeadline((signal) => fetcher(s, { signal }), POLL_DEADLINE, s.id);
     lastPollAt = new Date().toISOString();
     let fresh = 0;
     const minTs = Math.max(firstRunCutoff, hoursAgo(config.maxAgeHours));
@@ -86,6 +104,7 @@ async function pollSource(s) {
     const h = store.sourceHealth.get(s.id) || { ok: 0, fail: 0, streak: 0 };
     const fail = h.fail + 1, streak = (h.streak || 0) + 1;
     const patch = { fail, streak, lastFail: new Date().toISOString(), error: String(e.message || e).replace(/\s+/g, ' ').slice(0, 200) };
+    if (/^poll deadline/.test(patch.error)) console.warn(`[scheduler] ${s.id} (${s.type}) hung past the poll deadline: ${s.url}`);
     // Give up on sources that never work (3 straight failures with no success ever) or that have been dead for a
     // long stretch (40 straight failures). They stay listed as "dead", get one more try a day, and can be retried or
     // re-enabled by hand from /admin.

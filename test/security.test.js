@@ -1,0 +1,95 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import http from 'node:http';
+
+test('authentication, migration, CAPTCHA, CSRF and session revocation', async () => {
+  const oldCwd = process.cwd();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'newsmap-security-'));
+  const randomInt = crypto.randomInt;
+  let server;
+  try {
+    process.chdir(dir);
+    process.env.DOTENV_CONFIG_PATH = path.join(dir, '.env');
+    await fs.writeFile('.env', 'ADMIN_PASSWORD=initial-password-for-test\nANIME_ADULT=false\nUNCHANGED=yes\n');
+    const { config } = await import('../server/config.js');
+    const auth = await import('../server/auth.js');
+    const security = await import('../server/security.js');
+    const { persistEnv } = await import('../server/settings.js');
+    await auth.migratePassword();
+    let env = await fs.readFile('.env', 'utf8');
+    assert(!env.includes('initial-password-for-test'));
+    assert(!/^ADMIN_PASSWORD=/m.test(env));
+    assert.match(env, /^ADMIN_PASSWORD_HASH=scrypt\$[a-f0-9]{32}\$[a-f0-9]{64}$/m);
+    assert.equal(config.adminPassword, '');
+    await Promise.all([persistEnv({ ANIME_ADULT: 'true' }), persistEnv({ UNCHANGED: 'still-yes' })]);
+    env = await fs.readFile('.env', 'utf8');
+    assert.match(env, /ANIME_ADULT=true/); assert.match(env, /UNCHANGED=still-yes/);
+
+    const app = express();
+    app.use(security.securityHeaders, security.sameOrigin, express.json());
+    app.get('/api/captcha', security.captcha);
+    app.post('/api/login', security.rateLimit('test-login', 10), auth.login);
+    app.get('/private', auth.requireAuth, (_req, res) => res.json({ ok: true }));
+    app.post('/api/admin/password', auth.requireAuth, auth.changePassword);
+    app.get('/api/me', auth.me);
+    server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const url = `http://127.0.0.1:${server.address().port}`; config.publicUrl = url;
+    const request = (route, body, cookie, headers = {}) => fetch(url + route, { method: body == null ? 'GET' : 'POST', headers: { ...(body == null ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}), ...headers }, ...(body == null ? {} : { body: JSON.stringify(body) }) });
+    assert.equal((await request('/private')).status, 401);
+    assert.equal((await request('/api/login', {}, null, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await request('/api/me', null, 'nm_auth=%invalid')).status, 200);
+    const wrongHost = await new Promise((resolve, reject) => { const r = http.get(url + '/api/me', { headers: { Host: 'evil.example' } }, (res) => { res.resume(); resolve(res.statusCode); }); r.on('error', reject); });
+    assert.equal(wrongHost, 403);
+    assert.equal((await fetch(url + '/api/login', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status, 415);
+    assert.equal((await request('/api/login', { password: 'initial-password-for-test' })).status, 400);
+    // Deterministic CAPTCHA only inside this test; production uses crypto.randomInt.
+    crypto.randomInt = (...args) => args.length === 1 ? 0 : args[0];
+    const challenge = async () => (await request('/api/captcha')).json();
+    const c = await challenge();
+    assert.match(c.image, /^data:image\/png;base64,iVBOR/);
+    assert(!JSON.stringify(c).includes('AAAAAA'));
+    const credentials = { password: 'initial-password-for-test', captchaId: c.id, captchaAnswer: 'AAAAAA' };
+    const response = await request('/api/login', credentials);
+    assert.equal(response.status, 200);
+    const cookie = response.headers.get('set-cookie').split(';')[0];
+    assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
+    assert.equal((await request('/api/login', credentials)).status, 400, 'captcha replay rejected');
+    assert.equal((await request('/private', null, cookie)).status, 200);
+    assert.equal((await request('/api/admin/password', { currentPassword: 'wrong', newPassword: 'updated-password-for-test' }, cookie)).status, 403);
+    assert.equal((await request('/api/admin/password', { currentPassword: 'initial-password-for-test', newPassword: 'short' }, cookie)).status, 400);
+    const changed = await request('/api/admin/password', { currentPassword: 'initial-password-for-test', newPassword: 'updated-password-for-test' }, cookie);
+    assert.equal(changed.status, 200);
+    const newCookie = changed.headers.get('set-cookie').split(';')[0];
+    assert.equal((await request('/private', null, cookie)).status, 401, 'old session revoked');
+    assert.equal((await request('/private', null, newCookie)).status, 200);
+    const c2 = await challenge();
+    assert.equal((await request('/api/login', { ...credentials, captchaId: c2.id })).status, 401, 'old password rejected');
+    const c3 = await challenge();
+    assert.equal((await request('/api/login', { ...credentials, password: 'updated-password-for-test', captchaId: c3.id })).status, 200);
+    env = await fs.readFile('.env', 'utf8');
+    assert(!env.includes('updated-password-for-test'));
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    for (let i = 0; i < 10; i++) await request('/api/login', {});
+    assert.equal((await request('/api/login', {})).status, 429);
+    assert.equal(auth.safeNext('//evil.example'), '/');
+    assert.equal(auth.safeNext('/\\evil.example'), '/');
+    assert.equal(auth.safeNext('/" onmouseover="x'), '/');
+    assert.equal(auth.safeNext('/admin'), '/admin');
+    // OAuth state cookies share a signer but must never count as login sessions.
+    config.oauth.google.id = 'test-client'; config.oauth.google.secret = 'test-secret';
+    let oauthCookie;
+    auth.oauthStart({ params: { provider: 'google' }, query: {} }, { append: (_key, value) => { oauthCookie = value.split(';')[0].replace('nm_oauth=', 'nm_auth='); }, redirect: () => {} });
+    assert.equal((await request('/private', null, oauthCookie)).status, 401);
+  } finally {
+    crypto.randomInt = randomInt;
+    if (server) await new Promise((r) => server.close(r));
+    process.chdir(oldCwd);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -9,7 +9,13 @@
 // until when). The signing secret is SESSION_SECRET or, failing that, derived from the configured credentials, so
 // changing the password or the OAuth secrets signs everyone out. Password attempts are rate-limited per address.
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { config } from './config.js';
+import { persistEnv } from './settings.js';
+import { allowAttempt, verifyCaptcha } from './security.js';
+
+const scrypt = promisify(crypto.scrypt);
+let passwordBusy = false;
 
 const COOKIE = 'nm_auth', OAUTH_COOKIE = 'nm_oauth';
 const MAX_ATTEMPTS = 10, WINDOW_MS = 10 * 60_000;
@@ -21,7 +27,7 @@ const secure = config.publicUrl.startsWith('https://');
 const passwordEnabled = () => Boolean(config.adminPassword || config.adminPasswordHash);
 export const providers = () => ['google', 'github'].filter((p) => config.oauth[p].id && config.oauth[p].secret);
 export const authEnabled = () => passwordEnabled() || providers().length > 0;
-const secret = () => config.sessionSecret || sha256(`nm-session|${config.adminPassword}|${config.adminPasswordHash}|${config.oauth.google.secret}|${config.oauth.github.secret}`).toString('hex');
+const secret = () => sha256(`${config.sessionSecret}|nm-session|${config.adminPasswordHash}|${config.oauth.google.secret}|${config.oauth.github.secret}`).toString('hex');
 
 function safeEq(a, b) { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); }
 function sign(payloadObj) { const p = b64u(JSON.stringify(payloadObj)); return `${p}.${crypto.createHmac('sha256', secret()).update(p).digest('base64url')}`; }
@@ -33,7 +39,7 @@ function verify(token) {
 }
 function cookies(req) {
   const out = {};
-  for (const part of String(req.headers.cookie || '').split(';')) { const i = part.indexOf('='); if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); }
+  for (const part of String(req.headers.cookie || '').split(';')) { const i = part.indexOf('='); if (i > 0) { try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* malformed cookies are unauthenticated */ } } }
   return out;
 }
 const setCookie = (res, name, value, { maxAge, path = '/' }) => res.append('Set-Cookie', `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${maxAge}`);
@@ -42,33 +48,68 @@ function startSession(res, user, via) { setCookie(res, COOKIE, sign({ u: user, v
 // ---- Password ----
 // Hash format: scrypt$<salt hex>$<hash hex> (N=16384, r=8, p=1, 32 bytes). See scripts/hash-password.mjs.
 export function hashPassword(pw, salt = crypto.randomBytes(16)) { return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(pw, salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex')}`; }
-function checkPassword(pw) {
-  if (!pw) return false;
+async function checkPassword(pw) {
+  if (typeof pw !== 'string' || !pw || Buffer.byteLength(pw) > 1024) return false;
   if (config.adminPasswordHash) {
     const [kind, saltHex, hashHex] = config.adminPasswordHash.split('$');
-    if (kind !== 'scrypt' || !saltHex || !hashHex) return false;
-    return safeEq(crypto.scryptSync(pw, Buffer.from(saltHex, 'hex'), 32, { N: 16384, r: 8, p: 1 }).toString('hex'), hashHex);
+    if (kind !== 'scrypt' || !/^[a-f0-9]{32}$/i.test(saltHex || '') || !/^[a-f0-9]{64}$/i.test(hashHex || '')) return false;
+    return safeEq((await scrypt(pw, Buffer.from(saltHex, 'hex'), 32, { N: 16384, r: 8, p: 1 })).toString('hex'), hashHex);
   }
   return safeEq(pw, config.adminPassword);
 }
 
-export function session(req) { if (!authEnabled()) return null; return verify(cookies(req)[COOKIE]); }
+// Migrate without printing the password or creating a plaintext backup.
+export async function migratePassword() {
+  if (!config.adminPassword) return;
+  const hash = config.adminPasswordHash || hashPassword(config.adminPassword);
+  await persistEnv({ ADMIN_PASSWORD: null, ADMIN_PASSWORD_HASH: hash });
+  config.adminPasswordHash = hash; config.adminPassword = '';
+  delete process.env.ADMIN_PASSWORD;
+}
+
+export function session(req) { if (!authEnabled()) return null; const s = verify(cookies(req)[COOKIE]); return s && typeof s.u === 'string' && ['password', 'google', 'github'].includes(s.v) ? s : null; }
 export function isAuthed(req) { return Boolean(session(req)); }
 export function requireAuth(req, res, next) {
-  if (!authEnabled()) return res.status(503).json({ error: 'no login configured: set ADMIN_PASSWORD or an OAuth client in .env' });
+  if (!authEnabled()) return res.status(503).json({ error: 'no login configured: set ADMIN_PASSWORD_HASH or an OAuth client in .env' });
   if (isAuthed(req)) return next();
   return res.status(401).json({ error: 'login required' });
 }
-export function login(req, res) {
-  if (!passwordEnabled()) return res.status(503).json({ error: providers().length ? 'password login is off; use the sign-in buttons' : 'ADMIN_PASSWORD is not set in .env' });
+export async function login(req, res) {
+  if (!passwordEnabled()) return res.status(503).json({ error: providers().length ? 'password login is off; use the sign-in buttons' : 'ADMIN_PASSWORD_HASH is not set in .env' });
   const ip = req.ip || 'local';
   const a = attempts.get(ip) || { n: 0, t: Date.now() };
   if (Date.now() - a.t > WINDOW_MS) { a.n = 0; a.t = Date.now(); }
   if (a.n >= MAX_ATTEMPTS) return res.status(429).json({ error: 'too many attempts, try again in 10 minutes' });
-  if (!checkPassword(String(req.body?.password || ''))) { a.n++; attempts.set(ip, a); return res.status(401).json({ error: 'wrong password' }); }
+  // Bound aggregate work as well as work per address. CAPTCHA is mandatory for password sign-in.
+  if (!allowAttempt('password-global', 60, 60_000)) return res.status(429).json({ error: 'Sign-in busy. Try again later.' });
+  a.n++; attempts.set(ip, a);
+  if (attempts.size > 5000) for (const [key, value] of attempts) if (Date.now() - value.t > WINDOW_MS) attempts.delete(key);
+  if (attempts.size > 5000) return res.status(429).json({ error: 'Sign-in busy. Try again later.' });
+  if (!verifyCaptcha(req)) return res.status(400).json({ error: 'Verification expired or incorrect. Try the new image.' });
+  const expectedHash = config.adminPasswordHash;
+  if (!await checkPassword(req.body?.password) || expectedHash !== config.adminPasswordHash) return res.status(401).json({ error: 'Sign-in failed' });
   attempts.delete(ip);
   startSession(res, 'admin', 'password');
   return res.json({ ok: true });
+}
+export async function changePassword(req, res) {
+  if (passwordBusy || !allowAttempt(`password-change:${req.ip}`, 5, WINDOW_MS)) return res.status(429).json({ error: 'Try again later' });
+  passwordBusy = true;
+  try {
+    const who = session(req);
+    if (!who) return res.status(401).json({ error: 'Sign in again' });
+    // Current password is required even for an OAuth session when a password exists.
+    if (passwordEnabled() && !await checkPassword(req.body?.currentPassword)) return res.status(403).json({ error: 'Current password is incorrect' });
+    const pw = req.body?.newPassword;
+    if (typeof pw !== 'string' || pw.length < 14 || Buffer.byteLength(pw) > 1024) return res.status(400).json({ error: 'Use a password of at least 14 characters (maximum 1024 bytes).' });
+    const salt = crypto.randomBytes(16);
+    const hash = `scrypt$${salt.toString('hex')}$${(await scrypt(pw, salt, 32)).toString('hex')}`;
+    await persistEnv({ ADMIN_PASSWORD: null, ADMIN_PASSWORD_HASH: hash });
+    config.adminPasswordHash = hash; config.adminPassword = ''; delete process.env.ADMIN_PASSWORD;
+    // The hash is part of the session signing key, invalidating every previous session.
+    startSession(res, who.u, who.v);
+    res.json({ ok: true });
+  } finally { passwordBusy = false; }
 }
 export function logout(_req, res) { setCookie(res, COOKIE, '', { maxAge: 0 }); res.json({ ok: true }); }
 export function me(req, res) {
@@ -85,7 +126,7 @@ const PROVIDERS = {
       // payload can be trusted without a second signature check; we still verify audience, issuer and e-mail status.
       const parts = String(tok.id_token || '').split('.'); if (parts.length !== 3) throw new Error('no id_token');
       const c = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-      if (c.aud !== cfg.id || !['https://accounts.google.com', 'accounts.google.com'].includes(c.iss) || !c.email || c.email_verified !== true) throw new Error('id_token rejected');
+      if (c.aud !== cfg.id || !['https://accounts.google.com', 'accounts.google.com'].includes(c.iss) || !c.email || c.email_verified !== true || !Number.isFinite(c.exp) || c.exp * 1000 <= Date.now()) throw new Error('id_token rejected');
       return { name: c.email.toLowerCase(), ids: [c.email.toLowerCase()] };
     },
   },
@@ -102,7 +143,7 @@ const PROVIDERS = {
   },
 };
 const redirectUri = (p) => `${config.publicUrl}/auth/${p}/callback`;
-const safeNext = (n) => (typeof n === 'string' && /^\/(?!\/)/.test(n) ? n : '/');
+export const safeNext = (n) => (typeof n === 'string' && /^\/(?!\/)/.test(n) && !/[\\\x00-\x20<>"']/.test(n) ? n : '/');
 const page = (res, status, title, body, next) => res.status(status).type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1a18;color:#ece8e1;font:15px/1.5 system-ui,sans-serif}div{max-width:420px;padding:28px;border:1px solid #3a3834;border-radius:12px;background:#22211e}h1{font-size:17px;margin:0 0 8px}p{margin:0 0 14px;color:#b8b2a8}a{color:#d97757}code{background:#2a2926;padding:1px 5px;border-radius:4px}</style><div><h1>${title}</h1><p>${body}</p><a href="${next}">Back</a></div>`);
 
 export function oauthStart(req, res) {

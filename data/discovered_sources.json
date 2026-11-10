@@ -6698,7 +6698,7 @@
   "id": "disc:news-livedoor-com-topics-rss-top-xml",
   "name": "ライブドアニュース - 主要トピックス",
   "type": "rss",
-  "url": "https://news.livedoor.com/topics/rss/top.xml",
+  "url": "https://news.livedoor.com/rss/summary/52.xml",
   "tier": 4,
   "trust": 1,
   "country": "JP",

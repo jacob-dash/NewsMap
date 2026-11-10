@@ -1,4 +1,4 @@
-// All configuration comes from the environment (.env). Nothing is editable from the UI.
+// Configuration comes from .env; password and adult-anime preferences can be updated from the UI.
 import 'dotenv/config';
 import path from 'node:path';
 
@@ -94,6 +94,23 @@ export const config = {
     // Ticketmaster does not reach. RA=false turns it off.
     raEnabled: (process.env.RA ?? 'true') !== 'false',
     raCities: (process.env.RA_CITIES || 'Tbilisi,Armenia,Moscow,Saint Petersburg,Egypt,Istanbul,Belgrade,Beijing,Shanghai,Azerbaijan,Kazakhstan,Kyiv,Dubai,Tel Aviv,Lagos,Nairobi,Bangkok,Mexico City,Bogotá,Buenos Aires,Sao Paulo,Cape Town,Mumbai,Seoul,Tokyo,Taipei,Jakarta,Manila,Singapore,Hanoi,Kuala Lumpur,Athens,Bucharest,Lisbon,Warsaw,Berlin,Amsterdam,London').split(',').map((s) => s.trim()).filter(Boolean),
+  },
+  // Anime calendar (AniList): what airs this week, plus the viewer's own list once an AniList account is connected.
+  // Create a client at anilist.co/settings/developer with redirect URL <PUBLIC_URL>/auth/callback.
+  anime: {
+    enabled: (process.env.ANIME ?? 'true') !== 'false',
+    clientId: (process.env.ANILIST_CLIENT_ID || '').trim(),
+    clientSecret: (process.env.ANILIST_CLIENT_SECRET || '').trim(),
+    redirectUri: (process.env.ANILIST_REDIRECT_URI || `${(process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, '')}/auth/callback`).trim(),
+    refreshHours: num(process.env.ANIME_REFRESH_HOURS, 2),
+    adult: (process.env.ANIME_ADULT ?? 'true') === 'true',
+    // Watch detection (Taiga-style): read browser and player window titles on this machine and save progress to
+    // AniList once an episode has been on screen for the delay. Windows only.
+    watch: (process.env.ANIME_WATCH ?? 'true') !== 'false',
+    watchDelaySeconds: num(process.env.ANIME_WATCH_DELAY_SECONDS, 90),
+    watchApps: (process.env.ANIME_WATCH_APPS || 'librewolf,firefox,chrome,msedge,brave,vivaldi,opera,mpv,vlc,mpc-hc64,mpc-hc,mpc-be64,mpc-be,PotPlayerMini64').split(',').map((s) => s.trim()).filter(Boolean),
+    // Shows not on the list: add them as Watching automatically (true) or wait for the Add button on the calendar (false).
+    trackNew: (process.env.ANIME_TRACK_NEW ?? 'false') === 'true',
   },
   userAgent: 'NewsMap/0.1 (personal live news map; contact: local)',
 };

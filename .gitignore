@@ -1,5 +1,12 @@
 node_modules/
 .env
+.env.*
+!.env.example
+.env.*.tmp
+data/*.tmp
+*.heapsnapshot
+*.heapprofile
+*.dmp
 data/state.json
 data/settings.json
 data/geocache.json
@@ -19,3 +26,5 @@ data/directories
 data/archive/
 data/watchlists.json
 data/logs/
+data/anime-schedule.json
+data/anilist.json

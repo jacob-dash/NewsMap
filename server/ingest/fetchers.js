@@ -5,7 +5,7 @@ import Parser from 'rss-parser';
 import { execFile } from 'node:child_process';
 import { config } from '../config.js';
 import { sha1, canonicalUrl, stripHtml } from '../util.js';
-import { readText } from './network.js';
+import { readText, assertPublicUrl } from './network.js';
 
 const parser = new Parser({
   timeout: 20_000,
@@ -30,15 +30,37 @@ const looseParser = new Parser({ xml2js: { strict: false, normalizeTags: true },
 
 // Fetch the feed text ourselves so we can repair the sloppy XML many outlets publish before parsing.
 // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
-function curlText(url, ms = 25_000, ua = config.userAgent, signal) {
+function curlOnce(url, ms, ua, signal) {
   return new Promise((resolve, reject) => {
-    execFile('curl', ['-sL', '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code}', url], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
+    execFile('curl', ['-s', '--proto', '=http,https', '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code} %{redirect_url}', url], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
       if (err) return reject(new Error(`curl exit ${err.code ?? '?'}${err.code === 28 ? ' (timeout)' : err.code === 35 ? ' (TLS)' : err.code === 6 ? ' (DNS)' : err.code === 7 ? ' (connect)' : ''}`));
-      const i = stdout.lastIndexOf('\n'); const code = Number(stdout.slice(i + 1));
-      if (code !== 200) return reject(new Error(`HTTP ${code} (curl)`));
-      resolve(stdout.slice(0, i));
+      const i = stdout.lastIndexOf('\n'); const [code, redirect = ''] = stdout.slice(i + 1).trim().split(' ');
+      resolve({ code: Number(code), redirect, body: stdout.slice(0, i) });
     });
   });
+}
+// Redirects are followed here, not by curl, so every hop passes the public-address check.
+const MAX_REDIRECTS = 5;
+async function curlText(url, ms = 25_000, ua = config.userAgent, signal) {
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertPublicUrl(url);
+    const r = await curlOnce(url, ms, ua, signal);
+    if (r.code >= 300 && r.code < 400 && r.redirect) { url = r.redirect; continue; }
+    if (r.code !== 200) throw new Error(`HTTP ${r.code} (curl)`);
+    return r.body;
+  }
+  throw new Error('Too many redirects (curl)');
+}
+async function fetchFollow(url, init) {
+  for (let hop = 0; ; hop++) {
+    await assertPublicUrl(url);
+    const res = await fetch(url, { ...init, redirect: 'manual' });
+    const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!to) return res;
+    await res.body?.cancel().catch(() => {});
+    if (hop >= MAX_REDIRECTS) throw new Error('Too many redirects');
+    url = new URL(to, url).href;
+  }
 }
 
 // Bot shields (Cloudflare & co.) often 403 a plain client UA but let a browser UA through curl.
@@ -49,9 +71,10 @@ const transient = (e) => /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGA
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function fetchOnce(url, timeoutMs, signal) {
+  await assertPublicUrl(url); // outside the try: a refused address must not fall through to curl
   try {
     signal?.throwIfAborted();
-    const res = await fetch(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), redirect: 'follow' });
+    const res = await fetchFollow(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
     if ([401, 403, 406, 429, 503].includes(res.status)) {
       // Probably a bot shield: one more go through curl with a browser UA before giving up.
       await res.body?.cancel().catch(() => {});

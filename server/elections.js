@@ -1,6 +1,7 @@
 // Elections layer: a calendar of elections happening now or soon, from Wikidata (CC0, keyless SPARQL endpoint).
 // Status is derived from the dates; live numbers are not available from a free global source, so the client shows
 // related headlines from the news pipeline next to each election instead.
+import { httpUrl } from './util.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
@@ -48,7 +49,7 @@ function parseRows(rows) {
     const e = byId.get(id) || { id, label, dates: new Set(), types: new Set(), country: '', iso: '', juris: '', lat: null, lon: null, cap: null, article: '' };
     if (v(r, 'date')) e.dates.add(day(v(r, 'date')));
     if (v(r, 'typeLabel')) e.types.add(v(r, 'typeLabel'));
-    e.country ||= v(r, 'countryLabel') || ''; e.iso ||= v(r, 'iso') || ''; e.juris ||= v(r, 'jurisLabel') || ''; e.article ||= v(r, 'article') || '';
+    e.country ||= v(r, 'countryLabel') || ''; e.iso ||= v(r, 'iso') || ''; e.juris ||= v(r, 'jurisLabel') || ''; e.article ||= httpUrl(v(r, 'article'));
     const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(v(r, 'coord') || '');
     if (m && e.lat == null) { e.lon = Number(m[1]); e.lat = Number(m[2]); }
     const cm = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(v(r, 'ccoord') || '');

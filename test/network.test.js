@@ -1,7 +1,8 @@
 import { test } from 'node:test';
+process.env.ALLOW_PRIVATE_FEEDS = 'true'; // the fixtures below are served from localhost
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readText, withPollDeadline } from '../server/ingest/network.js';
+import { readText, withPollDeadline, isPrivateAddress, assertPublicUrl } from '../server/ingest/network.js';
 import { fetchFeedText } from '../server/ingest/fetchers.js';
 
 test('oversized streamed feeds cancel their response body', async () => {
@@ -42,4 +43,16 @@ test('a stalled HTTP feed is disconnected when its poll deadline expires', async
     try { await Promise.race([disconnected, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('HTTP request was not canceled')), 2000); })]); }
     finally { clearTimeout(timer); }
   } finally { server.closeAllConnections(); await new Promise((r) => server.close(r)); }
+});
+
+test('feed URLs may not target private or loopback addresses', async () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.1.10', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1']) assert.equal(isPrivateAddress(ip), true, ip);
+  for (const ip of ['8.8.8.8', '172.32.0.1', '2606:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip);
+  const was = process.env.ALLOW_PRIVATE_FEEDS; delete process.env.ALLOW_PRIVATE_FEEDS;
+  try {
+    await assert.rejects(assertPublicUrl('http://127.0.0.1:3001/api/status'), /private/);
+    await assert.rejects(assertPublicUrl('http://[::1]/x'), /private/);
+    await assert.rejects(assertPublicUrl('file:///c:/windows/win.ini'), /http/);
+    await assertPublicUrl('https://8.8.8.8/feed');
+  } finally { if (was != null) process.env.ALLOW_PRIVATE_FEEDS = was; }
 });

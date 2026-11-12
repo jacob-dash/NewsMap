@@ -55,7 +55,10 @@ Limits and deployment notes
   depend on the Windows account's access controls.
 - Hashing cannot erase earlier .env versions held by OneDrive or other backups.
   Use the new password form to rotate the previous password if that matters.
-- Logout clears the browser cookie; a copied stateless session remains valid
-  until expiry or password rotation. Password rotation revokes all old sessions.
+- Updated November 11: logout now persists server-side revocations, preventing
+  replay of copied signed-out cookies after restart. Password rotation revokes
+  all old sessions. Anubis v1.28.2 is now enabled on loopback port 3000 with
+  a restricted redirect host and first-party HttpOnly, SameSite=Lax cookies.
+  Partitioned cookies are disabled for compatibility with local HTTP.
 - Google/GitHub/AniList provider sign-in was reviewed but not performed against
   external accounts. The actual user's password was not changed during testing.

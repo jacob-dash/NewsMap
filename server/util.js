@@ -4,6 +4,11 @@ export const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('h
 export const nowIso = () => new Date().toISOString();
 export const hoursAgo = (h) => Date.now() - h * 3600_000;
 
+// A link the page may put in an href: http(s) only. Anything else (javascript:, data:, file:) becomes ''.
+export function httpUrl(u) {
+  try { const p = new URL(String(u || '')).protocol; return p === 'https:' || p === 'http:' ? String(u) : ''; } catch { return ''; }
+}
+
 export function canonicalUrl(u) {
   try {
     const url = new URL(u);

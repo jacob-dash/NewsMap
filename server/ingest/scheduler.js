@@ -5,7 +5,7 @@ import { config, DATA_DIR } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS } from './fetchers.js';
-import { pLimit, hoursAgo } from '../util.js';
+import { httpUrl, pLimit, hoursAgo } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
 import { withPollDeadline } from './network.js';
 
@@ -84,6 +84,7 @@ async function pollSource(s) {
       if (Date.parse(it.ts) > Date.now() + 5 * 60_000) it.ts = new Date().toISOString();
       // Siren and drone-tracking chatter never enters the queue (see heuristic.js); only the item's own words count.
       if (isAlertChatter(`${it.title} ${(it.text || '').slice(0, 300)}`)) { store.stats.noise = (store.stats.noise || 0) + 1; continue; }
+      it.url = httpUrl(it.url); // feeds are untrusted: never pass on a javascript: or data: link
       it.tier = s.tier;
       if (s.kind) it.kind = s.kind;
       if (s.country) it.sourceCountry = s.country;
@@ -113,7 +114,6 @@ async function pollSource(s) {
     store.setSourceHealth(s.id, patch);
     return;
   }
-  nextPoll.set(s.id, Date.now() + config.pollIntervals[s.tier]);
 }
 
 async function tick() {

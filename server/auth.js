@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { config } from './config.js';
 import { persistEnv } from './settings.js';
 import { allowAttempt, verifyCaptcha } from './security.js';
+import { isRevoked, revokeSession } from './session-revocations.js';
 
 const scrypt = promisify(crypto.scrypt);
 let passwordBusy = false;
@@ -43,7 +44,7 @@ function cookies(req) {
   return out;
 }
 const setCookie = (res, name, value, { maxAge, path = '/' }) => res.append('Set-Cookie', `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${maxAge}`);
-function startSession(res, user, via) { setCookie(res, COOKIE, sign({ u: user, v: via, i: Date.now(), e: Date.now() + config.sessionDays * 86400_000 }), { maxAge: config.sessionDays * 86400 }); }
+function startSession(res, user, via) { setCookie(res, COOKIE, sign({ u: user, v: via, j: crypto.randomBytes(16).toString('hex'), i: Date.now(), e: Date.now() + config.sessionDays * 86400_000 }), { maxAge: config.sessionDays * 86400 }); }
 
 // ---- Password ----
 // Hash format: scrypt$<salt hex>$<hash hex> (N=16384, r=8, p=1, 32 bytes). See scripts/hash-password.mjs.
@@ -67,7 +68,7 @@ export async function migratePassword() {
   delete process.env.ADMIN_PASSWORD;
 }
 
-export function session(req) { if (!authEnabled()) return null; const s = verify(cookies(req)[COOKIE]); return s && typeof s.u === 'string' && ['password', 'google', 'github'].includes(s.v) ? s : null; }
+export function session(req) { if (!authEnabled()) return null; const token = cookies(req)[COOKIE]; if (!token || isRevoked(token)) return null; const s = verify(token); return s && typeof s.u === 'string' && ['password', 'google', 'github'].includes(s.v) ? s : null; }
 export function isAuthed(req) { return Boolean(session(req)); }
 export function requireAuth(req, res, next) {
   if (!authEnabled()) return res.status(503).json({ error: 'no login configured: set ADMIN_PASSWORD_HASH or an OAuth client in .env' });
@@ -111,7 +112,11 @@ export async function changePassword(req, res) {
     res.json({ ok: true });
   } finally { passwordBusy = false; }
 }
-export function logout(_req, res) { setCookie(res, COOKIE, '', { maxAge: 0 }); res.json({ ok: true }); }
+export async function logout(req, res) {
+  const current = session(req);
+  if (current) await revokeSession(cookies(req)[COOKIE], current.e);
+  setCookie(res, COOKIE, '', { maxAge: 0 }); res.json({ ok: true });
+}
 export function me(req, res) {
   const s = session(req);
   res.json({ enabled: authEnabled(), authed: Boolean(s), user: s ? { name: s.u, via: s.v } : null, password: passwordEnabled(), providers: providers() });

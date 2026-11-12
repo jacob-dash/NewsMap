@@ -93,6 +93,14 @@ Connect an AniList account and the calendar turns personal: shows on your list a
 
 **Watch detection** (the idea behind [Taiga](https://github.com/erengy/taiga)): with the account connected, the server reads the window titles of LibreWolf, Firefox, Chrome, Edge, Brave, mpv, VLC and MPC on the machine it runs on (`ANIME_WATCH_APPS`), one PowerShell reader every five seconds. Any tab title of the form *Watch Frieren Episode 5 English Sub on Site*, *Frieren - Episode 5 | Site*, or a file name like *[SubsPlease] Sousou no Frieren - 05 (1080p).mkv* is parsed into a show and an episode, matched against your list (English, romaji, native and synonym titles, seasons understood), and after `ANIME_WATCH_DELAY_SECONDS` (default 90) the progress is saved, moving a Planning or Paused show to Watching and completing it on the last episode. For LibreWolf and Firefox the browser's own session store (`sessionstore-backups/recovery.jsonlz4`, rewritten every 15 s) is read as well, which gives the selected tab's URL: sites whose tab title says nothing (0neko shows only "[Window Video] oneko") are recognised from the URL, and 0neko's URLs carry the AniList id itself, so those match exactly. Unlike Taiga this needs no list of sites, only a title or URL with the episode number in it, so it works on whatever site you use. The calendar shows a *now watching* bar with the countdown, a skip link, and for a show that is not on your list an *Add & track* button (`ANIME_TRACK_NEW=true` adds such shows automatically). `ANIME_WATCH=false` turns it off; nothing is read when no account is connected.
 
+## Development
+
+- `npm test` runs the unit tests. `npm run lint` checks for mistakes (syntax, undefined names, dead code), not style.
+- `npm run smoke` drives the installed Edge against the running site: the map loads, the anime view opens, outbound links are http(s), and nothing trips the content policy. It is read-only and needs the server up.
+- `npm run restart` restarts the server task and waits for it to report healthy. `npm run desktop` builds the desktop shell, installs it over the copy the shortcuts point at, and relaunches it.
+- `git config core.hooksPath .githooks` turns on the pre-commit hook (lint and unit tests).
+- Routes live in `server/index.js` (core, auth, stream) and `server/routes/` (anime, map layers). A new image or API host has to be added to the content policy in `server/security.js`.
+
 ## Configuration
 
 See `.env.example`. Add your own feeds in `data/extra_sources.json`:

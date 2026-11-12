@@ -134,7 +134,7 @@
       <div id="animeDrop" class="an-drop hidden"></div>
     </div>
     <button class="an-chip an-icon hidden" id="animeMine" type="button" aria-label="My Shows" title="Only shows on your AniList list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.8l6.1-.7z"/></svg></button>
-    <button class="an-chip" id="animeAdult" type="button" aria-pressed="true" title="Include adult anime" style="margin-left:auto">18+</button>
+    <a class="an-chip an-icon an-mfc" href="https://myfigurecollection.net/profile/ExampleUser" target="_blank" rel="noopener" aria-label="MyFigureCollection" title="MyFigureCollection profile" style="margin-left:auto"><img src="mfc.png" alt="" width="16" height="16" /></a>
   </div>
   <div id="animeNow" class="an-now hidden"></div>
   <div class="an-body">
@@ -154,7 +154,6 @@
 <script src="elections.js"></script>
 <script src="happenings.js"></script>
 <script src="anime.js"></script>
-<script>if (location.search.includes('perf=1')) { const s = document.createElement('script'); s.src = 'diag.js'; document.body.appendChild(s); }
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
+<script src="boot.js"></script>
 </body>
 </html>

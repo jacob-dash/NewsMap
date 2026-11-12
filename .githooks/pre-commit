@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse a commit that does not lint or pass the unit tests. Enabled with: git config core.hooksPath .githooks
+npm run --silent lint || { echo "pre-commit: lint failed"; exit 1; }
+npm test --silent >/dev/null 2>&1 || { echo "pre-commit: tests failed (run npm test)"; exit 1; }

@@ -21,7 +21,9 @@ export function rateLimit(scope, limit = 30, windowMs = 60_000) {
 }
 export function securityHeaders(req, res, next) {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
-  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' data: https:; img-src 'self' data: blob: https: http:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  // Only the hosts the page really uses: Leaflet from cdnjs, map tiles from ArcGIS, cover art from AniList.
+  // http://ipc.localhost is the desktop shell's own bridge. A new image or API host must be added here.
+  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://cdnjs.cloudflare.com; connect-src 'self' https://cdnjs.cloudflare.com http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
   if (config.publicUrl.startsWith('https://')) res.set('Strict-Transport-Security', 'max-age=31536000');
   if (/^\/(api|auth|admin)/.test(req.path)) res.set('Cache-Control', 'no-store');
   next();

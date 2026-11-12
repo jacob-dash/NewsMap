@@ -5,17 +5,57 @@ Set-Location -LiteralPath $newsRoot
 $env:NM_QUIET_STDOUT = '1'
 Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Supervisor started."
 while ($true) {
-  if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) {
-    Start-Sleep -Seconds 10
-    continue
-  }
+  $newsChild = $null
+  $newsGateway = $null
   try {
+    $newsConfig = (& $NodePath scripts/runtime-config.mjs | ConvertFrom-Json)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot load runtime configuration.' }
+    if (Get-NetTCPConnection -LocalPort $newsConfig.publicPort -State Listen -ErrorAction SilentlyContinue) {
+      Start-Sleep -Seconds 10
+      continue
+    }
+    $newsAnubis = Join-Path $newsRoot 'data/tools/anubis/v1.28.2/anubis-1.28.2-windows-amd64/bin/anubis.exe'
+    if ($newsConfig.anubis -and !(Test-Path -LiteralPath $newsAnubis)) { throw 'Anubis is required but missing. Run scripts/install-anubis.ps1.' }
+    # Every run writes new log files; keep the last 14 days and never more than the newest 40.
+    $newsLogs = @(Get-ChildItem -LiteralPath 'data' -File | Where-Object { $_.Name -match '^(server|anubis)-\d{8}-\d{6}-[0-9a-f]{8}(-error)?\.log$' } | Sort-Object LastWriteTime -Descending)
+    $newsCut = (Get-Date).AddDays(-14)
+    for ($i = 0; $i -lt $newsLogs.Count; $i++) { if ($i -ge 40 -or $newsLogs[$i].LastWriteTime -lt $newsCut) { Remove-Item -LiteralPath $newsLogs[$i].FullName -Force -ErrorAction SilentlyContinue } }
     # Use a new filename per run: legacy launchers/OneDrive can hold server.log open.
     $newsRun = "$(Get-Date -Format yyyyMMdd-HHmmss)-$([guid]::NewGuid().ToString('N').Substring(0,8))"
     $newsChild = Start-Process -FilePath $NodePath -ArgumentList 'server/index.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/server-$newsRun.log" -RedirectStandardError "data/server-$newsRun-error.log" -PassThru
     Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started server PID $($newsChild.Id)."
-    $newsChild.WaitForExit()
-    $newsChild.Dispose()
+    if ($newsConfig.anubis) {
+      $newsReadyUntil = (Get-Date).AddSeconds(60)
+      while (!(Get-NetTCPConnection -LocalPort $newsConfig.port -State Listen -ErrorAction SilentlyContinue)) {
+        if ($newsChild.HasExited -or (Get-Date) -gt $newsReadyUntil) { throw 'Backend did not start in time.' }
+        Start-Sleep -Seconds 1
+      }
+      $env:BIND = "127.0.0.1:$($newsConfig.publicPort)"
+      $env:TARGET = "http://127.0.0.1:$($newsConfig.port)"
+      $env:TARGET_HOST = $newsConfig.publicHost
+      $env:USE_REMOTE_ADDRESS = 'true'
+      $env:COOKIE_SECURE = "$($newsConfig.secure)".ToLowerInvariant()
+      $env:COOKIE_HTTP_ONLY = 'true'
+      # Partitioned cookies require Secure, which is incompatible with local HTTP.
+      $env:COOKIE_PARTITIONED = 'false'
+      $env:COOKIE_SAME_SITE_MODE = 'Lax'
+      $env:COOKIE_PREFIX = 'newsmap-anubis'
+      $env:REDIRECT_DOMAINS = $newsConfig.publicHost
+      $env:POLICY_FNAME = Join-Path $newsRoot 'security/anubis-policy.json'
+      $env:SERVE_ROBOTS_TXT = 'true'
+      $env:METRICS_BIND = '127.0.0.1:9090'
+      $newsGateway = Start-Process -FilePath $newsAnubis -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/anubis-$newsRun.log" -RedirectStandardError "data/anubis-$newsRun-error.log" -PassThru
+      Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started Anubis PID $($newsGateway.Id)."
+      while (!$newsChild.HasExited -and !$newsGateway.HasExited) { Start-Sleep -Seconds 2 }
+    } else { $newsChild.WaitForExit() }
   } catch { Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Launch failed: $($_.Exception.Message)" }
+  finally {
+    foreach ($newsManaged in @($newsGateway, $newsChild)) {
+      if ($null -ne $newsManaged) {
+        if (!$newsManaged.HasExited) { Stop-Process -Id $newsManaged.Id -Force -ErrorAction SilentlyContinue }
+        $newsManaged.Dispose()
+      }
+    }
+  }
   Start-Sleep -Seconds 10
 }

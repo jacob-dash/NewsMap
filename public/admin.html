@@ -55,8 +55,9 @@
       <main id="adminBody"></main>
       <section id="securityOverview" class="card hidden">
         <h4>Account security</h4><div class="security-setting"><div><h3>Administrator password</h3><p>Update your password and sign out other sessions.</p></div><button class="btn" id="openPassword" type="button">Change password</button></div>
+        <div class="security-setting"><div><h3>Browser verification</h3><p id="anubisDescription">Checking the Anubis gateway configuration.</p></div><span class="security-badge" id="anubisState">Checking</span></div>
         <div class="security-setting"><div><h3>Sign-in protection</h3><p>Image verification and rate limits protect password sign-in.</p></div><span class="security-badge">Enabled</span></div>
-        <div class="security-setting"><div><h3>Session protection</h3><p>Signed, expiring cookies. Password changes revoke older sessions.</p></div><span class="security-badge">Enabled</span></div>
+        <div class="security-setting"><div><h3>Session protection</h3><p>Signed, expiring cookies. Signing out revokes that session; password changes revoke older sessions.</p></div><span class="security-badge">Enabled</span></div>
       </section>
     </div>
   </div>

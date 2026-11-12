@@ -9,6 +9,8 @@ const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== 
 
 export const config = {
   port: num(process.env.PORT, 3000),
+  bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
+  anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
   apiKey: (process.env.ANTHROPIC_API_KEY || '').trim(),
   // Protects the Ask console and the /admin page (pipeline, models, sources). Either a plain password, a scrypt hash
   // made with `node scripts/hash-password.mjs` (so the secret is not in .env), or OAuth2 (Google / GitHub) with an
@@ -103,7 +105,7 @@ export const config = {
     clientSecret: (process.env.ANILIST_CLIENT_SECRET || '').trim(),
     redirectUri: (process.env.ANILIST_REDIRECT_URI || `${(process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, '')}/auth/callback`).trim(),
     refreshHours: num(process.env.ANIME_REFRESH_HOURS, 2),
-    adult: (process.env.ANIME_ADULT ?? 'true') === 'true',
+    adult: true, // adult titles are always included; there is no switch
     // Watch detection (Taiga-style): read browser and player window titles on this machine and save progress to
     // AniList once an episode has been on screen for the delay. Windows only.
     watch: (process.env.ANIME_WATCH ?? 'true') !== 'false',

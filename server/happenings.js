@@ -6,7 +6,7 @@ import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { countryName, countryCentroid, CITIES } from './gazetteer.js';
 import { lookup as geocodeLookup } from './geocode.js';
-import { haversineKm } from './util.js';
+import { httpUrl, haversineKm } from './util.js';
 import { translate } from './translate.js';
 
 const c = config.happenings;
@@ -98,7 +98,7 @@ async function tmEvent(e, cc) {
   const pr = e.priceRanges?.find((p) => p.type === 'standard') || e.priceRanges?.[0];
   return {
     id: `tm:${e.id}`, name: String(e.name || '').trim(), kind: kindOf(seg, genre, sub, e.name, v.name), genre: [genre, sub].filter(ok).filter((x, i, a) => a.indexOf(x) === i).join(' · ') || seg,
-    venue: v.name || '', city: v.city?.name || '', country: v.country?.name || '', cc: v.country?.countryCode || cc, lat, lon, approx, start, local, url: e.url || '', src: 'tm',
+    venue: v.name || '', city: v.city?.name || '', country: v.country?.name || '', cc: v.country?.countryCode || cc, lat, lon, approx, start, local, url: httpUrl(e.url), src: 'tm',
     price: pr && Number.isFinite(pr.min) ? `${pr.min === pr.max ? '' : 'from '}${money(pr.min, pr.currency || 'USD')}` : '',
   };
 }

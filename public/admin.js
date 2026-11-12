@@ -77,7 +77,13 @@
     const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#loginPw').value, ...loginCaptcha.value() }) });
     if (r.ok) { $('#loginPw').value = ''; auth = await me(); start(); } else { const j = await r.json().catch(() => ({})); await loginCaptcha.refresh(); showLogin(j.error || 'Login failed'); }
   };
-  $('#logout').onclick = async () => { await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); stop(); auth = await me(); showLogin(); };
+  $('#logout').onclick = async () => {
+    try {
+      const r = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (!r.ok) throw new Error('Sign-out failed');
+      stop(); auth = await me(); showLogin();
+    } catch { $('#adminSub').textContent = 'Could not sign out. Please try again.'; }
+  };
 
   // ---- Data ----
   async function get(url) { const r = await fetch(url); if (r.status === 401) { stop(); showLogin('Session expired, sign in again.'); throw new Error('401'); } if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }
@@ -152,6 +158,8 @@
     const s = status; if (!s) { body.innerHTML = '<div class="empty">Loading…</div>'; return; }
     $('#adminSub').textContent = `${s.events} events · ${s.clients} viewer${s.clients === 1 ? '' : 's'} · updated ${ago(s.now)}`;
     const stt = s.stats, pm = stt.perModel || {};
+    $('#anubisState').textContent = s.auth?.anubis ? 'Enabled' : 'Not configured';
+    $('#anubisDescription').textContent = s.auth?.anubis ? 'Anubis proof-of-work verifies browsers before they reach the app.' : 'Anubis is not enabled on this instance.';
     $('#adminMetrics').innerHTML = [['Live events', fmt(s.events), 'Currently on the map'], ['Connected viewers', fmt(s.clients), 'Active map sessions'], ['Queued items', fmt((s.mainQueue || 0) + (s.wideQueue || 0)), 'Awaiting processing'], ['Sources enabled', `${s.sources?.enabled || 0} / ${s.sources?.total || 0}`, 'Connected news feeds']].map(([label, value, hint]) => `<div class="metric"><span>${label}</span><strong>${value}</strong><small>${hint}</small></div>`).join('');
     const mode = s.triage.mode === 'claude' ? '<span class="pill ok">Claude</span>' : s.triage.mode === 'backoff' ? '<span class="pill warn">paused</span>' : '<span class="pill bad">keyword mode</span>';
     const modelGroups = new Map();

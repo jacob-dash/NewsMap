@@ -58,8 +58,6 @@
     try {
       const j = await (await fetch('/api/anime/schedule')).json();
       state.sched = j; state.schedAt = Date.now(); state.account = j.account;
-      $('#animeAdult').classList.toggle('on', Boolean(j.adult));
-      $('#animeAdult').setAttribute('aria-pressed', String(Boolean(j.adult)));
     } catch (e) { if (!state.sched) cal.innerHTML = `<div class="an-empty">Could not load the schedule: ${esc(e.message)}</div>`; return; }
     render();
   }
@@ -195,17 +193,6 @@
   }
 
   // ---- Events ----
-  $('#animeAdult').onclick = async () => {
-    const button = $('#animeAdult'); button.disabled = true;
-    try {
-      const r = await fetch('/api/anime/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adult: !state.sched?.adult }) });
-      if (!r.ok) throw new Error(r.status === 401 ? 'Sign in at /admin to change adult content.' : 'Could not change adult content.');
-      closeDetail(); hideDrop(); dropResults = [];
-      await loadSchedule(); await loadLists(true);
-      if (searchBox.value.trim().length >= 2) searchAniList(searchBox.value.trim());
-    } catch (e) { note(e.message); }
-    finally { button.disabled = false; }
-  };
   let lastRandomId = null;
   $('#animeRandom').onclick = async () => {
     const button = $('#animeRandom');
@@ -263,7 +250,7 @@
   const mineBtn = $('#animeMine'); mineBtn.classList.toggle('on', state.onlyMine);
   mineBtn.onclick = () => { state.onlyMine = !state.onlyMine; mineBtn.classList.toggle('on', state.onlyMine); ls.set('nm.animeMine', state.onlyMine ? 'on' : 'off'); render(); };
   // ---- Now watching (server reads browser / player window titles, Taiga-style) ----
-  let now = null, nowTimer = null, listVer = null; // the server's list version: any write (watcher or buttons) bumps it
+  let now = null, listVer = null; // the server's list version: any write (watcher or buttons) bumps it
   async function loadNow() {
     try { now = await (await fetch('/api/anime/now')).json(); } catch { now = null; }
     // The list changed on the server (the watcher saved, or a button did): pull it again so tiles move at once.
@@ -298,7 +285,7 @@
     const sk = $('#nowSkip'); if (sk) sk.onclick = async () => { now = await (await fetch('/api/anime/now/skip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); renderNow(); };
     const ad = $('#nowAdd'); if (ad) ad.onclick = async () => { ad.disabled = true; now = await (await fetch('/api/anime/now/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); renderNow(); loadLists(true); };
   }
-  nowTimer = setInterval(() => { if (state.open && document.visibilityState === 'visible') loadNow(); }, 5000);
+  setInterval(() => { if (state.open && document.visibilityState === 'visible') loadNow(); }, 5000);
 
   // Countdowns tick; the schedule itself is re-fetched every ten minutes while the calendar is open.
   setInterval(() => { if (state.open) { if (Date.now() - state.schedAt > 10 * 60_000) loadSchedule(); else render(); } }, 30_000);

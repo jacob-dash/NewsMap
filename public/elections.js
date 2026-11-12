@@ -2,7 +2,7 @@
    status, the related headlines currently on the map, and a shortcut to ask the desk about it. */
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
-  const { map, $, esc, ls, ago, events, focusEvent, askDesk, glyphSvg } = NM;
+  const { map, $, esc, ls, ago, events, focusEvent, askDesk } = NM;
   const STATUS = { voting: ['Voting today', '#d6b74e'], counting: ['Counting', '#e8904a'], results: ['Results', '#74b26f'], upcoming: ['Upcoming', '#6b9ce3'] };
   const NEWS_RE = /election|vote|voting|voter|ballot|\bpolls?\b|midterm|turnout|results?\b|candidate|runoff|referendum|landslide|concede|exit poll|count(ing)?\b/i;
   let list = [], on = ls.get('nm.elections', 'on') !== 'off';

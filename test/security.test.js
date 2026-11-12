@@ -36,6 +36,7 @@ test('authentication, migration, CAPTCHA, CSRF and session revocation', async ()
     app.post('/api/login', security.rateLimit('test-login', 10), auth.login);
     app.get('/private', auth.requireAuth, (_req, res) => res.json({ ok: true }));
     app.post('/api/admin/password', auth.requireAuth, auth.changePassword);
+    app.post('/api/logout', auth.logout);
     app.get('/api/me', auth.me);
     server = app.listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
@@ -71,7 +72,26 @@ test('authentication, migration, CAPTCHA, CSRF and session revocation', async ()
     const c2 = await challenge();
     assert.equal((await request('/api/login', { ...credentials, captchaId: c2.id })).status, 401, 'old password rejected');
     const c3 = await challenge();
-    assert.equal((await request('/api/login', { ...credentials, password: 'updated-password-for-test', captchaId: c3.id })).status, 200);
+    const secondLogin = await request('/api/login', { ...credentials, password: 'updated-password-for-test', captchaId: c3.id });
+    assert.equal(secondLogin.status, 200);
+    const secondCookie = secondLogin.headers.get('set-cookie').split(';')[0];
+    assert.notEqual(secondCookie, newCookie);
+    assert.equal((await request('/api/logout', {}, secondCookie)).status, 200);
+    assert.equal((await request('/private', null, secondCookie)).status, 401, 'a copied signed-out cookie is revoked');
+    assert.equal((await request('/private', null, newCookie)).status, 200, 'other sessions are unaffected');
+    const revocations = await fs.readFile(path.join(dir, 'data', 'session-revocations.json'), 'utf8');
+    assert(!revocations.includes(secondCookie.split('=')[1]), 'revocations never store raw bearer tokens');
+    const persistedRevocations = await import('../server/session-revocations.js?verify-persistence');
+    assert.equal(persistedRevocations.isRevoked(secondCookie.split('=')[1]), true, 'logout survives a process restart');
+    const sessionStore = await import('../server/session-revocations.js');
+    const originalRename = fs.rename;
+    try {
+      fs.rename = async () => { throw Object.assign(new Error('Disk unavailable'), { code: 'EACCES' }); };
+      await assert.rejects(sessionStore.revokeSession('persistence-failure-test', Date.now() + 60_000), /Disk unavailable/);
+      assert.equal(sessionStore.isRevoked('persistence-failure-test'), false, 'failed persistence must not cause a later logout retry to skip saving');
+    } finally { fs.rename = originalRename; }
+    await sessionStore.revokeSession('persistence-failure-test', Date.now() + 60_000);
+    assert.equal(sessionStore.isRevoked('persistence-failure-test'), true, 'revocation can be retried after disk recovery');
     env = await fs.readFile('.env', 'utf8');
     assert(!env.includes('updated-password-for-test'));
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);

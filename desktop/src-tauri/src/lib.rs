@@ -154,6 +154,25 @@ fn check_server(app: AppHandle) -> bool {
     }
 }
 
+/// Opens a web link in the default browser. The WebView ignores links that ask for a new window, so the page hands
+/// them here. Only http(s) URLs are accepted, and the URL is passed as a single argument, never through a shell.
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let parsed = Url::parse(&url).map_err(|_| "invalid URL".to_string())?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err("only http(s) links can be opened".into());
+    }
+    #[cfg(windows)]
+    let spawned = std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", parsed.as_str()])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(parsed.as_str()).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(parsed.as_str()).spawn();
+    spawned.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Lets the page know it runs inside the desktop shell.
 #[tauri::command]
 fn shell_info() -> serde_json::Value {
@@ -184,7 +203,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // Start at login (Windows: HKCU\...\Run entry); toggled from the tray.
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
-        .invoke_handler(tauri::generate_handler![check_server, shell_info])
+        .invoke_handler(tauri::generate_handler![check_server, shell_info, open_external])
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -209,6 +228,11 @@ pub fn run() {
                 .resizable(true)
                 .decorations(false)
                 .zoom_hotkeys_enabled(true)
+                // Links that ask for a new tab or window go to the default browser instead of being dropped.
+                .on_new_window(|url, _features| {
+                    let _ = open_external(url.to_string());
+                    tauri::webview::NewWindowResponse::Deny
+                })
                 .build()?;
 
             // Close button hides to the tray; Quit lives in the tray menu.

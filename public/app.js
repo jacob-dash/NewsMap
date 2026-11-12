@@ -455,7 +455,13 @@
       if (authState.password && !mq.matches) $('#gatePw').focus();
     }
   }
-  $('#conOut').onclick = async () => { await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); authState = { ...authState, authed: false, user: null }; renderGate(); };
+  $('#conOut').onclick = async () => {
+    try {
+      const r = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (!r.ok) throw new Error('Sign-out failed');
+      authState = { ...authState, authed: false, user: null }; renderGate();
+    } catch { $('#conSub').textContent = 'Could not sign out. Please try again.'; }
+  };
   // Coming back from an OAuth redirect lands on /#ask: open the console straight away.
   if (location.hash === '#ask') { history.replaceState(null, '', location.pathname); setTimeout(openConsole, 0); }
   $('#gateForm').onsubmit = async (e) => {

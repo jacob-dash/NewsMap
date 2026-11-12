@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { watchStatus } from './watch.js';
+import { readSecret, writeSecret } from './secret-store.js';
 
 const API = 'https://graphql.anilist.co';
 const AUTHORIZE = 'https://anilist.co/api/v2/oauth/authorize';
@@ -49,7 +50,7 @@ const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8'))
 const writeJson = (f, v) => fs.promises.writeFile(f, JSON.stringify(v)).catch((e) => console.warn(`[anime] cannot write ${path.basename(f)}: ${e.message}`));
 
 let schedule = readJson(SCHEDULE_FILE, null); // { items, fetchedAt, from, to }
-let account = readJson(TOKEN_FILE, null); // { accessToken, expiresAt, user: { id, name, avatar, url } }
+let account = readSecret(TOKEN_FILE); // { accessToken, expiresAt, user: { id, name, avatar, url } }
 let listCache = null; // { at, lists }
 let listVersion = 0; // bumped on every write, so the calendar knows when to refetch
 export const getListVersion = () => listVersion;
@@ -59,11 +60,6 @@ const searchCache = new Map(); // query -> { at, results }
 
 export const animeEnabled = () => config.anime.enabled;
 export const animeConfigured = () => Boolean(config.anime.clientId && config.anime.clientSecret);
-export function setAdultContent(on) {
-  config.anime.adult = on;
-  listCache = null; searchCache.clear(); mediaCache.clear(); listVersion++;
-  return refreshSchedule();
-}
 
 // ---- GraphQL ----
 async function gql(query, variables = {}, token = null) {
@@ -221,7 +217,7 @@ export async function connectCallback(req, res) {
     const v = await gql(VIEWER_QUERY, {}, tok.access_token);
     account = { accessToken: tok.access_token, expiresAt: tok.expires_in ? new Date(Date.now() + tok.expires_in * 1000).toISOString() : null, user: { id: v.Viewer.id, name: v.Viewer.name, avatar: v.Viewer.avatar?.medium || '', url: v.Viewer.siteUrl || '' } };
     listCache = null;
-    await fs.promises.writeFile(TOKEN_FILE, JSON.stringify(account), { mode: 0o600 });
+    writeSecret(TOKEN_FILE, account);
     console.log(`[anime] AniList connected: ${account.user.name}`);
     res.redirect('/#anime');
   } catch (e) {

@@ -193,6 +193,6 @@
   renderLegend();
   load();
   loadBars();
-  NM.happeningsNear = (lat, lon) => data; // reserved for event popups
+  NM.happeningsNear = () => data; // reserved for event popups
   NM.layerStatus ||= {}; Object.defineProperty(NM.layerStatus, 'happenings', { enumerable: true, get: () => ({ enabled: active(), attached: map.hasLayer(layer), markers: markers.size, retainedData: !!data || !!bars, timers: Number(!!poll) + Number(!!barPoll) }) });
 })();

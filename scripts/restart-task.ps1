@@ -2,6 +2,8 @@
 # Stopping the task ends only the launcher loop, so the server process is stopped here explicitly.
 #   powershell -ExecutionPolicy Bypass -File scripts\restart-task.ps1
 Stop-ScheduledTask -TaskName 'NewsMap' -ErrorAction SilentlyContinue
+# The supervisor is a child of the windowless launcher; make sure it is gone before the server is stopped, or it would relaunch it.
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'scripts[\\/]run-server\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 & (Join-Path $PSScriptRoot 'stop-services.ps1')
 Start-Sleep -Seconds 2
 Start-ScheduledTask -TaskName 'NewsMap'

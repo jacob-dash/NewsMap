@@ -198,7 +198,7 @@
     const upds = ev.updates.slice(-4).reverse().map((u) => `<div class="upd"><span class="t">${ago(u.ts)} · ${esc(u.source)}</span><br>${esc(u.headline)}</div>`).join('');
     // Live traffic near the event (traffic.js fills this in asynchronously and re-renders the popup when ready).
     const tnow = ev.precision !== 'global' && window.NewsMap?.trafficNow ? window.NewsMap.trafficNow(ev.lat, ev.lon, () => { const m = state.markers.get(ev.id); if (m?.isPopupOpen()) m.setPopupContent(popupHtml(state.events.get(ev.id) || ev)); }) : '';
-    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button><h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div><p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
+    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div><p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
   }
   // Shareable link: /e/<id> opens the map on that event (served with title tags for link previews).
   const shareUrl = (id) => `${location.origin}/e/${encodeURIComponent(id)}`;
@@ -248,11 +248,11 @@
     return true;
   }
   function applyFilters() { for (const ev of state.events.values()) upsertMarker(ev); renderFeed(); renderLegend(); updateCount(); }
-  function updateCount() { $('#feedMeta').textContent = String([...state.events.values()].filter(visible).length); }
+  function updateCount() { $('#feedMeta').textContent = String([...state.events.values()].filter((ev) => visible(ev) && inPlace(ev)).length); }
 
   // ---- Feed ----
   const feedList = $('#feedList');
-  const sorted = () => [...state.events.values()].filter(visible).sort((a, b) => Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate));
+  const sorted = () => [...state.events.values()].filter((ev) => visible(ev) && inPlace(ev)).sort((a, b) => Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate));
 
   function itemHtml(ev) {
     const pips = [1, 2, 3, 4, 5].map((i) => `<i class="${i <= ev.severity ? 'on' : ''}"></i>`).join('');
@@ -363,10 +363,37 @@
     }
   }
 
-  async function loadEvents() {
-    const r = await fetch(`/api/events?hours=${Math.max(state.hours, 24)}`); const j = await r.json();
-    for (const ev of j.events) ingest(ev);
-    renderFeed(); renderLegend();
+  // ---- Staying live ----
+  // The page keeps itself current, so it never needs a manual refresh: the stream is reopened when it dies or goes
+  // quiet (sleep, a server restart), what was missed is fetched again, and a new build of the page or an expired
+  // gateway check reloads the page by itself.
+  function reloadOnce() {
+    try { if (Date.now() - Number(sessionStorage.getItem('nm.reloadAt') || 0) < 60_000) return false; sessionStorage.setItem('nm.reloadAt', String(Date.now())); } catch { /* reload anyway */ }
+    location.reload(); return true;
+  }
+  // An HTML answer where JSON was expected is the gateway asking for its browser check again. Only a page load can
+  // pass it, and only when the server itself is up (the health check is let through), or the reload would strand
+  // the window on an error page.
+  let gatewayCheck = 0;
+  async function gatewayBlocked() {
+    if (Date.now() - gatewayCheck < 15_000) return; gatewayCheck = Date.now();
+    try { const r = await fetch('/api/health', { cache: 'no-store' }); const j = await r.json(); if (typeof j.uptimeSec === 'number') reloadOnce(); } catch { /* server down: keep retrying quietly */ }
+  }
+  async function getJSON(url) {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (/text\/html/i.test(r.headers.get('content-type') || '')) { gatewayBlocked(); throw new Error('not JSON'); }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+  function dropEvent(id) { state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); held.delete(id); }
+
+  async function loadEvents({ prune = false } = {}) {
+    const j = await getJSON(`/api/events?hours=${Math.max(state.hours, 24)}`);
+    const seen = new Set();
+    for (const ev of j.events) { seen.add(ev.id); ingest(ev); }
+    // After a gap, events the server dropped meanwhile go too.
+    if (prune) for (const [id, ev] of state.events) if (!ev.archived && !seen.has(id)) dropEvent(id);
+    renderFeed(); renderLegend(); if (prune) updateCount();
   }
   // "older" window: the search box queries the archive on the server (events that aged out of the live store).
   let archiveSeq = 0;
@@ -392,15 +419,35 @@
     setTimeout(() => { focusEvent(decoded); setActive(decoded, { scroll: true }); }, 300);
   }
 
-  function connect() {
-    const es = new EventSource('/api/stream');
-    es.onopen = () => $('#liveDot').classList.add('hidden');
-    es.onerror = () => $('#liveDot').classList.remove('hidden');
-    es.addEventListener('event.new', (e) => { ingest(JSON.parse(e.data), { announce: true }); renderFeed(); renderLegend(); });
-    es.addEventListener('event.update', (e) => { ingest(JSON.parse(e.data)); renderFeed(); });
-    es.addEventListener('event.remove', (e) => { const { id } = JSON.parse(e.data); state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); held.delete(id); renderFeed(); renderLegend(); updateCount(); });
-    es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
+  let es = null, lastBeat = Date.now(), retryMs = 2000, retryTimer = 0, needSync = false, syncing = false, syncTimer = 0, build = null, staleBuild = false;
+  // Catch up after a gap: the events, then the sign-in state, then the add-on modules (they listen for nm:live).
+  // Keeps trying until it works; a gateway check in the way is noticed by getJSON, which reloads the page.
+  function resync() {
+    clearTimeout(syncTimer); if (syncing) return; syncing = true;
+    loadEvents({ prune: !state.archive }).then(() => { syncing = false; if (authState) checkAuth(); document.dispatchEvent(new CustomEvent('nm:live')); })
+      .catch(() => { syncing = false; syncTimer = setTimeout(resync, 5000); });
   }
+  function connect() {
+    clearTimeout(retryTimer); es?.close();
+    const mine = es = new EventSource('/api/stream'); lastBeat = Date.now();
+    const on = (type, fn) => mine.addEventListener(type, (e) => { lastBeat = Date.now(); fn(JSON.parse(e.data)); });
+    mine.onopen = () => { retryMs = 2000; lastBeat = Date.now(); $('#liveDot').classList.add('hidden'); if (needSync) { needSync = false; resync(); } };
+    mine.onerror = () => {
+      if (mine !== es) return;
+      $('#liveDot').classList.remove('hidden'); needSync = true;
+      // The browser retries a dropped stream by itself, but gives up for good on an error answer (a restart behind the gateway).
+      if (mine.readyState === EventSource.CLOSED) { clearTimeout(retryTimer); retryTimer = setTimeout(() => { connect(); resync(); }, retryMs); retryMs = Math.min(retryMs * 1.7, 30_000); }
+    };
+    on('event.new', (ev) => { ingest(ev, { announce: true }); renderFeed(); renderLegend(); });
+    on('event.update', (ev) => { ingest(ev); renderFeed(); });
+    on('event.remove', ({ id }) => { dropEvent(id); renderFeed(); renderLegend(); updateCount(); });
+    on('status', (s) => { renderStatus(s); if (s.build) { if (build === null) build = s.build; else if (s.build !== build) staleBuild = true; } });
+  }
+  // The server sends a status line every 5 s. Silence means the connection died without saying so (sleep, a network change).
+  setInterval(() => { if (es && Date.now() - lastBeat > 40_000) { needSync = true; connect(); } }, 10_000);
+  // A newer page is on the server: load it once nothing is open or being typed.
+  const idle = () => !document.querySelector('.an-modal:not(.hidden)') && con.classList.contains('hidden') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  setInterval(() => { if (staleBuild && idle()) reloadOnce(); }, 4000);
 
   function renderStatus(s) {
     state.lastStatus = s;
@@ -439,6 +486,7 @@
   const oauthButtons = (providers, next) => providers.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent(next)}">${OAUTH_ICON[p] || ''}<span>Continue with ${p === 'google' ? 'Google' : 'GitHub'}</span></a>`).join('');
   function renderGate() {
     if (!authState) return;
+    document.dispatchEvent(new CustomEvent('nm:auth', { detail: { authed: Boolean(authState.authed) } }));
     const gate = $('#conGate'), form = $('#conForm'), prov = authState.providers || [];
     $('#conOut').classList.toggle('hidden', !authState.authed);
     con.classList.toggle('gated', !authState.authed);
@@ -558,7 +606,102 @@
   // Refresh relative times, freshness pulses, and time-window expiry every 30 s.
   setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); if (!con.classList.contains('hidden')) updateConSub(); }, 30_000);
 
-  loadEvents().then(connect).catch((e) => { console.error(e); connect(); }).then(openLinked);
+
+  // ---- Saved places: a named map view; while one is active the feed lists only what happened inside it ----
+  let places = []; try { places = JSON.parse(ls.get('nm.places', '[]')) || []; } catch { places = []; }
+  state.place = places.find((p) => p.name === ls.get('nm.place', '')) || null;
+  function inPlace(ev) {
+    const p = state.place; if (!p) return true;
+    if (ev.precision === 'global' || !Number.isFinite(ev.lat) || !Number.isFinite(ev.lon)) return false;
+    const [w, s, e, n] = p.bbox;
+    return ev.lat >= s && ev.lat <= n && (w <= e ? ev.lon >= w && ev.lon <= e : ev.lon >= w || ev.lon <= e);
+  }
+  const placeBtn = $('#placeBtn'), placeMenu = $('#placeMenu');
+  function renderPlaces() {
+    placeBtn.classList.toggle('on', Boolean(state.place)); $('#placeName').textContent = state.place ? state.place.name : '';
+    placeMenu.innerHTML = `${state.place ? '<div class="row" data-place="-1"><span>Everywhere</span></div>' : ''}${places.map((p, i) => `<div class="row${state.place?.name === p.name ? ' on' : ''}" data-place="${i}"><span>${esc(p.name)}</span><button class="link" type="button" data-del="${i}">remove</button></div>`).join('') || '<div class="note">Move the map to a region, name it, and its feed is one click away.</div>'}
+      <form id="placeForm" autocomplete="off"><input id="placeInput" placeholder="Name this view" maxlength="40" required /><button class="btn sm" type="submit">Save</button></form>`;
+  }
+  function setPlace(p, { fly = true } = {}) {
+    state.place = p; ls.set('nm.place', p ? p.name : '');
+    if (p && fly) map.fitBounds([[p.bbox[1], p.bbox[0]], [p.bbox[3], p.bbox[2]]]);
+    renderPlaces(); feedList.scrollTop = 0; renderFeed();
+  }
+  const savePlaces = () => ls.set('nm.places', JSON.stringify(places));
+  placeBtn.onclick = (e) => { e.stopPropagation(); placeMenu.classList.toggle('hidden'); if (!placeMenu.classList.contains('hidden')) renderPlaces(); };
+  placeMenu.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const del = e.target.closest('[data-del]');
+    if (del) { const [gone] = places.splice(Number(del.dataset.del), 1); savePlaces(); if (state.place?.name === gone?.name) setPlace(null); else renderPlaces(); return; }
+    const row = e.target.closest('[data-place]'); if (!row) return;
+    setPlace(Number(row.dataset.place) < 0 ? null : places[Number(row.dataset.place)]); placeMenu.classList.add('hidden');
+  });
+  placeMenu.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('#placeInput').value.trim().slice(0, 40); if (!name) return;
+    const b = map.getBounds(), clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const p = { name, bbox: [clamp(b.getWest(), -180, 180), clamp(b.getSouth(), -90, 90), clamp(b.getEast(), -180, 180), clamp(b.getNorth(), -90, 90)].map((v) => Math.round(v * 1000) / 1000) };
+    places = places.filter((x) => x.name !== name).concat(p).slice(-30); savePlaces();
+    setPlace(p, { fly: false }); placeMenu.classList.add('hidden');
+  });
+  document.addEventListener('click', () => placeMenu.classList.add('hidden'));
+  renderPlaces();
+
+  // ---- Morning brief: one short summary a day, written by the server (see server/digest.js) ----
+  const brief = $('#brief'), briefBtn = $('#briefBtn');
+  let digest = null, briefOpen = false, briefNote = '';
+  function renderBrief() {
+    const d = digest?.digest;
+    briefBtn.classList.toggle('hidden', !digest?.enabled && !d);
+    briefBtn.classList.toggle('on', briefOpen);
+    brief.classList.toggle('hidden', !briefOpen);
+    if (!briefOpen) return;
+    const when = d ? new Date(d.at).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }) : '';
+    brief.innerHTML = `<div class="brief-h"><b>Morning brief</b><span>${d ? `${esc(when)} · ${d.events} events` : ''}</span><button class="link" type="button" id="briefRefresh" title="Write a new brief now (signed-in only)">refresh</button><button class="icon xs" type="button" id="briefClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></div>
+      <div class="brief-b">${d ? md(d.text) : `<p>The first brief is written after ${String(digest?.hour ?? 7).padStart(2, '0')}:00.</p>`}${briefNote ? `<p class="err">${esc(briefNote)}</p>` : ''}</div>`;
+    $('#briefClose').onclick = () => { briefOpen = false; if (d) ls.set('nm.briefSeen', d.at); renderBrief(); };
+    $('#briefRefresh').onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = 'writing…'; briefNote = '';
+      try { const r = await fetch('/api/digest/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); const j = await r.json().catch(() => ({})); if (r.ok) digest = j; else briefNote = r.status === 401 ? 'Sign in to write a new brief.' : j.error || 'Could not write a brief.'; }
+      catch { briefNote = 'Could not reach the server.'; }
+      renderBrief();
+    };
+  }
+  async function loadDigest() {
+    try { const r = await fetch('/api/digest'); if (!r.ok) return; digest = await r.json(); } catch { return; }
+    if (digest.digest && ls.get('nm.briefSeen', '') !== digest.digest.at && Date.now() - Date.parse(digest.digest.at) < 18 * 3600_000) briefOpen = true; // a new brief opens itself once
+    renderBrief();
+  }
+  briefBtn.onclick = () => { briefOpen = !briefOpen; if (!briefOpen && digest?.digest) ls.set('nm.briefSeen', digest.digest.at); renderBrief(); };
+  loadDigest(); setInterval(loadDigest, 30 * 60_000);
+
+  // ---- Story timeline: every report and update on one event, oldest first ----
+  const storyModal = $('#storyModal'), storyCard = $('#storyCard');
+  function closeStory() { storyModal.classList.add('hidden'); storyCard.innerHTML = ''; }
+  function openStory(id) {
+    const ev = state.events.get(id); if (!ev) return;
+    const rows = [...ev.sources.map((src) => ({ ts: src.ts, src })), ...ev.updates.map((upd) => ({ ts: upd.ts, upd }))].filter((r) => r.ts && !Number.isNaN(Date.parse(r.ts))).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+    const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    let lastDay = '';
+    const body = rows.map((r) => {
+      const day = new Date(r.ts).toDateString(), head = day !== lastDay ? `<div class="tl-day">${esc(new Date(r.ts).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }))}</div>` : ''; lastDay = day;
+      const time = `<time title="${esc(when(r.ts))}">${esc(new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</time>`;
+      if (r.upd) return `${head}<div class="tl-row upd">${time}<div><b>${esc(r.upd.headline)}</b>${r.upd.summary ? `<p>${esc(r.upd.summary)}</p>` : ''}<span class="by">update · ${esc(r.upd.source || '')}</span></div></div>`;
+      const title = esc(r.src.titleEn || r.src.title || r.src.name);
+      return `${head}<div class="tl-row">${time}<div>${r.src.url ? `<a href="${esc(r.src.url)}" target="_blank" rel="noopener">${title}</a>` : `<span>${title}</span>`}<span class="by">${r.src.kind ? `${esc(r.src.kind === 'state-media' ? 'state media' : r.src.kind)} · ` : ''}${esc(r.src.name)}</span></div></div>`;
+    }).join('');
+    storyCard.style.setProperty('--c', color(ev.category));
+    storyCard.innerHTML = `<button class="icon close" id="storyClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
+      <div class="bd"><h3>${esc(ev.headline)}</h3><div class="sub">${esc(CAT_LABEL[ev.category] || ev.category)} · ${esc(placeStr(ev))} · first reported ${rows.length ? esc(when(rows[0].ts)) : ''} · ${ev.sourceCount} source${ev.sourceCount === 1 ? '' : 's'}${ev.updates.length ? ` · ${ev.updates.length} update${ev.updates.length === 1 ? '' : 's'}` : ''}</div>
+      ${ev.summary ? `<p class="desc">${esc(ev.summary)}</p>` : ''}<div class="tl">${body}</div></div>`;
+    $('#storyClose').onclick = closeStory;
+    storyModal.classList.remove('hidden');
+  }
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-story]'); if (b) openStory(b.dataset.story); });
+  storyModal.addEventListener('click', (e) => { if (e.target === storyModal) closeStory(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !storyModal.classList.contains('hidden')) { e.stopPropagation(); closeStory(); } }, true);
+
+  loadEvents().catch((e) => { console.error(e); resync(); }).then(connect).then(openLinked);
   // Small surface for add-on modules (traffic.js).
   window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); }, askDesk: (q) => { openConsole(); if (authState?.authed) ask(q); else { pendingQ = q; renderGate(); } } };
 })();

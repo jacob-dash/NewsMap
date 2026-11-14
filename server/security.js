@@ -21,9 +21,10 @@ export function rateLimit(scope, limit = 30, windowMs = 60_000) {
 }
 export function securityHeaders(req, res, next) {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
-  // Only the hosts the page really uses: Leaflet from cdnjs, map tiles from ArcGIS, cover art from AniList.
+  // Only the hosts the page really uses: Leaflet from cdnjs, map tiles from ArcGIS, cover art from AniList,
+  // figure pictures from MyFigureCollection.
   // http://ipc.localhost is the desktop shell's own bridge. A new image or API host must be added here.
-  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://cdnjs.cloudflare.com; connect-src 'self' https://cdnjs.cloudflare.com http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net https://cdnjs.cloudflare.com; connect-src 'self' https://cdnjs.cloudflare.com http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
   if (config.publicUrl.startsWith('https://')) res.set('Strict-Transport-Security', 'max-age=31536000');
   if (/^\/(api|auth|admin)/.test(req.path)) res.set('Cache-Control', 'no-store');
   next();
@@ -39,23 +40,50 @@ export function sameOrigin(req, res, next) {
   next();
 }
 
+// Sign-in puzzle: a generated picture with a piece cut out, and the piece itself. The visitor slides the piece back
+// into its gap and the horizontal offset is the answer. Reading text out of an image is trivial for a vision model;
+// landing a piece within a few pixels is not, and a second, differently shaped gap is there to mislead. The position
+// never leaves the server. This slows scripted guessing; the password, the attempt limits and the gateway are what
+// actually protect the account.
 const challenges = new Map();
+const CAP = { w: 300, h: 150, size: 48, tolerance: 4 };
+const CAP_COLORS = ['#d97757', '#6b9ce3', '#58b5a4', '#d6b74e', '#9a8ad8', '#e0605f', '#74b26f', '#ece8e1', '#b48ad0', '#e8904a'];
+// Rounded square with a knob on the top and right edges, inside a 48 px box.
+const capShape = (x, y, attrs) => `<g transform="translate(${x} ${y})" ${attrs}><rect x="1" y="9" width="38" height="38" rx="7"/><circle cx="20" cy="9" r="7"/><circle cx="39" cy="28" r="7"/></g>`;
+function capScene() {
+  const r = (n) => crypto.randomInt(n), color = () => CAP_COLORS[r(CAP_COLORS.length)], op = () => (25 + r(50)) / 100;
+  const parts = [`<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f2c27"/><stop offset="1" stop-color="#1f2a2e"/></linearGradient></defs><rect width="${CAP.w}" height="${CAP.h}" fill="url(#g)"/>`];
+  for (let i = 0; i < 30; i++) {
+    const x = r(CAP.w), y = r(CAP.h), kind = r(4);
+    if (kind === 0) parts.push(`<circle cx="${x}" cy="${y}" r="${6 + r(26)}" fill="${color()}" opacity="${op()}"/>`);
+    else if (kind === 1) parts.push(`<rect x="${x - 20}" y="${y - 14}" width="${14 + r(46)}" height="${10 + r(36)}" rx="${r(8)}" fill="${color()}" opacity="${op()}" transform="rotate(${r(90)} ${x} ${y})"/>`);
+    else if (kind === 2) parts.push(`<path d="M${x} ${y}L${x + 12 + r(40)} ${y + r(30) - 15}L${x + r(30) - 15} ${y + 12 + r(36)}Z" fill="${color()}" opacity="${op()}"/>`);
+    else parts.push(`<path d="M${x} ${y}Q${r(CAP.w)} ${r(CAP.h)} ${r(CAP.w)} ${r(CAP.h)}" fill="none" stroke="${color()}" stroke-width="${1 + r(4)}" opacity="${op()}"/>`);
+  }
+  for (let i = 0; i < 140; i++) parts.push(`<circle cx="${r(CAP.w)}" cy="${r(CAP.h)}" r="${(5 + r(10)) / 10}" fill="${r(2) ? '#fff' : '#000'}" opacity="${(15 + r(30)) / 100}"/>`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${CAP.w}" height="${CAP.h}">${parts.join('')}</svg>`;
+}
 export async function captcha(req, res) {
   if (!allowAttempt('captcha-global', 120, 60_000)) return res.status(429).json({ error: 'Verification busy. Try again later.' });
   const now = Date.now();
   for (const [id, c] of challenges) if (c.expires <= now) challenges.delete(id);
   if (challenges.size >= 1000) return res.status(429).json({ error: 'Try again later' });
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const answer = Array.from({ length: 6 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
+  const x = crypto.randomInt(90, CAP.w - CAP.size - 8), y = crypto.randomInt(12, CAP.h - CAP.size - 12);
+  // The decoy sits well away from the real gap and has a different outline, so a person is not misled by it.
+  const decoyX = (x > 170 ? x - 70 - crypto.randomInt(40) : x + 70 + crypto.randomInt(40)) + 24, decoyY = 24 + crypto.randomInt(CAP.h - 48);
+  const base = await sharp(Buffer.from(capScene())).png().toBuffer();
+  const piece = await sharp(base).extract({ left: x, top: y, width: CAP.size, height: CAP.size }).ensureAlpha()
+    .composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${CAP.size}" height="${CAP.size}">${capShape(0, 0, 'fill="#fff"')}</svg>`), blend: 'dest-in' }]).png().toBuffer();
+  const holes = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAP.w}" height="${CAP.h}">${capShape(x, y, 'fill="#0d0c0b" fill-opacity=".72"')}<path d="M${decoyX} ${decoyY - 19}L${decoyX + 19} ${decoyY}L${decoyX} ${decoyY + 19}L${decoyX - 19} ${decoyY}Z" fill="#0d0c0b" fill-opacity=".6"/></svg>`;
+  const image = await sharp(base).composite([{ input: Buffer.from(holes), top: 0, left: 0 }]).png().toBuffer();
   const id = crypto.randomBytes(24).toString('hex');
-  challenges.set(id, { answer, ip: req.ip, expires: now + 5 * 60_000 });
-  const glyphs = [...answer].map((c, i) => `<text x="${20 + i * 27}" y="${35 + crypto.randomInt(10)}" transform="rotate(${crypto.randomInt(-15, 16)} ${20 + i * 27} 35)" font-size="28" font-family="monospace" fill="#eee">${c}</text>`).join('');
-  const lines = Array.from({ length: 7 }, () => `<path d="M0 ${crypto.randomInt(60)}L200 ${crypto.randomInt(60)}" stroke="#777" opacity=".5"/>`).join('');
-  const png = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><rect width="200" height="60" fill="#252421"/>${glyphs}${lines}</svg>`)).png().toBuffer();
-  res.json({ id, image: `data:image/png;base64,${png.toString('base64')}` });
+  challenges.set(id, { x, ip: req.ip, expires: now + 5 * 60_000 });
+  const data = (buf) => `data:image/png;base64,${buf.toString('base64')}`;
+  res.json({ id, image: data(image), piece: data(piece), y, w: CAP.w, h: CAP.h, size: CAP.size });
 }
 export function verifyCaptcha(req) {
   const id = req.body?.captchaId, c = challenges.get(id);
   challenges.delete(id); // single use, including failed answers
-  return Boolean(c && c.ip === req.ip && c.expires > Date.now() && typeof req.body?.captchaAnswer === 'string' && req.body.captchaAnswer.trim().toUpperCase() === c.answer);
+  const answer = req.body?.captchaAnswer;
+  return Boolean(c && c.ip === req.ip && c.expires > Date.now() && typeof answer === 'number' && Number.isFinite(answer) && Math.abs(answer - c.x) <= CAP.tolerance);
 }

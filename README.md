@@ -93,6 +93,15 @@ Connect an AniList account and the calendar turns personal: shows on your list a
 
 **Watch detection** (the idea behind [Taiga](https://github.com/erengy/taiga)): with the account connected, the server reads the window titles of LibreWolf, Firefox, Chrome, Edge, Brave, mpv, VLC and MPC on the machine it runs on (`ANIME_WATCH_APPS`), one PowerShell reader every five seconds. Any tab title of the form *Watch Frieren Episode 5 English Sub on Site*, *Frieren - Episode 5 | Site*, or a file name like *[SubsPlease] Sousou no Frieren - 05 (1080p).mkv* is parsed into a show and an episode, matched against your list (English, romaji, native and synonym titles, seasons understood), and after `ANIME_WATCH_DELAY_SECONDS` (default 90) the progress is saved, moving a Planning or Paused show to Watching and completing it on the last episode. For LibreWolf and Firefox the browser's own session store (`sessionstore-backups/recovery.jsonlz4`, rewritten every 15 s) is read as well, which gives the selected tab's URL: sites whose tab title says nothing (0neko shows only "[Window Video] oneko") are recognised from the URL, and 0neko's URLs carry the AniList id itself, so those match exactly. Unlike Taiga this needs no list of sites, only a title or URL with the episode number in it, so it works on whatever site you use. The calendar shows a *now watching* bar with the countdown, a skip link, and for a show that is not on your list an *Add & track* button (`ANIME_TRACK_NEW=true` adds such shows automatically). `ANIME_WATCH=false` turns it off; nothing is read when no account is connected.
 
+## Desktop panel
+
+With `DESKTOP_DIR` set to a folder of desktop helpers, a monitor button appears in the top bar for a signed-in user. The folder describes its helpers in `desktop-tools.json` (id, name, a script or exe inside the folder, how to recognise it in the process list, how to stop it). The panel has two tabs:
+
+- **Stream Wall**: the wall's own control page, served under `/streamwall` behind the NewsMap login (only the control page, its two files and its API are passed through).
+- **Window tools**: each helper with a running dot and a Start/Stop button, plus one-shot actions such as restoring the window layout. Only what the file lists can be started, and only from inside that folder; the helpers get a small environment with none of NewsMap's keys.
+
+When the wall has an open slot and live candidates for it, the server asks the small model (`STREAMWALL_MODEL`, default the screening model) which stream is the most meaningful replacement: one short call per round, booked in the usage ledger as `streamwall`. If NewsMap is not running, or `STREAMWALL_AI=false`, the wall falls back to the most-watched stream that names the topic.
+
 ## Development
 
 - `npm test` runs the unit tests. `npm run lint` checks for mistakes (syntax, undefined names, dead code), not style.

@@ -34,9 +34,13 @@
   const WARSHIP = [[0, -7], [2.4, -2], [2.4, 5], [0, 6], [-2.4, 5], [-2.4, -2]];
   const poly = (ctx, path) => { ctx.beginPath(); path.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
   const wrap = (lon, cx) => lon + 360 * Math.round((cx - lon) / 360);
-  let mapMoving = false;
+  let mapMoving = false, zooming = false;
   map.on('movestart zoomstart', () => { mapMoving = true; });
   map.on('moveend zoomend', () => { mapMoving = false; });
+  map.on('zoomstart', () => { zooming = true; }); map.on('zoomend', () => { zooming = false; });
+  // The canvas is larger than the map by this share of its size on every side, and data is fetched for a wider box
+  // still. Dragging then brings in traffic that is already drawn, instead of an empty strip that fills in afterwards.
+  const PAD = NM.lite ? .2 : .35, FETCH_PAD = PAD + .3;
   const Layer = L.Layer.extend({
     // The canvas lives in the overlay pane, so Leaflet drags it with the map. Everything is drawn in the canvas's own
     // coordinate space (layer point minus the canvas origin), which does not change during a drag; drawing in container
@@ -44,27 +48,34 @@
     onAdd(m) {
       this._c = L.DomUtil.create('canvas', 'traffic-canvas leaflet-zoom-animated'); this._ctx = this._c.getContext('2d');
       m.getPanes().overlayPane.appendChild(this._c);
-      m.on('moveend zoomend resize viewreset', this.scheduleReset, this); m.on('zoomanim', this._zoomAnim, this); this.reset();
+      m.on('moveend zoomend resize viewreset', this.scheduleReset, this); m.on('zoomanim', this._zoomAnim, this); m.on('move', this._dragged, this); this.reset();
     },
-    onRemove(m) { cancelAnimationFrame(this._resetFrame); this._resetFrame = null; this._c.remove(); m.off('moveend zoomend resize viewreset', this.scheduleReset, this); m.off('zoomanim', this._zoomAnim, this); },
+    onRemove(m) { cancelAnimationFrame(this._resetFrame); this._resetFrame = null; this._c.remove(); m.off('moveend zoomend resize viewreset', this.scheduleReset, this); m.off('zoomanim', this._zoomAnim, this); m.off('move', this._dragged, this); },
+    // A long drag can outrun the margin: once half of it is used up, move the canvas under the view and redraw.
+    _dragged() {
+      if (zooming || !this._pad) return;
+      const off = map.containerPointToLayerPoint(this._pad.multiplyBy(-1)).subtract(this._origin);
+      if (Math.abs(off.x) > this._pad.x / 2 || Math.abs(off.y) > this._pad.y / 2) this.reset(true);
+    },
     _zoomAnim(e) {
       const scale = map.getZoomScale(e.zoom), offset = map._latLngToNewLayerPoint(this._topLeft, e.zoom, e.center);
       L.DomUtil.setTransform(this._c, offset, scale);
     },
     scheduleReset() { if (!this._resetFrame) this._resetFrame = requestAnimationFrame(() => { this._resetFrame = null; if (this._map) this.reset(); }); },
-    reset() {
-      const size = map.getSize(), dpr = Math.min(window.devicePixelRatio || 1, NM.lite ? 1.25 : 2);
-      this._origin = map.containerPointToLayerPoint([0, 0]); this._topLeft = map.containerPointToLatLng([0, 0]);
+    reset(force) {
+      const view = map.getSize(), pad = this._pad = L.point(Math.round(view.x * PAD), Math.round(view.y * PAD)), size = this._size = view.add(pad.multiplyBy(2));
+      const dpr = Math.min(window.devicePixelRatio || 1, NM.lite ? 1 : 1.5); // the canvas is bigger than the screen now, so a little less dense
+      this._origin = map.containerPointToLayerPoint(pad.multiplyBy(-1)); this._topLeft = map.containerPointToLatLng(pad.multiplyBy(-1));
       L.DomUtil.setPosition(this._c, this._origin);
       if (this._c.width !== Math.round(size.x * dpr)) this._c.width = Math.round(size.x * dpr); if (this._c.height !== Math.round(size.y * dpr)) this._c.height = Math.round(size.y * dpr); this._c.style.width = `${size.x}px`; this._c.style.height = `${size.y}px`;
-      this._ctx.setTransform(dpr, 0, 0, dpr, 0, 0); this.draw();
+      this._ctx.setTransform(dpr, 0, 0, dpr, 0, 0); this.draw(force === true);
     },
     // Point in canvas space for a mouse event (valid mid-drag, unlike containerPoint).
     canvasPoint(e) { return e.layerPoint.subtract(this._origin); },
-    draw() {
+    draw(force) {
       if (!this._map || !on.size) { pts = []; return; }
-      if (mapMoving) return;
-      const ctx = this._ctx, size = map.getSize(), z = map.getZoom(), cx = map.getCenter().lng, o = this._origin;
+      if (mapMoving && !force) return;
+      const ctx = this._ctx, size = this._size, z = map.getZoom(), cx = map.getCenter().lng, o = this._origin;
       const toPt = (lat, lon) => map.latLngToLayerPoint([lat, lon]).subtract(o);
       ctx.clearRect(0, 0, size.x, size.y); pts = [];
       const glyph = z >= 5, sc = z >= 8 ? 1 : z >= 6 ? .85 : .7;
@@ -112,8 +123,8 @@
   }
 
   // ---- Data ----
-  const limitFor = (z) => (NM.lite ? (z <= 3 ? 2000 : z <= 5 ? 3000 : 5000) : (z <= 3 ? 3500 : z <= 5 ? 5000 : 8000));
-  let loading = false, request = null, poll = null, motion = null, mt = null;
+  const limitFor = (z) => (NM.lite ? (z <= 3 ? 3000 : z <= 5 ? 4500 : 6000) : (z <= 3 ? 6000 : z <= 5 ? 9000 : 12000));
+  let loading = false, request = null, poll = null, motion = null, mt = null, got = null; // got: the box and zoom of the data in hand
   function syncActivity() {
     syncLayer();
     if (hover && !on.has(hover.kind)) { hover = null; trail = null; tip.classList.add('hidden'); }
@@ -132,22 +143,30 @@
       if (!motion) motion = setInterval(() => { if (!document.hidden && !mapMoving) layer.draw(); }, NM.lite ? 2000 : 1000);
     }
   }
-  async function load() {
+  async function load(urgent) {
     syncActivity();
     const kinds = [...on].filter((k) => !status || status[k]?.enabled !== false);
-    if (!kinds.length || loading) { if (!kinds.length) { for (const k of KINDS) data[k] = []; layer.draw(); renderLegend(); } return; }
+    if (!kinds.length) { for (const k of KINDS) data[k] = []; got = null; layer.draw(); renderLegend(); return; }
+    // A request for a view the map has since left is dropped for the new one; a routine poll waits its turn.
+    if (loading) { if (!urgent) return; request?.abort(); }
     loading = true; const current = request = new AbortController();
-    const b = map.getBounds().pad(.15);
-    const q = new URLSearchParams({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((v) => v.toFixed(3)).join(','), kinds: kinds.join(','), limit: limitFor(map.getZoom()) });
+    const b = map.getBounds().pad(FETCH_PAD), z = map.getZoom();
+    const q = new URLSearchParams({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((v) => v.toFixed(3)).join(','), kinds: kinds.join(','), limit: limitFor(z), z });
     try {
       const r = await (await fetch(`/api/traffic?${q}`, { signal: current.signal })).json();
       if (request !== current || !on.size) return;
       for (const k of KINDS) data[k] = on.has(k) ? r[k] || [] : [];
-      status = r.status; fetchedAt = Date.now();
+      status = r.status; fetchedAt = Date.now(); got = { box: b, z, kinds: kinds.join(',') };
     } catch { /* keep the last frame */ }
     if (request === current) { loading = false; layer.draw(); renderLegend(); }
   }
-  map.on('moveend', () => { if (!on.size) return; clearTimeout(mt); mt = setTimeout(load, 350); });
+  // After a move the data in hand is redrawn at once. A new fetch is only needed when the view has left the box that
+  // data covers or the zoom changed; otherwise the regular poll is soon enough.
+  map.on('moveend', () => {
+    if (!on.size) return; clearTimeout(mt);
+    const covered = got && got.z === map.getZoom() && got.kinds === [...on].filter((k) => !status || status[k]?.enabled !== false).join(',') && got.box.contains(map.getBounds().pad(PAD));
+    if (!covered) mt = setTimeout(() => load(true), 120);
+  });
 
   // ---- Legend ----
   function renderLegend() {
@@ -163,13 +182,11 @@
       return `<div class="lg tl ${na ? 'na' : on.has(k) ? '' : 'off'}" data-kind="${k}" style="--c:${COLOR[k]}" title="${esc(title)}"><i class="lgi">${NM.legendIcon(k)}</i><span class="lbl">${LABEL[k]}</span><span class="n">${n}</span></div>${sub}`;
     }).join('');
     $('#trafficItems').innerHTML = rows;
-    const a = status?.air;
-    $('#trafficNote').textContent = !status ? '' : status.enabled === false ? 'Off (TRAFFIC=false)' : a?.lastOk ? `Flights ${a.auth ? `every ${a.intervalSec}s` : 'every 15 min (anonymous OpenSky)'} · military live` : a?.lastError ? 'Flights unavailable' : 'Loading…';
   }
   $('#trafficItems').addEventListener('click', (e) => {
     const el = e.target.closest('.lg'); if (!el || el.classList.contains('na')) return;
     const k = el.dataset.kind; on.has(k) ? on.delete(k) : on.add(k);
-    ls.set('nm.traffic', JSON.stringify([...on])); if (!on.has(k)) data[k] = []; renderLegend(); layer.draw(); load();
+    ls.set('nm.traffic', JSON.stringify([...on])); if (!on.has(k)) data[k] = []; renderLegend(); layer.draw(); load(true);
   });
 
   // ---- Hover, trails, click ----

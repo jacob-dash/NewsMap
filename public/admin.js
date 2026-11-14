@@ -69,7 +69,7 @@
     $('#loginOauth').innerHTML = prov.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent('/admin')}">${OAUTH_ICON[p] || ''}<span>Continue with ${p === 'google' ? 'Google' : 'GitHub'}</span></a>`).join('');
     $('#loginForm').classList.toggle('hidden', !auth?.password);
     $('#loginOr').classList.toggle('hidden', !(prov.length && auth?.password));
-    $('#loginIntro').innerHTML = auth?.enabled ? 'Pipeline, models, traffic, elections, happenings and sources.' : 'Nothing is configured yet. Set <code>ADMIN_PASSWORD_HASH</code>, or an OAuth client plus <code>ADMIN_USERS</code>, in <code>.env</code> and restart.';
+    $('#loginIntro').innerHTML = auth?.enabled ? 'NewsMap admin' : 'Nothing is configured yet. Set <code>ADMIN_PASSWORD_HASH</code>, or an OAuth client plus <code>ADMIN_USERS</code>, in <code>.env</code> and restart.';
     if (auth?.password) $('#loginPw').focus();
   }
   $('#loginForm').onsubmit = async (e) => {
@@ -94,6 +94,10 @@
   }
   async function loadSources() { if (document.activeElement?.id === 'srcQ') return; try { sources = await get('/api/sources'); srcDirty = true; render(); } catch { /* ditto */ } }
   function start() {
+    // Sent here by a signed-in-only page (the vault): go back to it once the session exists.
+    const next = new URLSearchParams(location.search).get('next');
+    if (next && /^\/vault\/[\w\-./?=&%+:~]*$/.test(next)) { location.replace(next); return; }
+    if (status === null) fetch('/api/status').then((r) => r.json()).then((s) => $('#vaultLink')?.classList.toggle('hidden', !s.vault?.enabled)).catch(() => {});
     $('#adminWorkspace').classList.remove('hidden');
     $('#securityLink').classList.remove('hidden');
     $('#currentPassword').required = Boolean(auth?.password);
@@ -190,6 +194,15 @@
         <div class="r"><span class="pill">Week</span><span class="n">AniList airing schedule</span><span class="d">${an.error ? st('bad', an.error.slice(0, 48), an.error) : an.fetchedAt ? st('ok', `${an.episodes} episodes · ${ago(an.fetchedAt)}`) : st('dim', 'pending')}</span></div>
         <div class="r"><span class="pill">Account</span><span class="n">${an.account ? esc(an.account) : 'not connected'}</span><span class="d">${an.account ? st('ok', 'connected') : an.configured ? st('dim', 'connect from the calendar') : st('dim', 'no client in .env')}</span></div></div>
         <div class="sys-note">Keyless schedule, refreshed every couple of hours; the list needs an AniList client (<code>ANILIST_CLIENT_ID</code> / <code>ANILIST_CLIENT_SECRET</code>). No Claude tokens.</div></div>` : '';
+    const fg = s.figures;
+    const figState = !fg ? '' : fg.refreshing ? st('dim', 'reading the profile…') : fg.error ? st('bad', fg.error.slice(0, 60), fg.error) : fg.fetchedAt ? st('ok', `${fg.counts.owned} owned · ${fg.counts.ordered} ordered · ${fg.counts.wished} wished · ${ago(fg.fetchedAt)}`) : st('dim', fg.user ? 'first read pending' : 'no profile set');
+    const figuresCard = fg ? `<div class="card"><h4>Figures<span class="r">${fg.user ? 'MyFigureCollection' : 'off'}</span></h4><div class="row-list">
+        <div class="r"><span class="pill">Profile</span><span class="n"><form id="mfcForm" class="inline-form" autocomplete="off"><input id="mfcUser" value="${esc(fg.user || '')}" placeholder="MFC username" maxlength="40" spellcheck="false" /><button class="btn sm" type="submit">Save</button></form></span></div>
+        <div class="r"><span class="pill">Read</span><span class="n">Collection</span><span class="d">${figState}${fg.user ? ` <button class="btn sm" type="button" id="mfcRefresh" ${fg.refreshing ? 'disabled' : ''}>Refresh</button>` : ''}</span></div></div>
+        <div id="mfcNote" class="err-line hidden"></div>
+        <div class="sys-note">Read every ${fg.refreshHours} hours through the installed Edge, in a window parked off-screen for a few seconds, because MyFigureCollection refuses plain requests. Items the site hides from signed-out visitors are not included. No Claude tokens.</div></div>` : '';
+    // Re-rendering must not eat what is being typed into the username box.
+    const typing = document.activeElement?.id === 'mfcUser' ? { value: $('#mfcUser').value, at: $('#mfcUser').selectionStart } : null;
     if (!$('#cards')) body.innerHTML = '<div id="cards" class="admin-grid"></div><div id="srcCard"></div>';
     const expanded = [...body.querySelectorAll('details[data-detail][open]')].map((d) => d.dataset.detail);
     $('#cards').innerHTML = `
@@ -205,6 +218,7 @@
       ${happeningsCard(s.happenings)}
       ${el ? `<div class="card"><h4>Elections<span class="r">${el.enabled ? `${el.count} in window` : 'off'}</span></h4><div class="row-list"><div class="r"><span class="pill">Calendar</span><span class="n">${esc(el.source)}</span><span class="d">${el.lastError ? st('bad', el.lastError.slice(0, 48), el.lastError) : el.lastOk ? st('ok', `updated ${ago(el.lastOk)}`) : st('dim', 'pending')}</span></div></div><div class="sys-note">14 days back to 60 days ahead, refreshed every few hours. Status comes from the dates; headlines on the map supply the live picture.</div></div>` : ''}
       ${animeCard}
+      ${figuresCard}
       ${usageCard(s.usage)}`;
     for (const [i, note] of [...$('#cards').querySelectorAll('.card > .sys-note')].entries()) {
       const details = document.createElement('details');
@@ -213,6 +227,14 @@
       note.replaceWith(details); details.append(summary, note);
     }
     for (const d of body.querySelectorAll('details[data-detail]')) d.open = expanded.includes(d.dataset.detail);
+    if (typing && $('#mfcUser')) { const box = $('#mfcUser'); box.value = typing.value; box.focus(); box.setSelectionRange(typing.at, typing.at); }
+    const figSend = async (url, payload) => {
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const j = await r.json().catch(() => ({}));
+      if (!r.ok) { const n = $('#mfcNote'); n.textContent = j.error || 'That did not work.'; n.classList.remove('hidden'); return; }
+      $('#mfcUser')?.blur(); loadStatus(); setTimeout(loadStatus, 15_000); setTimeout(loadStatus, 40_000);
+    };
+    if ($('#mfcForm')) $('#mfcForm').onsubmit = (e) => { e.preventDefault(); figSend('/api/figures/settings', { user: $('#mfcUser').value.trim() }); };
+    if ($('#mfcRefresh')) $('#mfcRefresh').onclick = () => figSend('/api/figures/refresh', {});
     applyView();
     if (!srcDirty && $('#srcList')) return;
     srcDirty = false;

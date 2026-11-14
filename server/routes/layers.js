@@ -8,7 +8,7 @@ export function layerRoutes(app) {
   app.get('/api/traffic', (req, res) => {
     const bbox = String(req.query.bbox || '').split(',').map(Number);
     const kinds = String(req.query.kinds || '').split(',').filter((k) => ['air', 'mil', 'sea'].includes(k));
-    res.json(queryTraffic({ bbox: bbox.length === 4 ? bbox : null, kinds, limit: req.query.limit }));
+    res.json(queryTraffic({ bbox: bbox.length === 4 ? bbox : null, kinds, limit: req.query.limit, zoom: req.query.z === undefined ? null : Number(req.query.z) }));
   });
   app.get('/api/elections', (_req, res) => res.json({ elections: listElections(), status: electionsStatus(), now: new Date().toISOString() }));
   app.get('/api/traffic/track', (req, res) => {

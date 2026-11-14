@@ -2,7 +2,7 @@
 import { config } from '../config.js';
 import { requireAuth, isAuthed } from '../auth.js';
 import { rateLimit } from '../security.js';
-import { getSchedule, getMedia, searchAnime, accountInfo, getLists, saveEntry, removeEntry, disconnect as animeDisconnect, connectStart, connectCallback } from '../anime.js';
+import { getSchedule, getMedia, searchAnime, accountInfo, getLists, getSeason, getStats, saveEntry, removeEntry, disconnect as animeDisconnect, connectStart, connectCallback } from '../anime.js';
 import { nowPayload, skipCurrent, addCurrent, testTitle } from '../watch.js';
 
 export function animeRoutes(app) {
@@ -11,12 +11,14 @@ export function animeRoutes(app) {
   app.get('/auth/callback', requireAuth, connectCallback);
   // Anime calendar (AniList). The week's schedule and the connected account's list; no Claude tokens involved.
   const animeErr = (res, e) => res.status(e.status && e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message });
-  app.get('/api/anime/schedule', (req, res) => res.json({ ...getSchedule(), adult: config.anime.adult, account: isAuthed(req) ? accountInfo() : { connected: false, configured: true, loginRequired: true }, now: new Date().toISOString() }));
+  app.get('/api/anime/schedule', (req, res) => res.json({ ...getSchedule(), adult: config.anime.adult, mfc: config.mfc.user, account: isAuthed(req) ? accountInfo() : { connected: false, configured: true, loginRequired: true }, now: new Date().toISOString() }));
   // A connected AniList account and screen/window titles are private, including all mutations.
-  app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now'], requireAuth);
+  app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now', '/api/anime/stats'], requireAuth);
   app.use('/api/anime', rateLimit('anime', 90));
   app.get('/api/anime/media/:id', (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' }); getMedia(id).then((m) => res.json(m)).catch((e) => animeErr(res, e)); });
   app.get('/api/anime/search', (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); if (q.length < 2) return res.json({ results: [] }); searchAnime(q).then((results) => res.json({ results })).catch((e) => animeErr(res, e)); });
+  app.get('/api/anime/season', (req, res) => getSeason(String(req.query.season || '').toUpperCase(), Number(req.query.year)).then((items) => res.json({ items })).catch((e) => animeErr(res, e)));
+  app.get('/api/anime/stats', (_req, res) => getStats().then((s) => res.json(s)).catch((e) => animeErr(res, e)));
   app.get('/api/anime/me', (_req, res) => res.json(accountInfo()));
   app.get('/api/anime/list', (req, res) => getLists({ force: req.query.refresh === '1' }).then((l) => res.json(l)).catch((e) => animeErr(res, e)));
   app.post('/api/anime/entry', (req, res) => {

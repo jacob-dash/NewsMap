@@ -1,0 +1,89 @@
+// Doujin/Media Vault. The archive itself is a separate local program (Python, in VAULT_DIR) that listens on
+// loopback only and keeps its files outside this repository. NewsMap starts it and shows it under /vault to
+// signed-in users, so it sits behind the same gateway, login and headers as everything else. No Claude tokens.
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { config } from './config.js';
+
+const PREFIX = '/vault';
+const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
+let child = null, lastError = '', startedAt = null;
+
+const listening = () => new Promise((resolve) => {
+  const s = net.connect({ host: '127.0.0.1', port: config.vault.port });
+  s.setTimeout(1500);
+  s.once('connect', () => { s.destroy(); resolve(true); });
+  s.once('timeout', () => { s.destroy(); resolve(false); });
+  s.once('error', () => resolve(false));
+});
+
+async function launch() {
+  const again = (ms) => setTimeout(launch, ms).unref();
+  // Already up (started by hand, or left over from a previous run): use it as it is.
+  if (child || await listening()) return again(30_000);
+  const script = path.join(config.vault.dir, 'server', 'vault.py');
+  if (!fs.existsSync(script)) { lastError = 'VAULT_DIR has no server/vault.py'; console.warn(`[vault] ${lastError}`); return; }
+  // The engine gets its own small environment: none of NewsMap's keys or secrets are passed on.
+  const env = { VAULT_PORT: String(config.vault.port), PYTHONIOENCODING: 'utf-8' };
+  for (const k of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'VAULT_DATA', 'VAULT_VIDEO_SITES']) if (process.env[k]) env[k] = process.env[k];
+  child = spawn(config.vault.python, [script], { cwd: config.vault.dir, env, windowsHide: true, stdio: 'ignore' });
+  startedAt = new Date().toISOString();
+  console.log(`[vault] engine started (PID ${child.pid}) on 127.0.0.1:${config.vault.port}`);
+  child.once('error', (e) => { lastError = `cannot start ${config.vault.python}: ${e.code || e.message}`; console.warn(`[vault] ${lastError}`); child = null; again(60_000); });
+  child.once('exit', (code) => { if (child) { lastError = `engine exited (${code})`; console.warn(`[vault] ${lastError}`); child = null; again(15_000); } });
+}
+
+export function startVault() {
+  if (!config.vault.dir) return;
+  process.once('exit', () => { const c = child; child = null; c?.kill(); });
+  launch();
+}
+export const vaultStatus = () => ({ enabled: Boolean(config.vault.dir), managed: Boolean(child), startedAt, lastError });
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const notice = (res, status, text) => res.status(status).set('Cache-Control', 'no-store').type('html')
+  .send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vault</title><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#0d0d0d;color:#d9d9d9;font:15px system-ui,sans-serif"><p>${esc(text)}</p>`);
+
+// Forwards one request to the engine. The caller has already checked the session. Only what the engine needs is
+// passed along: no cookies, no client address, no Origin. The marker header is what the engine accepts from its
+// own addon; a browser page cannot set it across sites.
+export function proxyVault(req, res) {
+  if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
+  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1' };
+  for (const h of ['range', 'if-range']) if (req.headers[h]) headers[h] = req.headers[h];
+  let body = null;
+  if (req.method === 'POST') {
+    body = Buffer.from(JSON.stringify(req.body ?? {}));
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = body.length;
+  }
+  const up = http.request({ host: '127.0.0.1', port: config.vault.port, method: req.method, path: req.url, headers, timeout: 30_000 }, (r) => {
+    const type = String(r.headers['content-type'] || '');
+    if (type.startsWith('text/html')) {
+      // The page shell: point its absolute paths at the prefix and tell its script where it lives.
+      const parts = [];
+      let size = 0;
+      r.on('data', (c) => { size += c.length; if (size > 512 * 1024) { up.destroy(); return; } parts.push(c); });
+      r.on('end', () => {
+        const html = Buffer.concat(parts).toString('utf8').replace(/\b(href|src)="\/(?!\/)/g, `$1="${PREFIX}/`).replace('<html lang="en">', `<html lang="en" data-base="${PREFIX}">`);
+        res.status(r.statusCode).set('Cache-Control', 'no-store').type('html').send(html);
+      });
+      return;
+    }
+    res.status(r.statusCode);
+    for (const h of PASS_HEADERS) if (r.headers[h]) res.set(h, r.headers[h]);
+    if (!r.headers['cache-control'] || req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
+    r.pipe(res);
+  });
+  up.on('timeout', () => up.destroy(new Error('timeout')));
+  up.on('error', () => {
+    if (res.headersSent) return res.destroy();
+    if (req.path.startsWith('/api/')) return res.status(502).set('Cache-Control', 'no-store').json({ error: 'The vault is not running' });
+    notice(res, 502, 'The vault is starting or not running. Try again in a moment.');
+  });
+  res.on('close', () => up.destroy());
+  up.end(body || undefined);
+}

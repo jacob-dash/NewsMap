@@ -49,7 +49,13 @@
     <span class="chip bad hidden" id="liveDot">offline</span>
     <span class="chip warn hidden" id="aiWarn"></span>
     <button id="newBanner" class="hidden"><span id="newCount">0</span> new ↑</button>
+    <span class="feed-acts">
+      <button id="briefBtn" class="icon xs hidden" type="button" aria-label="Morning brief" title="Morning brief"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4"/></svg></button>
+      <button id="placeBtn" class="icon xs" type="button" aria-label="Saved places" title="Saved places: a feed for one region"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg><span id="placeName"></span></button>
+    </span>
+    <div id="placeMenu" class="place-menu hidden"></div>
   </div>
+  <div id="brief" class="brief hidden"></div>
   <div id="feedList"></div>
 </aside>
 
@@ -76,7 +82,6 @@
     <section class="lsec">
     <div class="legend-sub">Traffic</div>
     <div id="trafficItems" class="rows"></div>
-    <div id="trafficNote"></div>
     </section>
   </div>
 </div>
@@ -126,7 +131,7 @@
 <section id="anime" class="hidden" aria-label="Anime calendar">
   <div class="an-head" data-tauri-drag-region>
     <button class="brand" id="animeBack" type="button" title="Back to the news map (shift-click: admin)"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path class="arc2" d="M16.31 0.49A11 11 0 0 1 20.62 6.65"/><path class="arc1" d="M14.59 2.95A8 8 0 0 1 17.73 7.43"/><path class="pin" d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z"/><circle class="hole" cx="10" cy="9.5" r="2.6"/></svg></button>
-    <nav class="an-tabs" id="animeTabs"><button data-tab="calendar" class="on" title="This week's airing schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>Week</button><button data-tab="list" title="Your AniList list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.3"/><circle cx="4.5" cy="12" r="1.3"/><circle cx="4.5" cy="18" r="1.3"/></svg>List</button></nav>
+    <nav class="an-tabs" id="animeTabs"><button data-tab="calendar" class="on" title="This week's airing schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>Week</button><button data-tab="list" title="Your AniList list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.3"/><circle cx="4.5" cy="12" r="1.3"/><circle cx="4.5" cy="18" r="1.3"/></svg>List</button><button data-tab="season" title="A whole season's lineup"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.6"/><path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6l1.7 1.7M16.7 16.7l1.7 1.7M5.6 18.4l1.7-1.7M16.7 7.3l1.7-1.7"/></svg>Season</button><button data-tab="stats" title="Watch history and stats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Stats</button><button data-tab="figures" title="Figure releases from MyFigureCollection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>Figures</button></nav>
     <button class="an-chip an-icon" id="animeRandom" type="button" aria-label="Random Anime" title="Open a random anime from your Planned list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3M17 14l4 4-4 4M3 18h3c2 0 3.5-2 5-5M13 9c1.5-2 3-3 5-3h3M17 2l4 4-4 4"/></svg></button>
     <div class="search-wrap an-search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
@@ -134,16 +139,28 @@
       <div id="animeDrop" class="an-drop hidden"></div>
     </div>
     <button class="an-chip an-icon hidden" id="animeMine" type="button" aria-label="My Shows" title="Only shows on your AniList list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.8l6.1-.7z"/></svg></button>
-    <a class="an-chip an-icon an-mfc" href="https://myfigurecollection.net/profile/JAKOBE" target="_blank" rel="noopener" aria-label="MyFigureCollection" title="MyFigureCollection profile" style="margin-left:auto"><img src="mfc.png" alt="" width="16" height="16" /></a>
+    <button class="an-chip an-icon" id="animeBell" type="button" aria-label="Airing alerts" title="Alert me when a show I am watching airs" style="margin-left:auto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg></button>
+    <button class="an-chip an-icon hidden" id="deskBtn" type="button" aria-label="Desktop" title="Desktop: stream wall and window tools"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.500" width="18" height="12" rx="1.800"/><path d="M9 20h6M12 16.500V20"/></svg></button>
+    <button class="an-chip an-icon hidden" id="fwBtn" type="button" aria-label="Firewall" title="Firewall"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l7 2.6v5.4c0 4.4-2.9 8-7 9.6-4.1-1.600-7-5.200-7-9.600V5.800z"/><path d="M9 12.200l2.200 2.200 3.900-4.300"/></svg><span class="badge"></span></button>
+    <button class="an-chip an-icon hidden" id="notesBtn" type="button" aria-label="Notes" title="Notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M14.5 3.5v4h4M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg></button>
+    <a class="an-chip an-icon an-mfc" href="https://myfigurecollection.net/profile/JAKOBE" target="_blank" rel="noopener" aria-label="MyFigureCollection" title="MyFigureCollection profile" ><img src="mfc.png" alt="" width="16" height="16" /></a>
   </div>
   <div id="animeNow" class="an-now hidden"></div>
   <div class="an-body">
     <div id="animeCal" class="an-cal"></div>
     <div id="animeList" class="an-list hidden"></div>
+    <div id="animeSeason" class="an-list hidden"></div>
+    <div id="animeStats" class="an-page hidden"></div>
+    <div id="animeFigures" class="an-page hidden"></div>
   </div>
   <div class="an-foot" id="animeFoot"></div>
 </section>
 <div id="animeModal" class="an-modal hidden"><div class="an-card" role="dialog" aria-modal="true" id="animeCard"></div></div>
+
+<div id="deskModal" class="an-modal hidden"><div class="an-card desk" role="dialog" aria-modal="true" aria-label="Desktop" id="deskCard"></div></div>
+<div id="fwModal" class="an-modal hidden"><div class="an-card fw" role="dialog" aria-modal="true" aria-label="Firewall" id="fwCard"></div></div>
+<div id="notesModal" class="an-modal hidden"><div class="an-card notes" role="dialog" aria-modal="true" aria-label="Notes" id="notesCard"></div></div>
+<div id="storyModal" class="an-modal hidden"><div class="an-card story" role="dialog" aria-modal="true" id="storyCard"></div></div>
 
 <div id="toast"></div>
 
@@ -154,6 +171,9 @@
 <script src="elections.js"></script>
 <script src="happenings.js"></script>
 <script src="anime.js"></script>
+<script src="firewall.js"></script>
+<script src="desktop.js"></script>
+<script src="notes.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

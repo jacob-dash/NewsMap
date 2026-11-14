@@ -1,6 +1,7 @@
 import './log.js';
 import express from 'express';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, DATA_DIR } from './config.js';
@@ -19,6 +20,14 @@ import { startWatch } from './watch.js';
 import { startAnime, animeStatus } from './anime.js';
 import { animeRoutes } from './routes/anime.js';
 import { layerRoutes } from './routes/layers.js';
+import { extraRoutes } from './routes/extras.js';
+import { startDigest } from './digest.js';
+import { startFigures, figuresStatus } from './figures.js';
+import { startVault, vaultStatus } from './vault.js';
+import { startNetguard, netguardStatus } from './netguard.js';
+import { vaultRoutes } from './routes/vault.js';
+import { startDesktop, desktopStatus } from './desktop.js';
+import { desktopRoutes } from './routes/desktop.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -92,10 +101,29 @@ store.on('event.update', (e) => broadcast('event.update', e));
 store.on('event.remove', (e) => broadcast('event.remove', e));
 setInterval(() => { if (clients.size) broadcast('status', publicStatus()); }, 5000).unref();
 
+// A fingerprint of the page's own files. An open page reloads itself when it changes, so a new version shows up
+// without a manual refresh. Recomputed only when a file's size or time changes.
+const publicDir = path.join(here, '..', 'public');
+let buildSig = '', buildHash = '', buildAt = 0;
+function buildId() {
+  if (Date.now() - buildAt < 15_000) return buildHash;
+  buildAt = Date.now();
+  try {
+    const files = fs.readdirSync(publicDir).filter((f) => /\.(js|css|html)$/.test(f)).sort();
+    const sig = files.map((f) => { const s = fs.statSync(path.join(publicDir, f)); return `${f}:${s.size}:${s.mtimeMs}`; }).join('|');
+    if (sig !== buildSig) {
+      const h = crypto.createHash('sha1');
+      for (const f of files) h.update(f).update(fs.readFileSync(path.join(publicDir, f)));
+      buildSig = sig; buildHash = h.digest('hex').slice(0, 12);
+    }
+  } catch { /* keep the last fingerprint */ }
+  return buildHash;
+}
+
 // What the public map needs to know: whether triage is healthy. Everything else is admin-only.
 function publicStatus() {
   const t = triageStatus();
-  return { now: new Date().toISOString(), triage: { mode: t.mode, reason: t.reason }, hasKey: Boolean(config.apiKey), events: store.events.size };
+  return { now: new Date().toISOString(), triage: { mode: t.mode, reason: t.reason }, hasKey: Boolean(config.apiKey), events: store.events.size, build: buildId() };
 }
 setInterval(() => { for (const res of clients) writeClient(res, ': ping\n\n'); }, 20000).unref();
 
@@ -103,7 +131,7 @@ function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, askModel: config.askModel, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), happenings: happeningsStatus(), anime: animeStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
   };
 }
@@ -124,6 +152,9 @@ app.get('/api/events', (req, res) => {
 
 app.get('/api/status', requireAuth, (_req, res) => res.json(statusPayload()));
 layerRoutes(app);
+extraRoutes(app);
+vaultRoutes(app);
+desktopRoutes(app);
 app.get('/api/sources', requireAuth, (_req, res) => res.json(getSources()));
 app.post('/api/sources/:id/enabled', requireAuth, (req, res) => { setSourceEnabled(req.params.id, Boolean(req.body?.enabled)); res.json({ ok: true }); });
 app.post('/api/sources/:id/retry', requireAuth, (req, res) => res.json({ ok: retrySource(req.params.id) }));
@@ -155,6 +186,11 @@ startElections();
 startHappenings();
 startAnime();
 startWatch();
+startDigest();
+startFigures();
+startVault();
+startNetguard();
+startDesktop();
 startUsageLog();
 startMemoryGuard(() => store.flush());
 const server = app.listen(config.port, config.bindHost, () => {

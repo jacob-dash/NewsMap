@@ -86,7 +86,7 @@ export async function login(req, res) {
   a.n++; attempts.set(ip, a);
   if (attempts.size > 5000) for (const [key, value] of attempts) if (Date.now() - value.t > WINDOW_MS) attempts.delete(key);
   if (attempts.size > 5000) return res.status(429).json({ error: 'Sign-in busy. Try again later.' });
-  if (!verifyCaptcha(req)) return res.status(400).json({ error: 'Verification expired or incorrect. Try the new image.' });
+  if (!verifyCaptcha(req)) return res.status(400).json({ error: 'The piece was not in the gap, or the puzzle expired. Try the new one.' });
   const expectedHash = config.adminPasswordHash;
   if (!await checkPassword(req.body?.password) || expectedHash !== config.adminPasswordHash) return res.status(401).json({ error: 'Sign-in failed' });
   attempts.delete(ip);

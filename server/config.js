@@ -99,6 +99,14 @@ export const config = {
   },
   // Anime calendar (AniList): what airs this week, plus the viewer's own list once an AniList account is connected.
   // Create a client at anilist.co/settings/developer with redirect URL <PUBLIC_URL>/auth/callback.
+  // Figure releases: the MyFigureCollection profile to read (set on the admin page) and how often.
+  mfc: { user: (process.env.MFC_USER || '').trim(), refreshHours: Math.max(1, num(process.env.MFC_REFRESH_HOURS, 12)), currency: (process.env.MFC_CURRENCY || 'USD').trim().toUpperCase().slice(0, 3) },
+  // Morning brief: one small Claude call a day (see digest.js).
+  digest: {
+    enabled: (process.env.DIGEST ?? 'true') !== 'false',
+    hour: Math.min(23, Math.max(0, num(process.env.DIGEST_HOUR, 7))),
+    model: (process.env.DIGEST_MODEL || process.env.STAGE1_MODEL || 'claude-haiku-5-5').trim(),
+  },
   anime: {
     enabled: (process.env.ANIME ?? 'true') !== 'false',
     clientId: (process.env.ANILIST_CLIENT_ID || '').trim(),
@@ -113,6 +121,35 @@ export const config = {
     watchApps: (process.env.ANIME_WATCH_APPS || 'librewolf,firefox,chrome,msedge,brave,vivaldi,opera,mpv,vlc,mpc-hc64,mpc-hc,mpc-be64,mpc-be,PotPlayerMini64').split(',').map((s) => s.trim()).filter(Boolean),
     // Shows not on the list: add them as Watching automatically (true) or wait for the Add button on the calendar (false).
     trackNew: (process.env.ANIME_TRACK_NEW ?? 'false') === 'true',
+  },
+  // Doujin/Media Vault: a separate local archive program shown under /vault to signed-in users (see vault.js).
+  // VAULT_DIR is its folder (the one holding server/vault.py); empty turns the feature off.
+  vault: {
+    dir: (process.env.VAULT_DIR || '').trim(),
+    port: num(process.env.VAULT_PORT, 8765),
+    python: (process.env.VAULT_PYTHON || 'python').trim(),
+  },
+  // Desktop panel: DESKTOP_DIR is a separate folder of desktop helpers listed in its desktop-tools.json (see
+  // desktop.js); empty turns the panel off. DESKTOP_PYTHON runs its scripts (pythonw shows no console window).
+  // The Stream Wall in that folder listens on STREAMWALL_PORT; STREAMWALL_AI=false stops the small model from
+  // choosing its replacement streams (the wall then falls back to viewer counts).
+  desktop: {
+    dir: (process.env.DESKTOP_DIR || '').trim(),
+    python: (process.env.DESKTOP_PYTHON || 'pythonw').trim(),
+    wallPort: num(process.env.STREAMWALL_PORT, 8791),
+    pickStreams: (process.env.STREAMWALL_AI ?? 'true') !== 'false',
+    pickModel: (process.env.STREAMWALL_MODEL || process.env.STAGE1_MODEL || 'claude-haiku-5-5').trim(),
+  },
+  // Firewall panel: netguard is a separate program that watches this PC's outbound traffic (see netguard.js).
+  // NETGUARD_DIR is its folder; empty turns the panel off. NETGUARD_PAGE is netguard's own dashboard, where the
+  // controls live; NETGUARD_URL is its loopback API, which NewsMap only reads.
+  netguard: {
+    enabled: (process.env.NETGUARD ?? 'true') !== 'false' && Boolean((process.env.NETGUARD_DIR || '').trim()),
+    dir: (process.env.NETGUARD_DIR || '').trim(),
+    url: (process.env.NETGUARD_URL || 'http://127.0.0.1:7878').trim(),
+    page: /^https?:\/\/[^\s"'<>]+$/.test((process.env.NETGUARD_PAGE || '').trim()) ? process.env.NETGUARD_PAGE.trim() : 'https://firewall/',
+    task: (process.env.NETGUARD_TASK || 'NewsMap NetGuard').trim().replace(/[^\w .-]/g, ''),
+    autostart: (process.env.NETGUARD_AUTOSTART ?? 'true') !== 'false',
   },
   userAgent: 'NewsMap/0.1 (personal live news map; contact: local)',
 };

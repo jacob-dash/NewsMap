@@ -8,10 +8,13 @@
   const STATUS = { CURRENT: ['Watching', '#7fbf8f'], REPEATING: ['Rewatching', '#7fbf8f'], PLANNING: ['Planning', '#6b9ce3'], COMPLETED: ['Completed', '#9a8ad8'], PAUSED: ['Paused', '#d9a657'], DROPPED: ['Dropped', '#e06c6c'] };
   const LIST_ORDER = ['CURRENT', 'PLANNING', 'COMPLETED', 'PAUSED', 'DROPPED', 'REPEATING'];
   const state = {
-    open: false, tab: ls.get('nm.animeTab', 'calendar') === 'list' ? 'list' : 'calendar', q: '', onlyMine: ls.get('nm.animeMine') === 'on',
+    open: false, tab: ['calendar', 'list', 'season', 'stats', 'figures'].includes(ls.get('nm.animeTab', 'calendar')) ? ls.get('nm.animeTab', 'calendar') : 'calendar', q: '', onlyMine: ls.get('nm.animeMine') === 'on',
     listStatus: ls.get('nm.animeList', 'CURRENT'), sched: null, schedAt: 0, lists: null, account: null, mine: new Map(), busy: new Set(), detail: null,
   };
   const cal = $('#animeCal'), list = $('#animeList'), modal = $('#animeModal'), card = $('#animeCard'), foot = $('#animeFoot'), drop = $('#animeDrop'), searchBox = $('#animeSearch'), nowBar = $('#animeNow');
+  const views = { calendar: cal, list, season: $('#animeSeason'), stats: $('#animeStats'), figures: $('#animeFigures') };
+  // Replace a view's markup only when it changed, so a timer tick does not reset its scroll position.
+  const put = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
 
   // ---- Time ----
   const dayKey = (ts) => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -48,7 +51,7 @@
   $('#animeBack').onclick = (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) { location.href = '/admin'; return; } setOpen(false); };
   document.addEventListener('keydown', (e) => {
     if (!state.open) return;
-    if (e.key === 'Escape') { e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
+    if (e.key === 'Escape') { if (document.querySelector('#notesModal:not(.hidden), #fwModal:not(.hidden)')) return; e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
     if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); e.stopPropagation(); searchBox.focus(); }
   }, true);
 
@@ -57,7 +60,8 @@
     if (!state.sched) cal.innerHTML = '<div class="an-empty">Loading this week’s schedule…</div>';
     try {
       const j = await (await fetch('/api/anime/schedule')).json();
-      state.sched = j; state.schedAt = Date.now(); state.account = j.account;
+      state.sched = j; state.schedAt = Date.now(); state.account = j.account; scheduleAlerts();
+      const mfc = root.querySelector('.an-mfc'); if (mfc) { mfc.classList.toggle('hidden', !j.mfc); if (j.mfc) mfc.href = `https://myfigurecollection.net/profile/${encodeURIComponent(j.mfc)}`; }
     } catch (e) { if (!state.sched) cal.innerHTML = `<div class="an-empty">Could not load the schedule: ${esc(e.message)}</div>`; return; }
     render();
   }
@@ -74,6 +78,7 @@
   function rebuildMine() {
     state.mine = new Map();
     for (const l of state.lists || []) for (const e of l.entries) if (!state.mine.has(e.id) || l.status === e.status) state.mine.set(e.id, e);
+    scheduleAlerts();
   }
   async function save(mediaId, patch) {
     state.busy.add(mediaId); renderBusy();
@@ -103,8 +108,8 @@
   const col = (mediaId) => { const e = state.mine.get(mediaId); return e && STATUS[e.status] ? STATUS[e.status][1] : ''; };
   function render() {
     for (const b of $('#animeTabs').children) b.classList.toggle('on', b.dataset.tab === state.tab);
-    cal.classList.toggle('hidden', state.tab !== 'calendar'); list.classList.toggle('hidden', state.tab !== 'list');
-    if (state.tab === 'calendar') renderCal(); else renderList();
+    for (const [name, el] of Object.entries(views)) el.classList.toggle('hidden', state.tab !== name);
+    ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures })[state.tab]();
     renderAcct(); renderFoot(); renderDetail();
   }
   function renderCal() {
@@ -156,6 +161,157 @@
     foot.innerHTML = foot.dataset.note ? `<span class="err">${esc(foot.dataset.note)}</span>${who}` : s ? `<span>${s.items.length} episodes this week · times are local</span><span>schedule from AniList${s.fetchedAt ? `, ${NM.ago(s.fetchedAt)}` : ''}${s.stale ? ' · <span class="warn">stale</span>' : ''}</span>${who}` : who;
     const d = $('#animeDisconnect'); if (d) d.onclick = async () => { await fetch('/api/anime/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); state.lists = null; state.mine = new Map(); await loadSchedule(); state.lists = []; render(); };
   }
+
+  // ---- Season: a whole season's lineup, next season first, with one click to put a show on Planning ----
+  const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
+  const seasonData = new Map(), seasonIndex = new Map(); // "FALL-2026" -> { items } | { loading } | { error }; media id -> item
+  let seasonOff = 1;
+  function seasonAt(off) { const d = new Date(), i = Math.floor(d.getMonth() / 3) + off; return { season: SEASONS[((i % 4) + 4) % 4], year: d.getFullYear() + Math.floor(i / 4) }; }
+  async function loadSeason(s, key) {
+    seasonData.set(key, { loading: true });
+    try {
+      const r = await fetch(`/api/anime/season?season=${s.season}&year=${s.year}`); const j = await r.json();
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      seasonData.set(key, { items: j.items || [] }); for (const m of j.items || []) seasonIndex.set(m.id, m);
+    } catch (e) { seasonData.set(key, { error: e.message, at: Date.now() }); }
+    if (state.tab === 'season') render();
+  }
+  function renderSeason() {
+    const s = seasonAt(seasonOff), key = `${s.season}-${s.year}`; let d = seasonData.get(key);
+    if (!d || (d.error && Date.now() - d.at > 60_000)) { loadSeason(s, key); d = { loading: true }; }
+    const items = (d.items || []).filter((m) => matches(m) && (!state.onlyMine || state.mine.has(m.id)));
+    const label = `${s.season[0]}${s.season.slice(1).toLowerCase()} ${s.year}`, connected = state.account?.connected;
+    const arrow = (dir, path) => `<button class="icon xs" type="button" data-soff="${dir}" aria-label="${dir < 0 ? 'Previous' : 'Next'} season"><svg viewBox="0 0 24 24"><path d="${path}"/></svg></button>`;
+    put(views.season, `<div class="an-snav">${arrow(-1, 'M15 6l-6 6 6 6')}<b>${label}</b>${arrow(1, 'M9 6l6 6-6 6')}<span class="n">${d.items ? `${items.length} title${items.length === 1 ? '' : 's'}${seasonOff === 0 ? ' · this season' : seasonOff === 1 ? ' · next season' : ''}` : ''}</span></div>
+      <div class="an-grid">${d.loading ? '<div class="an-empty">Loading the lineup…</div>' : d.error ? `<div class="an-empty">AniList could not be reached: ${esc(d.error)}</div>` : items.length ? items.map((m) => {
+        const facts = [m.format?.replace('_', ' '), m.episodes ? `${m.episodes} ep` : '', m.score ? `★ ${m.score}%` : '', m.studio].filter(Boolean).join(' · ');
+        return `<div class="an-card-s" data-id="${m.id}" style="--c:${esc(col(m.id) || m.color || '')}"><img src="${esc(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m"><span>${esc(facts)}</span></div><div class="m g">${esc((m.genres || []).slice(0, 3).join(', '))}</div><div class="m">${m.next ? `<span class="cd">${epLabel(m.next.episode, m.episodes)} ${countdown(m.next.at)}</span>` : '<span></span>'}${tag(m.id) || (connected ? `<button class="btn sm" type="button" data-plan="${m.id}" ${state.busy.has(m.id) ? 'disabled' : ''}>+ Plan</button>` : '')}</div></div></div>`;
+      }).join('') : `<div class="an-empty">${state.q || state.onlyMine ? 'Nothing matches.' : 'Nothing announced for this season yet.'}</div>`}</div>`);
+  }
+
+  // ---- Stats: totals and the last twelve weeks, from the account's AniList activity ----
+  let stats = null, statsAt = 0, statsErr = null, statsLoading = false;
+  async function loadStats() {
+    if (statsLoading) return; statsLoading = true;
+    try { const r = await fetch('/api/anime/stats'); const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); stats = j; statsErr = null; }
+    catch (e) { statsErr = e.message; }
+    statsAt = Date.now(); statsLoading = false;
+    if (state.tab === 'stats') render();
+  }
+  const gate = (el) => {
+    if (state.account?.loginRequired) { put(el, '<div class="an-gate">Sign in to see this.<br><a class="btn primary" href="/admin">Sign in</a></div>'); return true; }
+    return false;
+  };
+  function renderStats() {
+    const el = views.stats;
+    if (gate(el)) return;
+    if (!state.account) { put(el, ''); return; }
+    if (!state.account.connected) { put(el, '<div class="an-gate"><b>Watch history</b><br>Connect your AniList account to see how much you watch.<br><a class="btn primary" href="/auth/anilist">Connect AniList</a></div>'); return; }
+    if (Date.now() - statsAt > 10 * 60_000) loadStats();
+    if (!stats) { put(el, `<div class="an-empty">${statsErr ? `AniList could not be reached: ${esc(statsErr)}` : 'Loading your history…'}</div>`); return; }
+    const t = stats.totals, weeks = stats.weeks, max = Math.max(1, ...weeks.map((w) => w.episodes)), cur = weeks[weeks.length - 1] || { episodes: 0, minutes: 0 };
+    const total12 = weeks.reduce((n, w) => n + w.episodes, 0), hours = (min) => (min >= 600 ? Math.round(min / 60) : Math.round(min / 6) / 10);
+    const tile = (v, k) => `<div class="an-tile"><b>${v}</b><span>${k}</span></div>`;
+    const wk = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    put(el, `<div class="an-tiles">${tile(cur.episodes, `episodes this week · ${hours(cur.minutes)} h`)}${tile(Math.round(total12 / weeks.length * 10) / 10, 'episodes a week, 12-week average')}${tile(NM.fmt(t.episodes), 'episodes in total')}${tile(`${(t.minutes / 1440).toFixed(1)} d`, 'time watched')}${tile(t.titles, 'titles')}${t.meanScore ? tile(t.meanScore, 'mean score') : ''}</div>
+      <div class="an-sec"><h4>Episodes per week</h4><div class="an-bars">${weeks.map((w, i) => `<div class="b${i === weeks.length - 1 ? ' now' : ''}" title="Week of ${esc(wk(w.start))}: ${w.episodes} episode${w.episodes === 1 ? '' : 's'}, ${hours(w.minutes)} h"><em>${w.episodes || ''}</em><i style="height:${Math.round(100 * w.episodes / max)}%"></i><span>${esc(wk(w.start))}</span></div>`).join('')}</div></div>
+      <div class="an-sec"><h4>Recent</h4><div class="an-acts">${stats.recent.length ? stats.recent.map((a) => `<div class="an-act" data-id="${a.id}"><img src="${esc(a.cover)}" alt="" loading="lazy" /><div><b>${esc(a.title)}</b><span>${esc(a.status)}${a.progress ? ` ${esc(a.progress)}` : ''} · ${NM.ago(new Date(a.at).toISOString())}</span></div></div>`).join('') : '<div class="an-empty">No activity on AniList yet.</div>'}</div></div>`);
+  }
+
+  // ---- Figures: the collection read from a MyFigureCollection profile (the username is set on the admin page) ----
+  let figs = null, figsErr = null, figsLoading = false, figsPolled = 0, figsAt = 0, figFilter = ls.get('nm.figFilter', 'owned');
+  async function loadFigures() {
+    if (figsLoading) return; figsLoading = true;
+    try { const r = await fetch('/api/figures'); const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); figs = j; figsErr = null; }
+    catch (e) { figsErr = e.message; }
+    figsLoading = false; figsAt = Date.now(); if (state.tab === 'figures') render();
+  }
+  // MFC titles read "Series - Character - 1/7 - Version (Maker)": the character is the name, the rest is detail.
+  function figParts(title) {
+    const maker = title.match(/\(([^()]+)\)\s*$/), parts = title.replace(/\s*\([^()]+\)\s*$/, '').split(' - ').map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 2) return { name: parts[0] || title, series: '', version: '', maker: maker?.[1] || '' };
+    const rest = parts.slice(2).filter((p) => !/^1\/\d+$/.test(p));
+    return { name: parts[1], series: parts[0], version: rest.join(' · '), maker: maker?.[1] || '' };
+  }
+  function renderFigures() {
+    const el = views.figures;
+    if (gate(el)) return;
+    if (figs && Date.now() - figsAt > 10 * 60_000) loadFigures();
+    if (!figs) { if (!figsErr) loadFigures(); put(el, `<div class="an-empty">${figsErr ? `Could not load your figures: ${esc(figsErr)}` : 'Loading…'}</div>`); return; }
+    if (figs.refreshing && Date.now() - figsPolled > 8000) { figsPolled = Date.now(); setTimeout(loadFigures, 8000); } // a read is in progress: look again shortly
+    if (!figs.fetchedAt) {
+      put(el, `<div class="an-gate"><b>Figures</b><br>${figs.refreshing ? `Reading ${esc(figs.user)}'s collection from MyFigureCollection. This takes about half a minute.` : figs.user ? `${figs.error ? `The last read of ${esc(figs.user)}'s profile failed: ${esc(figs.error)}.` : `${esc(figs.user)}'s collection has not been read yet.`}<br><a class="btn primary" href="/admin#integrations">Open the admin page</a>` : 'Set your MyFigureCollection username on the admin page and your collection appears here.<br><a class="btn primary" href="/admin#integrations">Open the admin page</a>'}</div>`);
+      return;
+    }
+    if (!['owned', 'ordered', 'wished'].includes(figFilter) || (!figs.counts[figFilter] && figs.counts.owned)) figFilter = figs.counts[figFilter] ? figFilter : 'owned';
+    const today = new Date(), thisMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+    const items = figs.items.filter((f) => f.status === figFilter && (!state.q || f.title.toLowerCase().includes(state.q)));
+    // Not out yet: by month, soonest first. Everything else: by release year, newest first. No date: last.
+    const coming = new Map(), years = new Map(), undated = [];
+    for (const f of items) {
+      if (!f.release) undated.push(f);
+      else if (f.release.slice(0, 7) >= thisMonth.slice(0, Math.min(7, f.release.length))) { const k = f.release.slice(0, 7); if (!coming.has(k)) coming.set(k, []); coming.get(k).push(f); }
+      else { const k = f.release.slice(0, 4); if (!years.has(k)) years.set(k, []); years.get(k).push(f); }
+    }
+    const monthLabel = (k) => (k.length === 4 ? k : new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }));
+    const when = (r) => (r.length >= 7 ? new Date(Number(r.slice(0, 4)), Number(r.slice(5, 7)) - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : r);
+    // Prices: as published (mostly yen), with a conversion to the display currency when rates are known.
+    const cur = figs.currency || 'USD', rates = figs.rates;
+    const cash = (amount, currency) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: amount >= 100 ? 0 : 2 }).format(amount); } catch { return `${amount} ${currency}`; } };
+    const conv = (m) => (m && rates?.[m.currency] && rates[cur] ? m.amount / rates[m.currency] * rates[cur] : null);
+    const priced = (m) => { if (!m) return ''; const c = m.currency !== cur ? conv(m) : null; return `${cash(m.amount, m.currency)}${c != null ? ` ≈ ${cash(c, cur)}` : ''}`; };
+    const cardOf = (f) => {
+      const p = figParts(f.title), sub = [p.series, p.version].filter(Boolean).join(' · '), meta = [f.scale, p.maker, f.release ? when(f.release) : ''].filter(Boolean).join(' · ');
+      const price = f.retail ? `<span class="p" title="Retail price of the ${f.releases > 1 ? `latest of ${f.releases} releases` : 'release'}${f.retail.kind ? ` (${esc(f.retail.kind)})` : ''}">${esc(priced(f.retail))}${f.resale ? `<i class="${f.resale.stock ? '' : 'gone'}" title="Pre-owned: ${esc(f.resale.shops.map((s) => `${s.shop} ${cash(s.amount, f.resale.currency)}${s.stock ? '' : ' (sold out)'}`).join(', '))}${f.resale.buy ? `. AmiAmi buys it back for ${esc(priced({ amount: f.resale.buy, currency: f.resale.currency }))}` : ''}">Pre-owned ${esc(cash(conv(f.resale) ?? f.resale.amount, conv(f.resale) != null ? cur : f.resale.currency))}</i>` : f.offer ? `<i title="Current price at ${esc(f.offer.shop)}${f.offer.state ? `, ${esc(f.offer.state)}` : ''}">${esc(f.offer.shop)} ${esc(priced(f.offer))}</i>` : ''}</span>` : '';
+      return `<a class="an-fig" href="https://myfigurecollection.net/item/${esc(f.id)}" target="_blank" rel="noopener" title="${esc(f.title)}">${f.image ? `<img src="${esc(f.image)}" alt="" loading="lazy" />` : '<span class="ph"></span>'}<span class="t">${esc(p.name)}</span><span class="s">${esc(sub)}</span><span class="m">${esc(meta)}</span>${price}</a>`;
+    };
+    const sum = (list, key = 'retail') => { let total = 0, n = 0; for (const f of list) { const m = f[key], v = m ? (m.currency === cur ? m.amount : conv(m)) : null; if (v != null) { total += v; n++; } } return n ? { total, n } : null; };
+    const section = (label, list, cls = '') => { const t = sum(list); return `<h4 class="an-fhead ${cls}">${esc(label)}<span class="n">${list.length}</span>${t ? `<span class="v">${esc(cash(t.total, cur))}</span>` : ''}</h4>${list.map(cardOf).join('')}`; };
+    const all = sum(items), shops = sum(items, 'offer'), used = sum(items, 'resale'), back = sum(items.filter((f) => f.resale?.buy).map((f) => ({ b: { amount: f.resale.buy, currency: f.resale.currency } })), 'b');
+    const byTitle = (a, b) => b.release.localeCompare(a.release) || a.title.localeCompare(b.title);
+    const chip = (k, label) => `<button type="button" data-ffilter="${k}" class="${figFilter === k ? 'on' : ''}" ${figs.counts[k] ? '' : 'disabled'}>${label}<span class="n">${figs.counts[k]}</span></button>`;
+    put(el, `<div class="an-lstabs">${chip('owned', 'Owned')}${chip('ordered', 'Ordered')}${chip('wished', 'Wished')}<span class="an-fmeta">${all ? `<b title="Retail price of the latest release of each figure, converted to ${esc(cur)}. Not resale value.">${esc(cash(all.total, cur))}</b> at retail${all.n < items.length ? ` (${all.n} of ${items.length} priced)` : ''} · ` : ''}${used ? `<b class="ok" title="Cheapest pre-owned price across AmiAmi, Suruga-ya and Mandarake for the ${used.n} figures they list. Sold-out listings count at their last price.${back ? ` AmiAmi would buy back the ones it lists for about ${esc(cash(back.total, cur))}.` : ''}">${esc(cash(used.total, cur))}</b> pre-owned (${used.n} found) · ` : shops ? `<b class="ok" title="What partner shops listed on MyFigureCollection ask today, for the ${shops.n} figures they have in stock.">${esc(cash(shops.total, cur))}</b> in shops now (${shops.n} listed) · ` : ''}${figs.refreshing ? 'reading the profile…' : `updated ${NM.ago(figs.fetchedAt)}`}${figs.error ? ' · <span class="warn">last read failed</span>' : ''}</span></div>
+      <div class="an-figs">${items.length ? `${[...coming].sort(([a], [b]) => a.localeCompare(b)).map(([k, list]) => section(monthLabel(k), list.sort((a, b) => a.release.localeCompare(b.release)), 'soon')).join('')}${[...years].sort(([a], [b]) => b.localeCompare(a)).map(([k, list]) => section(k, list.sort(byTitle))).join('')}${undated.length ? section('No release date', undated.sort((a, b) => a.title.localeCompare(b.title))) : ''}` : `<div class="an-empty">${state.q ? 'Nothing matches.' : 'Nothing here.'}</div>`}</div>`);
+  }
+
+  // ---- Airing alerts: a desktop notification when a show you are watching airs (the page must be running) ----
+  const bell = $('#animeBell'); let alertsOn = ls.get('nm.animeAlerts', 'on') === 'on';
+  const alertTimers = new Map(); let alerted = []; try { alerted = JSON.parse(ls.get('nm.animeAlerted', '[]')) || []; } catch { alerted = []; }
+  function fireAlert(it) {
+    const key = String(it.scheduleId);
+    if (!alertsOn || alerted.includes(key)) return;
+    alerted = alerted.concat(key).slice(-300); ls.set('nm.animeAlerted', JSON.stringify(alerted));
+    const body = `Episode ${it.episode}${it.episodes ? ` of ${it.episodes}` : ''} is airing now`;
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification(it.title, { body, icon: it.cover || undefined, tag: `anime-${key}` });
+        n.onclick = () => { window.focus(); setOpen(true); openDetail(it.id, it.scheduleId); };
+      }
+    } catch { /* the in-page toast below still shows */ }
+    const el = document.createElement('div'); el.className = 'toast'; el.style.setProperty('--c', '#7fbf8f');
+    el.innerHTML = `<div class="t">Airing now</div>${esc(it.title)} · Ep ${it.episode}`;
+    el.onclick = () => { setOpen(true); openDetail(it.id, it.scheduleId); el.remove(); };
+    $('#toast').prepend(el); setTimeout(() => el.remove(), 20_000);
+  }
+  function scheduleAlerts() {
+    for (const t of alertTimers.values()) clearTimeout(t); alertTimers.clear();
+    if (!alertsOn || !state.sched) return;
+    const nowS = Date.now() / 1000;
+    for (const it of state.sched.items) {
+      const e = state.mine.get(it.id); if (!e || (e.status !== 'CURRENT' && e.status !== 'REPEATING')) continue;
+      const dt = it.airingAt - nowS;
+      if (dt <= 0 && dt > -15 * 60) fireAlert(it);
+      else if (dt > 0 && dt < 24 * 3600) alertTimers.set(it.scheduleId, setTimeout(() => fireAlert(it), dt * 1000 + 500));
+    }
+  }
+  const askPermission = () => { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* not available here */ } };
+  function renderBell() { bell.classList.toggle('on', alertsOn); bell.title = alertsOn ? 'Airing alerts are on: you are told when a show you are watching airs' : 'Airing alerts are off'; }
+  bell.onclick = () => { alertsOn = !alertsOn; ls.set('nm.animeAlerts', alertsOn ? 'on' : 'off'); if (alertsOn) askPermission(); renderBell(); scheduleAlerts(); note(alertsOn ? 'Airing alerts on for shows you are watching.' : 'Airing alerts off.'); };
+  renderBell();
+  // Alerts need the schedule and the list even when the calendar is never opened; the desktop shell may ask for
+  // notification permission without a click, a browser may not.
+  setTimeout(() => { if (!alertsOn) return; if (window.__TAURI__) askPermission(); if (!state.sched) loadSchedule(); if (!state.lists) loadLists(); }, 4000);
+  setInterval(() => { if (alertsOn && !state.open) { loadSchedule(); loadLists(); } }, 30 * 60_000);
 
   // ---- Detail card ----
   function openDetail(id, scheduleId, given) {
@@ -213,7 +369,11 @@
     const step = e.target.closest('.an-prog button');
     if (step) { e.stopPropagation(); const id = Number(step.closest('.an-prog').dataset.id), cur = state.mine.get(id); if (cur) save(id, { progress: Math.max(0, cur.progress + Number(step.dataset.d)) }); return; }
     const ep = e.target.closest('.an-ep'); if (ep) { openDetail(Number(ep.dataset.id), Number(ep.dataset.sid)); return; }
-    const c = e.target.closest('.an-card-s'); if (c) { openDetail(Number(c.dataset.id)); return; }
+    const plan = e.target.closest('[data-plan]'); if (plan) { e.stopPropagation(); save(Number(plan.dataset.plan), { status: 'PLANNING' }); return; }
+    const nav = e.target.closest('[data-soff]'); if (nav) { seasonOff += Number(nav.dataset.soff); render(); return; }
+    const ff = e.target.closest('[data-ffilter]'); if (ff) { figFilter = ff.dataset.ffilter; ls.set('nm.figFilter', figFilter); render(); return; }
+    const act = e.target.closest('.an-act[data-id]'); if (act) { const a = stats?.recent.find((r) => r.id === Number(act.dataset.id)); openDetail(Number(act.dataset.id), 0, a ? { id: a.id, title: a.title, cover: a.cover } : null); return; }
+    const c = e.target.closest('.an-card-s'); if (c) { openDetail(Number(c.dataset.id), 0, seasonIndex.get(Number(c.dataset.id))); return; }
     const t = e.target.closest('.an-lstabs button'); if (t) { state.listStatus = t.dataset.status; ls.set('nm.animeList', state.listStatus); render(); return; }
     const tab = e.target.closest('#animeTabs button'); if (tab) { state.tab = tab.dataset.tab; ls.set('nm.animeTab', state.tab); render(); }
   });
@@ -255,7 +415,7 @@
     try { now = await (await fetch('/api/anime/now')).json(); } catch { now = null; }
     // The list changed on the server (the watcher saved, or a button did): pull it again so tiles move at once.
     const v = now?.listVersion;
-    if (v != null && v !== listVer) { if (listVer !== null) loadLists(true); listVer = v; }
+    if (v != null && v !== listVer) { if (listVer !== null) { loadLists(true); statsAt = 0; } listVer = v; }
     renderNow();
   }
   let finishedKey = null, finishedAt = 0, finishedTimer = null;

@@ -7,7 +7,9 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $runner = Join-Path $root 'scripts\run-server.ps1'
 $newsNode = (Get-Command node -ErrorAction Stop).Source
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$runner`" -NodePath `"$newsNode`"" -WorkingDirectory $root
+# Started through wscript so no console or terminal window ever appears (see scripts\newsmap-hidden.vbs).
+$hidden = Join-Path $root 'scripts\newsmap-hidden.vbs'
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //Nologo `"$hidden`" `"$runner`" `"$newsNode`"" -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
   -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable `

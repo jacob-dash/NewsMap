@@ -43,6 +43,15 @@ while ($true) {
       $env:REDIRECT_DOMAINS = $newsConfig.publicHost
       $env:POLICY_FNAME = Join-Path $newsRoot 'security/anubis-policy.json'
       $env:SERVE_ROBOTS_TXT = 'true'
+      # Sign the browser check with a key that survives restarts. With a new key every start, each restart made every
+      # open page fail until it was refreshed by hand.
+      $newsKey = Join-Path $newsRoot 'data/anubis-key.hex'
+      if (!(Test-Path -LiteralPath $newsKey)) {
+        $newsBytes = New-Object byte[] 32
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($newsBytes)
+        [IO.File]::WriteAllText($newsKey, (-join ($newsBytes | ForEach-Object { $_.ToString('x2') })))
+      }
+      $env:ED25519_PRIVATE_KEY_HEX_FILE = $newsKey
       $env:METRICS_BIND = '127.0.0.1:9090'
       $newsGateway = Start-Process -FilePath $newsAnubis -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/anubis-$newsRun.log" -RedirectStandardError "data/anubis-$newsRun-error.log" -PassThru
       Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started Anubis PID $($newsGateway.Id)."

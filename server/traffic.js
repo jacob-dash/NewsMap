@@ -182,33 +182,40 @@ const inBox = (lat, lon, b) => lat >= b[1] && lat <= b[3] && (lon >= b[0] && lon
 const keyOf = (it) => String(it.hex ?? it.id);
 // Moving and turning traffic wins a cell; ties go to the smallest id so the same item is picked every poll.
 const rank = (it) => (it.gnd ? 0 : it.sog != null ? (it.sog >= 0.5 ? 1 : 0) : 1) + (it.turn ? 2 : 0) + (it.tc === 'military' ? 4 : 0);
-// Keep at most `limit` items spread over the box. The grid is anchored at (-180, -90) and its cell size is a power of
-// two, so panning or re-polling does not reshuffle which items are shown: that was the visible jitter.
-function thin(items, b, limit) {
-  if (items.length <= limit) return items;
-  const raw = Math.sqrt(((b[2] - b[0]) * (b[3] - b[1])) / limit);
-  const cell = 2 ** Math.ceil(Math.log2(Math.max(raw, 1 / 64)));
-  const cells = new Map();
-  for (const it of items) {
-    const k = `${Math.floor((it.lon + 180) / cell)}:${Math.floor((it.lat + 90) / cell)}`;
-    const cur = cells.get(k);
-    if (!cur || rank(it) > rank(cur) || (rank(it) === rank(cur) && keyOf(it) < keyOf(cur))) cells.set(k, it);
+// Keep at most `limit` items spread over the box, one per grid cell. The grid is anchored at (-180, -90) and its cell
+// size is a power of two. When the map zoom is known the cell size comes from the zoom alone (about seven screen pixels),
+// so which aircraft are shown never depends on where the view is: panning cannot make one vanish. Without a zoom the
+// cell comes from the box, as before. Either way the cell doubles until the result fits the limit.
+const GRID_PX = 7;
+export function thin(items, b, limit, zoom) {
+  const byZoom = Number.isFinite(zoom);
+  if (!byZoom && items.length <= limit) return items;
+  if (byZoom && zoom >= 8 && items.length <= limit) return items; // close in, everything fits on screen
+  const raw = byZoom ? (360 / (256 * 2 ** zoom)) * GRID_PX : Math.sqrt(((b[2] - b[0]) * (b[3] - b[1])) / limit);
+  let cell = 2 ** Math.ceil(Math.log2(Math.max(raw, 1 / 64)));
+  for (;;) {
+    const cells = new Map();
+    for (const it of items) {
+      const k = `${Math.floor((it.lon + 180) / cell)}:${Math.floor((it.lat + 90) / cell)}`;
+      const cur = cells.get(k);
+      if (!cur || rank(it) > rank(cur) || (rank(it) === rank(cur) && keyOf(it) < keyOf(cur))) cells.set(k, it);
+    }
+    if (cells.size <= limit || cell >= 64) return [...cells.values()].slice(0, limit);
+    cell *= 2;
   }
-  const out = [...cells.values()];
-  return out.length > limit ? out.sort((x, y) => (keyOf(x) < keyOf(y) ? -1 : 1)).slice(0, limit) : out;
 }
 const r4 = (x) => Math.round(x * 1e4) / 1e4;
 const rd = (x) => (x == null ? null : Math.round(x));
-export function queryTraffic({ bbox, kinds, limit }) {
+export function queryTraffic({ bbox, kinds, limit, zoom = null }) {
   const b = bbox && bbox.length === 4 && bbox.every(Number.isFinite) ? bbox : [-180, -90, 180, 90];
   const now = Date.now();
   const out = { now, status: trafficStatus() };
   const want = new Set(kinds?.length ? kinds : ['air', 'mil', 'sea']);
   const lim = Math.max(100, Math.min(12_000, Number(limit) || 5000));
   const age = (it) => Math.max(0, Math.round((now - it.ts) / 1000));
-  if (want.has('mil')) out.mil = thin([...traffic.mil.values()].filter((a) => inBox(a.lat, a.lon, b)), b, lim).map((a) => [a.hex, r4(a.lat), r4(a.lon), rd(a.trk), rd(a.alt), rd(a.spd), a.cs, a.type, a.reg, a.op || a.desc, age(a), a.turn || 0]);
-  if (want.has('air')) out.air = thin([...traffic.air.values()].filter((a) => !traffic.mil.has(a.hex) && !a.gnd && inBox(a.lat, a.lon, b)), b, lim).map((a) => [a.hex, r4(a.lat), r4(a.lon), rd(a.trk), rd(a.alt), rd(a.spd), a.cs, a.cc, age(a), a.turn || 0]);
-  if (want.has('sea')) out.sea = thin([...traffic.sea.values()].filter((v) => inBox(v.lat, v.lon, b)), b, lim).map((v) => [v.id, r4(v.lat), r4(v.lon), rd(v.cog), Math.round((v.sog || 0) * 10) / 10, v.name, v.tc, v.dest, age(v)]);
+  if (want.has('mil')) out.mil = thin([...traffic.mil.values()].filter((a) => inBox(a.lat, a.lon, b)), b, lim, zoom).map((a) => [a.hex, r4(a.lat), r4(a.lon), rd(a.trk), rd(a.alt), rd(a.spd), a.cs, a.type, a.reg, a.op || a.desc, age(a), a.turn || 0]);
+  if (want.has('air')) out.air = thin([...traffic.air.values()].filter((a) => !traffic.mil.has(a.hex) && !a.gnd && inBox(a.lat, a.lon, b)), b, lim, zoom).map((a) => [a.hex, r4(a.lat), r4(a.lon), rd(a.trk), rd(a.alt), rd(a.spd), a.cs, a.cc, age(a), a.turn || 0]);
+  if (want.has('sea')) out.sea = thin([...traffic.sea.values()].filter((v) => inBox(v.lat, v.lon, b)), b, lim, zoom).map((v) => [v.id, r4(v.lat), r4(v.lon), rd(v.cog), Math.round((v.sog || 0) * 10) / 10, v.name, v.tc, v.dest, age(v)]);
   return out;
 }
 export function trafficTrack(kind, id) {

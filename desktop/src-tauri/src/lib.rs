@@ -6,6 +6,7 @@
 //! keeps probing the port until the server comes up, then navigates to it.
 
 use std::{
+    io::{Read, Write},
     net::{TcpStream, ToSocketAddrs},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -35,16 +36,35 @@ fn server_url() -> Url {
         .unwrap_or_else(|| Url::parse(DEFAULT_URL).expect("default url"))
 }
 
-/// Cheap reachability probe: can we open a TCP connection to the server port?
+/// Is NewsMap itself answering? An open port is not enough: the gateway in
+/// front can be up before the server behind it, and loading the page then
+/// leaves the window on an error page. So ask the health endpoint (which the
+/// gateway lets through) and look for the server's own reply.
 fn server_up(url: &Url) -> bool {
     let host = url.host_str().unwrap_or("localhost");
     let port = url.port_or_known_default().unwrap_or(80);
-    match (host, port).to_socket_addrs() {
-        Ok(addrs) => addrs
-            .into_iter()
-            .any(|a| TcpStream::connect_timeout(&a, CONNECT_TIMEOUT).is_ok()),
-        Err(_) => false,
+    let Ok(addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    let request = format!(
+        "GET /api/health HTTP/1.0\r\nHost: {host}:{port}\r\nUser-Agent: NewsMap-desktop\r\nConnection: close\r\n\r\n"
+    );
+    for addr in addrs {
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        if stream.write_all(request.as_bytes()).is_err() {
+            continue;
+        }
+        let mut reply = Vec::new();
+        let _ = stream.take(16 * 1024).read_to_end(&mut reply);
+        if String::from_utf8_lossy(&reply).contains("\"uptimeSec\"") {
+            return true;
+        }
     }
+    false
 }
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {

@@ -34,6 +34,11 @@ const SCHEDULE_QUERY = `query ($page: Int, $from: Int, $to: Int) {
 const MEDIA_QUERY = `query ($id: Int) { Media(id: $id, type: ANIME) { ${MEDIA_FIELDS}
   relations { edges { relationType node { id title { romaji english } format } } } } }`;
 const SEARCH_QUERY = `query ($q: String, $adult: Boolean) { Page(page: 1, perPage: 12) { media(search: $q, type: ANIME, sort: SEARCH_MATCH, isAdult: $adult) { ${MEDIA_FIELDS} } } }`;
+const SEASON_QUERY = `query ($page: Int, $season: MediaSeason, $year: Int) { Page(page: $page, perPage: 50) { pageInfo { hasNextPage }
+  media(season: $season, seasonYear: $year, type: ANIME, sort: POPULARITY_DESC, format_in: [TV, TV_SHORT, ONA, MOVIE, OVA, SPECIAL]) { ${MEDIA_FIELDS} } } }`;
+const STATS_QUERY = `query ($id: Int) { User(id: $id) { statistics { anime { count episodesWatched minutesWatched meanScore } } } }`;
+const ACTIVITY_QUERY = `query ($id: Int, $page: Int) { Page(page: $page, perPage: 50) { pageInfo { hasNextPage }
+  activities(userId: $id, type: ANIME_LIST, sort: ID_DESC) { ... on ListActivity { id createdAt status progress media { id title { romaji english } duration coverImage { large } } } } } }`;
 const VIEWER_QUERY = `query { Viewer { id name avatar { medium } siteUrl } }`;
 const LIST_QUERY = `query ($userId: Int) {
   MediaListCollection(userId: $userId, type: ANIME) {
@@ -150,6 +155,67 @@ export async function searchAnime(q) {
   searchCache.set(key, { at: Date.now(), results });
   if (searchCache.size > 200) searchCache.delete(searchCache.keys().next().value);
   return results;
+}
+
+// ---- A whole season (for planning the next one) ----
+export const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
+const seasonCache = new Map(); // "FALL-2026" -> { at, items }
+export async function getSeason(season, year) {
+  if (!SEASONS.includes(season) || !Number.isInteger(year) || year < 1960 || year > new Date().getFullYear() + 3) throw Object.assign(new Error('bad season'), { status: 400 });
+  const key = `${season}-${year}`, hit = seasonCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.items;
+  const items = [];
+  for (let page = 1; page <= 3; page++) {
+    const d = await gql(SEASON_QUERY, { page, season, year });
+    for (const m of d.Page?.media || []) items.push(shapeMedia(m));
+    if (!d.Page?.pageInfo?.hasNextPage) break;
+  }
+  seasonCache.set(key, { at: Date.now(), items });
+  if (seasonCache.size > 12) seasonCache.delete(seasonCache.keys().next().value);
+  return items;
+}
+
+// ---- Watch history and stats, from the account's own AniList activity (no local log needed) ----
+// "5" is one episode, "3 - 5" is three; finishing a show is logged as "completed" with no number.
+export function episodesIn(status, progress) {
+  if (/completed/i.test(status || '')) return 1;
+  if (!/episode/i.test(status || '')) return 0;
+  const m = String(progress || '').match(/(\d+)(?:\s*-\s*(\d+))?/);
+  return m ? (m[2] ? Math.max(1, Number(m[2]) - Number(m[1]) + 1) : 1) : 0;
+}
+const BULK_EPISODES = 26;
+export function weekStart(ms) { const d = new Date(ms); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); } // Monday, local time
+export function summariseActivity(activities, now = Date.now(), weeksBack = 12) {
+  const weeks = []; const d = new Date(weekStart(now));
+  for (let i = 0; i < weeksBack; i++) { weeks.unshift({ start: d.getTime(), episodes: 0, minutes: 0 }); d.setDate(d.getDate() - 7); }
+  const byStart = new Map(weeks.map((w) => [w.start, w]));
+  const recent = [];
+  for (const a of activities) {
+    if (!a?.media || !a.createdAt) continue;
+    const eps = episodesIn(a.status, a.progress), at = a.createdAt * 1000;
+    const w = byStart.get(weekStart(at));
+    // One entry covering dozens of episodes is a list edit (catching a long show up), not a week's viewing.
+    if (w && eps && eps <= BULK_EPISODES) { w.episodes += eps; w.minutes += eps * (a.media.duration || 24); }
+    if (recent.length < 40) recent.push({ at, id: a.media.id, title: a.media.title?.english || a.media.title?.romaji || `#${a.media.id}`, cover: a.media.coverImage?.large || '', status: a.status || '', progress: a.progress || '', episodes: eps });
+  }
+  return { weeks, recent };
+}
+let statsCache = null; // { at, version, data }
+export async function getStats() {
+  const t = token(); if (!t) throw Object.assign(new Error('AniList is not connected'), { status: 401 });
+  if (statsCache && statsCache.version === listVersion && Date.now() - statsCache.at < 10 * 60_000) return statsCache.data;
+  const totals = (await gql(STATS_QUERY, { id: account.user.id }, t)).User?.statistics?.anime || {};
+  const activities = [];
+  for (let page = 1; page <= 6; page++) {
+    const d = await gql(ACTIVITY_QUERY, { id: account.user.id, page }, t);
+    activities.push(...(d.Page?.activities || []));
+    // Twelve weeks is all the chart shows; stop once the pages reach further back than that.
+    const oldest = activities[activities.length - 1]?.createdAt;
+    if (!d.Page?.pageInfo?.hasNextPage || (oldest && oldest * 1000 < Date.now() - 13 * 7 * 86400_000)) break;
+  }
+  const data = { totals: { titles: totals.count || 0, episodes: totals.episodesWatched || 0, minutes: totals.minutesWatched || 0, meanScore: totals.meanScore || 0 }, ...summariseActivity(activities), at: new Date().toISOString() };
+  statsCache = { at: Date.now(), version: listVersion, data };
+  return data;
 }
 
 // ---- The viewer's account ----

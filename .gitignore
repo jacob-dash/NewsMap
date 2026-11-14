@@ -31,3 +31,7 @@ data/session-revocations.json
 data/session-revocations.json.*
 data/anime-schedule.json
 data/anilist.json
+data/figures.json
+data/digest.json
+data/notes.json
+data/anubis-key.hex

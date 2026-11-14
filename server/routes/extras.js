@@ -1,0 +1,31 @@
+// Routes for the morning brief and the figure release list.
+import { requireAuth } from '../auth.js';
+import { rateLimit } from '../security.js';
+import { getDigest, generateDigest } from '../digest.js';
+import { getFigures, refreshFigures, setFigureUser, figuresStatus } from '../figures.js';
+import { listNotes, createNote, updateNote, deleteNote } from '../notes.js';
+import { getNetguard } from '../netguard.js';
+
+export function extraRoutes(app) {
+  // The brief summarises public events, so reading it is public. Writing one spends tokens: signed-in only.
+  app.get('/api/digest', (_req, res) => res.json(getDigest()));
+  app.post('/api/digest/refresh', requireAuth, rateLimit('digest', 3, 10 * 60_000), (_req, res) => {
+    generateDigest().then(() => res.json(getDigest())).catch((e) => res.status(e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message }));
+  });
+  // A personal collection: signed-in only, both ways. The username is set from the admin page.
+  const figErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : 502).json({ error: e.message });
+  app.post('/api/figures/settings', requireAuth, (req, res) => { setFigureUser(req.body?.user).then((s) => res.json(s)).catch((e) => figErr(res, e)); });
+  app.post('/api/figures/refresh', requireAuth, rateLimit('figures-refresh', 6, 10 * 60_000), (_req, res) => { refreshFigures().catch(() => {}); res.json(figuresStatus()); });
+  app.get('/api/figures', requireAuth, (_req, res) => res.json(getFigures()));
+  // The firewall summary is about this PC: signed-in only, read-only, and never on the public event stream.
+  app.get('/api/netguard', requireAuth, (_req, res) => { getNetguard().then((s) => res.json(s)).catch(() => res.status(502).json({ error: 'The firewall could not be read' })); });
+  // Notes are private: every route needs a session. Saving is frequent (the editor saves as you type), so the limit is loose.
+  const noteErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : 500).json({ error: e.status ? e.message : 'The note could not be saved' });
+  const writes = rateLimit('notes-write', 600, 10 * 60_000);
+  const saveNote = (req, res) => { updateNote(String(req.params.id), req.body).then((n) => res.json(n)).catch((e) => noteErr(res, e)); };
+  app.get('/api/notes', requireAuth, (_req, res) => res.json({ notes: listNotes() }));
+  app.post('/api/notes', requireAuth, writes, (req, res) => { createNote(req.body).then((n) => res.status(201).json(n)).catch((e) => noteErr(res, e)); });
+  app.put('/api/notes/:id', requireAuth, writes, saveNote);
+  app.post('/api/notes/:id/save', requireAuth, writes, saveNote); // the same save for navigator.sendBeacon, which can only POST
+  app.delete('/api/notes/:id', requireAuth, writes, (req, res) => { deleteNote(String(req.params.id)).then(() => res.status(204).end()).catch((e) => noteErr(res, e)); });
+}

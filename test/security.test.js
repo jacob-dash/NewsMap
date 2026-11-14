@@ -54,8 +54,13 @@ test('authentication, migration, CAPTCHA, CSRF and session revocation', async ()
     const challenge = async () => (await request('/api/captcha')).json();
     const c = await challenge();
     assert.match(c.image, /^data:image\/png;base64,iVBOR/);
-    assert(!JSON.stringify(c).includes('AAAAAA'));
-    const credentials = { password: 'initial-password-for-test', captchaId: c.id, captchaAnswer: 'AAAAAA' };
+    assert.match(c.piece, /^data:image\/png;base64,iVBOR/);
+    assert.deepEqual(Object.keys(c).sort(), ['h', 'id', 'image', 'piece', 'size', 'w', 'y'], 'the gap position is never sent');
+    const far = await challenge();
+    assert.equal((await request('/api/login', { password: 'initial-password-for-test', captchaId: far.id, captchaAnswer: 120 })).status, 400, 'a piece outside the gap is rejected');
+    const text = await challenge();
+    assert.equal((await request('/api/login', { password: 'initial-password-for-test', captchaId: text.id, captchaAnswer: '90' })).status, 400, 'the offset must be a number');
+    const credentials = { password: 'initial-password-for-test', captchaId: c.id, captchaAnswer: 92 };
     const response = await request('/api/login', credentials);
     assert.equal(response.status, 200);
     const cookie = response.headers.get('set-cookie').split(';')[0];

@@ -20,13 +20,14 @@
     <span class="admin-sub" id="adminSub"></span>
     <span class="admin-user dim small hidden" id="adminUser"></span>
     <a class="btn sm" href="/">← Map</a>
+    <a class="btn sm hidden" id="vaultLink" href="/vault/">Vault</a>
     <button class="btn sm hidden" id="securityLink" type="button">Change password</button>
     <button class="btn sm hidden" id="logout">Sign out</button>
   </header>
 
   <section class="login hidden" id="login">
-    <h2>Sign in</h2>
-    <p class="dim" id="loginIntro">Pipeline, models, traffic, elections, happenings and sources.</p>
+    <div class="login-head"><span class="badge-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+      <div><h2>Sign in</h2><p class="dim" id="loginIntro">NewsMap admin</p></div></div>
     <div class="oauth-row" id="loginOauth"></div>
     <div class="gate-or hidden" id="loginOr"><span>or</span></div>
     <form id="loginForm" autocomplete="off">

@@ -157,6 +157,7 @@
       <details class="usage-more"${ls('usageOpen') ? ' open' : ''}><summary>Last ${u.daysCovered} day${u.daysCovered === 1 ? '' : 's'} by stage<b>${u.week.total.priced ? usd(u.week.total.cost) : `${fmt(u.week.total.in + u.week.total.read + u.week.total.out)} tokens`}</b></summary>${period('', u.week)}</details>
       <div class="sys-note">Estimates at list prices per model (input, output, cache read, cache write); "in" counts cached tokens, which cost a tenth. Booked per call in <code>data/usage.json</code>, so it survives restarts${proj}.</div></div>`;
   }
+  let resuming = false, resumeNote = '';
   const STATE = { ok: ['ok', 'ok'], quiet: ['dim', 'quiet'], hiccup: ['warn', 'retrying'], failing: ['bad', 'failing'], dead: ['bad', 'dead'], pending: ['dim', 'pending'] };
   function render() {
     const s = status; if (!s) { body.innerHTML = '<div class="empty">Loading…</div>'; return; }
@@ -167,14 +168,14 @@
     $('#adminMetrics').innerHTML = [['Live events', fmt(s.events), 'Currently on the map'], ['Connected viewers', fmt(s.clients), 'Active map sessions'], ['Queued items', fmt((s.mainQueue || 0) + (s.wideQueue || 0)), 'Awaiting processing'], ['Sources enabled', `${s.sources?.enabled || 0} / ${s.sources?.total || 0}`, 'Connected news feeds']].map(([label, value, hint]) => `<div class="metric"><span>${label}</span><strong>${value}</strong><small>${hint}</small></div>`).join('');
     const mode = s.triage.mode === 'claude' ? '<span class="pill ok">Claude</span>' : s.triage.mode === 'backoff' ? '<span class="pill warn">paused</span>' : '<span class="pill bad">keyword mode</span>';
     const modelGroups = new Map();
-    for (const [role, model] of [['Screen', s.stage1Model], ['Desk / trusted', s.model], ['Desk / wide net', s.deskModelWide], ['Ask', s.askModel]]) {
+    for (const [role, model] of [['Screen', s.stage1Model], ['Desk / trusted', s.model], ['Desk / wide net', s.deskModelWide]]) {
       if (!modelGroups.has(model)) modelGroups.set(model, []);
       modelGroups.get(model).push(role);
     }
     const models = [...modelGroups].map(([model, roles]) => {
       const v = pm[model];
       const usage = v ? `${fmt(v.calls)} calls / ${fmt(v.items)} items / ${fmt(v.inputTokens + v.cacheRead)} in / ${fmt(v.outputTokens)} out` : 'no pipeline calls yet';
-      return `<div class="r"><span class="pill">${esc(short(model) || 'Not configured')}</span><span class="n">${roles.map(esc).join(' / ')}</span><span class="d">${usage}${roles.includes('Ask') ? ` / ${fmt(stt.askCalls)} questions` : ''}</span></div>`;
+      return `<div class="r"><span class="pill">${esc(short(model) || 'Not configured')}</span><span class="n">${roles.map(esc).join(' / ')}</span><span class="d">${usage}</span></div>`;
     }).join('');
     const src = sources || [];
     const sum = s.sources || {};
@@ -211,6 +212,7 @@
         <details class="admin-more" data-detail="pipeline"><summary>Filtering &amp; processing details</summary>${kv([['Noise', fmt(stt.noise)], ['Repeats', fmt(stt.repeats)], ['Pre-filtered', fmt(stt.prefiltered)], ['Capped', fmt(stt.capped)], ['Attached', fmt(stt.attached)], ['Junk', fmt(stt.junk)], ['Merged', fmt(stt.merged)], ['Located', fmt(stt.located)]])}</details>
         <div class="sys-note">Queues: ${s.mainQueue} curated · ${s.wideQueue} wide net · ${s.candidates} shortlist. Min score ${s.minScore}.${s.triage.reason ? ` ${esc(s.triage.reason)}.` : ''}</div>
         ${stt.lastError ? `<div class="err-line">${esc(stt.lastError)}</div>` : ''}
+        ${s.triage.mode !== 'claude' && !/no API key/.test(s.triage.reason || '') ? `<div class="ai-resume" style="margin-top:8px;color:var(--muted);font-size:12px"><button class="btn sm" type="button" id="aiResume" ${resuming ? 'disabled' : ''}>${resuming ? 'Retrying…' : 'Retry now'}</button>${resumeNote ? ` ${esc(resumeNote)}` : ''}</div>` : ''}
       </div>
       <div class="card"><h4>Models<span class="r">${stt.apiCalls} calls · ${stt.apiErrors} errors</span></h4><div class="row-list">${models}</div>
         <div class="sys-note">Configured in <code>.env</code>; restart to apply.</div></div>
@@ -234,6 +236,14 @@
       $('#mfcUser')?.blur(); loadStatus(); setTimeout(loadStatus, 15_000); setTimeout(loadStatus, 40_000);
     };
     if ($('#mfcForm')) $('#mfcForm').onsubmit = (e) => { e.preventDefault(); figSend('/api/figures/settings', { user: $('#mfcUser').value.trim() }); };
+    if ($('#aiResume')) $('#aiResume').onclick = async () => {
+      resuming = true; resumeNote = ''; render();
+      try {
+        const r = await fetch('/api/admin/ai/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); const j = await r.json().catch(() => ({}));
+        resumeNote = !r.ok ? (j.error || 'That did not work.') : j.triage?.mode === 'claude' ? '' : `Still paused: ${j.lastError || j.triage?.reason || 'the API refused'}`;
+      } catch { resumeNote = 'Could not reach the server.'; }
+      resuming = false; await loadStatus(); render();
+    };
     if ($('#mfcRefresh')) $('#mfcRefresh').onclick = () => figSend('/api/figures/refresh', {});
     applyView();
     if (!srcDirty && $('#srcList')) return;

@@ -12,9 +12,9 @@ export const config = {
   bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
   anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
   apiKey: (process.env.ANTHROPIC_API_KEY || '').trim(),
-  // Protects the Ask console and the /admin page (pipeline, models, sources). Either a plain password, a scrypt hash
-  // made with `node scripts/hash-password.mjs` (so the secret is not in .env), or OAuth2 (Google / GitHub) with an
-  // allowlist of accounts. Nothing configured = Ask and /admin disabled.
+  // Protects the /admin page (pipeline, models, sources) and the signed-in add-ons. Either a plain password, a scrypt
+  // hash made with `node scripts/hash-password.mjs` (so the secret is not in .env), or OAuth2 (Google / GitHub) with an
+  // allowlist of accounts. Nothing configured = /admin disabled.
   adminPassword: (process.env.ADMIN_PASSWORD || '').trim(),
   adminPasswordHash: (process.env.ADMIN_PASSWORD_HASH || '').trim(),
   sessionSecret: (process.env.SESSION_SECRET || '').trim(),
@@ -28,9 +28,6 @@ export const config = {
     users: (process.env.ADMIN_USERS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
   },
   model: (process.env.TRIAGE_MODEL || 'claude-opus-5-5').trim(),
-  askModel: (process.env.ASK_MODEL || 'claude-opus-5-5').trim(),
-  // How many events (most severe first) the Ask console sends with a question; the main lever on its cost.
-  askMaxEvents: num(process.env.ASK_MAX_EVENTS, 180),
   // Two-stage triage. Stage 1 screens every headline on a cheap model (thinking off, tiny schema); only the shortlist
   // reaches the main model (TRIAGE_MODEL) for the full verdict, up to DESK_ITEMS_PER_HOUR (overflow is fully triaged on
   // the cheap model instead).
@@ -75,6 +72,19 @@ export const config = {
     flightsSeconds: num(process.env.FLIGHTS_SECONDS, process.env.OPENSKY_CLIENT_ID && process.env.OPENSKY_CLIENT_SECRET ? 90 : 900),
     milSeconds: num(process.env.MIL_SECONDS, 60),
     aisKey: (process.env.AISSTREAM_API_KEY || '').trim(),
+  },
+  // Context layers (see context.js): hazards, launches and chokepoints are always part of it; the heavier feeds can be
+  // switched off one by one. WALL_SOURCES hands the Stream Wall cameras near severe events and launch webcasts.
+  context: {
+    enabled: (process.env.CONTEXT ?? 'true') !== 'false',
+    fires: (process.env.CONTEXT_FIRES ?? 'true') !== 'false',
+    gnss: (process.env.CONTEXT_GPS ?? 'true') !== 'false',
+    cables: (process.env.CONTEXT_CABLES ?? 'true') !== 'false',
+    bases: (process.env.CONTEXT_BASES ?? 'true') !== 'false',
+    cameras: (process.env.CONTEXT_CAMERAS ?? 'true') !== 'false',
+    wallSources: (process.env.WALL_SOURCES ?? 'true') !== 'false',
+    wallCameras: Math.max(0, Math.min(8, Math.floor(num(process.env.WALL_CAMERAS, 2)))),
+    wallSeverity: Math.max(1, Math.min(5, Math.floor(num(process.env.WALL_CAMERA_SEVERITY, 4)))),
   },
   // Elections layer: calendar from Wikidata, refreshed every few hours; window of past/future days to keep.
   elections: {
@@ -137,6 +147,7 @@ export const config = {
     dir: (process.env.DESKTOP_DIR || '').trim(),
     python: (process.env.DESKTOP_PYTHON || 'pythonw').trim(),
     wallPort: num(process.env.STREAMWALL_PORT, 8791),
+    marketPort: num(process.env.MARKETWALL_PORT, 8792),
     pickStreams: (process.env.STREAMWALL_AI ?? 'true') !== 'false',
     pickModel: (process.env.STREAMWALL_MODEL || process.env.STAGE1_MODEL || 'claude-haiku-5-5').trim(),
   },
@@ -150,6 +161,16 @@ export const config = {
     page: /^https?:\/\/[^\s"'<>]+$/.test((process.env.NETGUARD_PAGE || '').trim()) ? process.env.NETGUARD_PAGE.trim() : 'https://firewall/',
     task: (process.env.NETGUARD_TASK || 'NewsMap NetGuard').trim().replace(/[^\w .-]/g, ''),
     autostart: (process.env.NETGUARD_AUTOSTART ?? 'true') !== 'false',
+  },
+  // Nova, the AI companion (a separate program, see nova.js). NOVA_DIR is her folder (the one holding app/server.py
+  // and run.bat); empty, or NOVA_AUTOSTART=false, and NewsMap leaves her alone. NOVA_PYTHON defaults to the
+  // environment her run.bat installs. She stops when NewsMap stops. NOVA_SHOW=false starts her without opening her
+  // page (in the Market Wall window, or else a browser tab).
+  nova: {
+    enabled: (process.env.NOVA_AUTOSTART ?? 'true') !== 'false' && Boolean((process.env.NOVA_DIR || '').trim()),
+    dir: (process.env.NOVA_DIR || '').trim(),
+    python: (process.env.NOVA_PYTHON || '').trim(),
+    show: (process.env.NOVA_SHOW ?? 'true') !== 'false',
   },
   userAgent: 'NewsMap/0.1 (personal live news map; contact: local)',
 };

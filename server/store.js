@@ -1,12 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { readSeen, writeSeen, seenLine } from './seen.js';
 import { DATA_DIR, config } from './config.js';
-import { tokens, jaccard, hoursAgo, haversineKm } from './util.js';
+import { tokens, tokensOf, jaccard, hoursAgo, haversineKm } from './util.js';
 import { translate } from './translate.js';
 
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const ARCHIVE_DIR = path.join(DATA_DIR, 'archive');
+
+// ---- Seen ids ----
+// Over a million ids (every feed item of the last six days). They used to be saved with the rest of the state every
+// 30 s: a 90 MB file rebuilt in memory each time, which froze the server for a moment and now and then pushed the
+// heap to the restart limit. They live in their own file now: new ids are appended, and the whole file is rewritten
+// in small pieces at startup and once a day. One id per line: "<id> <time in base 36>".
+const SEEN_FILE = path.join(DATA_DIR, 'seen.txt');
 
 // Events that age out of the live store are appended to data/archive/YYYY-MM-DD.jsonl (the day they started), so the
 // map can search past days and a pin's link keeps working. One line per event, trimmed to what the page shows.
@@ -68,6 +76,9 @@ class Store extends EventEmitter {
     super();
     this.events = new Map();     // eventId -> event
     this.seen = new Map();       // itemId -> ts (dedupe)
+    this.seenNew = [];           // ids not yet appended to the seen file
+    this.seenFile = false;       // false until the seen file is known good; until then ids stay in state.json
+    this.seenCompactedAt = 0;
     this.queue = [];             // curated / trusted items waiting for triage (main model)
     this.wideQueue = [];         // wide-net items (tier 3/4, trust 1) waiting for stage 1 (pre-filtered, capped)
     this.candidates = [];        // items that passed stage 1, waiting for the desk (stage 2)
@@ -95,7 +106,8 @@ class Store extends EventEmitter {
         }
         this.events.set(e.id, e);
       }
-      for (const [k, v] of s.seen || []) this.seen.set(k, v);
+      // Ids from the seen file; a state file from before that file existed still carries them.
+      if (!readSeen(SEEN_FILE, this.seen)) for (const [k, v] of s.seen || []) this.seen.set(k, v);
       // Per-source yield counters (items sent on, items that became or joined an event) survive restarts; the poll
       // state does not, so a feed starts "pending" again but keeps its record.
       for (const [id, h] of s.sourceHealth || []) this.sourceHealth.set(id, { ok: 0, fail: 0, items: h.items || 0, shown: h.shown || 0 });
@@ -108,15 +120,34 @@ class Store extends EventEmitter {
       for (const e of this.recentEvents(24, 400)) this.translateEvent(e);
     } catch { /* fresh start */ }
     this.prune();
+    this.compactSeen();
+  }
+
+  // Rewrites the seen file from memory: drops expired ids and folds in everything appended since.
+  compactSeen() {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      writeSeen(SEEN_FILE, this.seen);
+      // The first time, state.json still holds the old copy: save it again without.
+      if (!this.seenFile) this.dirty = true;
+      this.seenFile = true; this.seenNew = []; this.seenCompactedAt = Date.now();
+    } catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
   }
 
   flush() {
+    if (this.seenNew.length) {
+      if (!this.seenFile) this.compactSeen();
+      else {
+        try { fs.appendFileSync(SEEN_FILE, this.seenNew.map((id) => seenLine(id, this.seen.get(id) || Date.now())).join('')); this.seenNew = []; }
+        catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
+      }
+    }
     if (!this.dirty) return;
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = `${STATE_FILE}.${process.pid}.tmp`;
     const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], seen: [...this.seen.entries()], queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
+      fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], ...(this.seenFile ? {} : { seen: [...this.seen.entries()] }), queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
       fs.renameSync(tmp, STATE_FILE);
       this.dirty = false;
     } catch (e) {
@@ -132,6 +163,7 @@ class Store extends EventEmitter {
     if (gone.length) archive(gone);
     const seenCutoff = hoursAgo(config.maxAgeHours * 2);
     for (const [id, ts] of this.seen) if (ts < seenCutoff) this.seen.delete(id);
+    if (this.seenCompactedAt && Date.now() - this.seenCompactedAt > 24 * 3600_000) this.compactSeen();
   }
 
   // Yield bookkeeping per source: `items` = items that entered the queues, `shown` = items that became an event or
@@ -144,7 +176,7 @@ class Store extends EventEmitter {
   }
 
   hasSeen(id) { return this.seen.has(id); }
-  markSeen(id) { this.seen.set(id, Date.now()); this.dirty = true; }
+  markSeen(id) { this.seen.set(id, Date.now()); this.seenNew.push(id); }
 
   enqueue(item) {
     item.qAt = Date.now();
@@ -172,8 +204,8 @@ class Store extends EventEmitter {
     if (t.size < 3) return null;
     let best = null, bestScore = 0;
     for (const e of this.recentEvents(hours, 400)) {
-      let s = jaccard(t, tokens(e.headline));
-      for (const src of e.sources) s = Math.max(s, jaccard(t, tokens(src.title)));
+      let s = jaccard(t, tokensOf(e.headline));
+      for (const src of e.sources) s = Math.max(s, jaccard(t, tokensOf(src.title)));
       if (s > bestScore) { bestScore = s; best = e; }
     }
     return bestScore >= threshold ? best : null;

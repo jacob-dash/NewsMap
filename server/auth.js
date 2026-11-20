@@ -1,4 +1,4 @@
-// Access control for the Ask console and the /admin page.
+// Access control for the /admin page and the signed-in add-ons.
 //
 // Three ways in, all configured in .env:
 //   - ADMIN_PASSWORD        a shared password (quick start)

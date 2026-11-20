@@ -1,6 +1,7 @@
 /* Desktop: the helpers that live in DESKTOP_DIR on this PC. The monitor button sits in the anime bar before the
    firewall shield and only exists for a signed-in user. One tab holds the Stream Wall's own control page (served
-   under /streamwall), the other lists the window tools with a start/stop button each. */
+   under /streamwall), one the Market Wall's (under /marketwall), and one lists the window tools with a start/stop
+   button each. */
 (() => {
   const NM = window.NewsMap; if (!NM) return;
   const { $, esc } = NM;
@@ -8,7 +9,9 @@
   let authed = false, data = null, timer = null, tab = 'wall', busy = '', shown = '';
   const CLOSE = '<button type="button" class="an-chip an-icon close" data-act="close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
   const isOpen = () => !modal.classList.contains('hidden');
-  const wallTool = () => data?.tools?.find((t) => t.id === 'stream-wall');
+  // Tabs that hold another program's own control page: [tool id in desktop-tools.json, label, where it is served].
+  const PAGES = { wall: ['stream-wall', 'Stream Wall', '/streamwall/'], market: ['market-wall', 'Market Wall', '/marketwall/'] };
+  const pageTool = () => data?.tools?.find((t) => t.id === PAGES[tab]?.[0]);
 
   function note() {
     const p = data?.picker;
@@ -19,11 +22,11 @@
   function body() {
     if (!data) return '<div class="dk-empty">Loading…</div>';
     if (data.error) return `<div class="dk-empty">${esc(data.error)}</div>`;
-    if (tab === 'wall') {
-      const w = wallTool();
-      if (!w) return '<div class="dk-empty">The Stream Wall is not listed in desktop-tools.json.</div>';
-      if (!w.running) return `<div class="dk-empty"><span>The Stream Wall is not running.</span><button type="button" class="btn primary" data-start="stream-wall"${busy ? ' disabled' : ''}>Start the Stream Wall</button></div>`;
-      return '<iframe class="dk-frame" src="/streamwall/" title="Stream Wall control"></iframe>';
+    if (PAGES[tab]) {
+      const [id, label, src] = PAGES[tab], w = pageTool();
+      if (!w) return `<div class="dk-empty">The ${label} is not listed in desktop-tools.json.</div>`;
+      if (!w.running) return `<div class="dk-empty"><span>The ${label} is not running.</span><button type="button" class="btn primary" data-start="${id}"${busy ? ' disabled' : ''}>Start the ${label}</button></div>`;
+      return `<iframe class="dk-frame" src="${src}" title="${label} control"></iframe>`;
     }
     return `<ul class="dk-list">${data.tools.map((t) => {
       const action = t.once ? ['start', 'Run'] : t.running ? (t.canStop ? ['stop', 'Stop'] : null) : ['start', 'Start'];
@@ -33,11 +36,11 @@
   function paint() {
     btn.classList.toggle('hidden', !(authed && data?.enabled));
     if (!isOpen()) return;
-    // The wall tab is a live frame: rebuild the card only when what it shows really changes.
-    const key = JSON.stringify([tab, busy, data?.error, data?.picker, tab === 'wall' ? wallTool()?.running : data?.tools]);
+    // A page tab is a live frame: rebuild the card only when what it shows really changes.
+    const key = JSON.stringify([tab, busy, data?.error, tab === 'wall' ? data?.picker : null, PAGES[tab] ? pageTool()?.running : data?.tools]);
     if (key === shown) return;
     shown = key;
-    const tabs = [['wall', 'Stream Wall'], ['tools', 'Window tools']].map(([id, label]) => `<button type="button" data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`).join('');
+    const tabs = [['wall', 'Stream Wall'], ['market', 'Markets'], ['tools', 'Window tools']].map(([id, label]) => `<button type="button" data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`).join('');
     card.innerHTML = `${CLOSE}<div class="dk-hd"><h3>Desktop</h3><nav class="dk-tabs">${tabs}</nav>${tab === 'wall' ? note() : ''}</div>${body()}`;
   }
   async function refresh() {

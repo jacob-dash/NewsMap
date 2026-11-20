@@ -1,4 +1,4 @@
-/* NewsMap front-end: Leaflet dark map + SSE live feed + "Ask the desk" console. No build step. */
+/* NewsMap front-end: Leaflet dark map + SSE live feed. No build step. */
 (() => {
   const CATS = ['conflict', 'terror', 'disaster', 'accident', 'unrest', 'politics', 'security', 'crime', 'health', 'economy', 'other'];
   const CAT_LABEL = { conflict: 'Conflict', terror: 'Terror', disaster: 'Disaster', accident: 'Accident', unrest: 'Unrest', politics: 'Politics', security: 'Security', crime: 'Crime', health: 'Health', economy: 'Economy', other: 'Other' };
@@ -422,9 +422,14 @@
   let es = null, lastBeat = Date.now(), retryMs = 2000, retryTimer = 0, needSync = false, syncing = false, syncTimer = 0, build = null, staleBuild = false;
   // Catch up after a gap: the events, then the sign-in state, then the add-on modules (they listen for nm:live).
   // Keeps trying until it works; a gateway check in the way is noticed by getJSON, which reloads the page.
+  // Tells the signed-in add-ons (notes, firewall, desktop, vault) whether the session still holds. A failed check
+  // changes nothing: being offline is not being signed out.
+  async function announceAuth() {
+    try { const r = await fetch('/api/me'); if (!r.ok) return; const s = await r.json(); document.dispatchEvent(new CustomEvent('nm:auth', { detail: { authed: Boolean(s.authed) } })); } catch { /* offline */ }
+  }
   function resync() {
     clearTimeout(syncTimer); if (syncing) return; syncing = true;
-    loadEvents({ prune: !state.archive }).then(() => { syncing = false; if (authState) checkAuth(); document.dispatchEvent(new CustomEvent('nm:live')); })
+    loadEvents({ prune: !state.archive }).then(() => { syncing = false; announceAuth(); document.dispatchEvent(new CustomEvent('nm:live')); })
       .catch(() => { syncing = false; syncTimer = setTimeout(resync, 5000); });
   }
   function connect() {
@@ -446,7 +451,7 @@
   // The server sends a status line every 5 s. Silence means the connection died without saying so (sleep, a network change).
   setInterval(() => { if (es && Date.now() - lastBeat > 40_000) { needSync = true; connect(); } }, 10_000);
   // A newer page is on the server: load it once nothing is open or being typed.
-  const idle = () => !document.querySelector('.an-modal:not(.hidden)') && con.classList.contains('hidden') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  const idle = () => !document.querySelector('.an-modal:not(.hidden)') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   setInterval(() => { if (staleBuild && idle()) reloadOnce(); }, 4000);
 
   function renderStatus(s) {
@@ -471,117 +476,11 @@
   $('#newBanner').onclick = () => { feedList.scrollTo({ top: 0, behavior: 'smooth' }); releaseHeld(); };
   feedList.addEventListener('scroll', () => { if (!isScrolled() && held.size) releaseHeld(); }, { passive: true });
 
-  // ---- Ask the desk ----
-  const con = $('#console'), conLog = $('#conLog'), conText = $('#conText'), conSend = $('#conSend');
-  const history = [];
-  let asking = false;
-  // The console is behind a login (ADMIN_PASSWORD in .env) because every question spends tokens.
-  let authState = null, pendingQ = null;
-  const gateCaptcha = window.NewsCaptcha($('#gateForm'));
-  async function checkAuth() { try { authState = await (await fetch('/api/me')).json(); } catch { authState = { enabled: false, authed: false }; } renderGate(); }
-  const OAUTH_ICON = {
-    google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.4z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.4 14a6 6 0 0 1 0-3.9V7.5H3.1a10 10 0 0 0 0 9z"/><path fill="#EA4335" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5L6.4 10C7.2 7.8 9.4 6 12 6z"/></svg>',
-    github: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8a10.2 10.2 0 0 0-3.2 19.9c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.6 1 1.6 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.3-.3-4.7-1.1-4.7-5a4 4 0 0 1 1-2.8c-.1-.2-.5-1.3.1-2.7 0 0 .9-.3 2.8 1a9.7 9.7 0 0 1 5.2 0c1.9-1.3 2.8-1 2.8-1 .6 1.4.2 2.5.1 2.7a4 4 0 0 1 1 2.8c0 3.9-2.4 4.7-4.7 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8z"/></svg>',
-  };
-  const oauthButtons = (providers, next) => providers.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent(next)}">${OAUTH_ICON[p] || ''}<span>Continue with ${p === 'google' ? 'Google' : 'GitHub'}</span></a>`).join('');
-  function renderGate() {
-    if (!authState) return;
-    document.dispatchEvent(new CustomEvent('nm:auth', { detail: { authed: Boolean(authState.authed) } }));
-    const gate = $('#conGate'), form = $('#conForm'), prov = authState.providers || [];
-    $('#conOut').classList.toggle('hidden', !authState.authed);
-    con.classList.toggle('gated', !authState.authed);
-    if (authState.authed) {
-      gate.classList.add('hidden'); form.classList.remove('hidden'); conText.focus();
-      if (pendingQ) { const q = pendingQ; pendingQ = null; ask(q); }
-    } else {
-      gate.classList.remove('hidden'); form.classList.add('hidden');
-      $('#gateOauth').innerHTML = oauthButtons(prov, '/#ask');
-      $('#gateForm').classList.toggle('hidden', !authState.password);
-      if (authState.password) gateCaptcha.ensure();
-      $('#gateOr').classList.toggle('hidden', !(prov.length && authState.password));
-      $('#gateNote').textContent = authState.enabled ? (pendingQ ? 'Sign in to send that question.' : '') : 'Set ADMIN_PASSWORD or an OAuth client in .env and restart to enable Ask.';
-      if (authState.password && !mq.matches) $('#gatePw').focus();
-    }
-  }
-  $('#conOut').onclick = async () => {
-    try {
-      const r = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (!r.ok) throw new Error('Sign-out failed');
-      authState = { ...authState, authed: false, user: null }; renderGate();
-    } catch { $('#conSub').textContent = 'Could not sign out. Please try again.'; }
-  };
-  // Coming back from an OAuth redirect lands on /#ask: open the console straight away.
-  if (location.hash === '#ask') { history.replaceState(null, '', location.pathname); setTimeout(openConsole, 0); }
-  $('#gateForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const err = $('#gateErr'); err.textContent = '';
-    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#gatePw').value, ...gateCaptcha.value() }) });
-    if (r.ok) { $('#gatePw').value = ''; authState = { enabled: true, authed: true }; renderGate(); }
-    else { const j = await r.json().catch(() => ({})); err.textContent = j.error || 'Login failed'; await gateCaptcha.refresh(); }
-  };
-  function openConsole() { con.classList.remove('hidden'); $('#askBtn').classList.add('on'); updateConSub(); if (!authState) checkAuth(); else renderGate(); }
-  function closeConsole() { con.classList.add('hidden'); $('#askBtn').classList.remove('on'); }
-  function updateConSub() { $('#conSub').textContent = `${sorted().length} events · last ${state.hours}h`; }
-  $('#askBtn').onclick = () => con.classList.contains('hidden') ? openConsole() : closeConsole();
-  $('#conClose').onclick = closeConsole;
-  $('#conClear').onclick = () => { history.length = 0; conLog.querySelectorAll('.msg').forEach((m) => m.remove()); conLog.querySelector('.con-intro')?.classList.remove('hidden'); $('#conClear').classList.add('hidden'); };
-  $('#conClear').classList.add('hidden');
-  document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); openConsole(); }
-    if (e.key === 'Escape' && !con.classList.contains('hidden')) closeConsole();
-  });
-  conLog.addEventListener('click', (e) => { const b = e.target.closest('[data-q]'); if (b) ask(b.dataset.q); });
-  conText.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#conForm').requestSubmit(); } });
-  conText.addEventListener('input', () => { conText.style.height = 'auto'; conText.style.height = Math.min(140, conText.scrollHeight) + 'px'; });
-  $('#conForm').onsubmit = (e) => { e.preventDefault(); const q = conText.value.trim(); if (q) { conText.value = ''; conText.style.height = 'auto'; ask(q); } };
-
-  function addMsg(role, html) {
-    conLog.querySelector('.con-intro')?.classList.add('hidden'); $('#conClear').classList.remove('hidden');
-    const el = document.createElement('div'); el.className = `msg ${role}`; el.innerHTML = html;
-    conLog.appendChild(el); conLog.scrollTop = conLog.scrollHeight; return el;
-  }
-  async function ask(q) {
-    if (asking) return;
-    asking = true; conSend.disabled = true;
-    history.push({ role: 'user', content: q });
-    addMsg('user', esc(q));
-    const el = addMsg('assistant', `<div class="wait"><span class="cursor"></span>Reading ${sorted().length} events…</div>`);
-    let text = '', trailer = null;
-    try {
-      const r = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: history, hours: state.hours }) });
-      if (r.status === 401) { authState = null; pendingQ = q; el.remove(); history.pop(); asking = false; conSend.disabled = false; await checkAuth(); return; }
-      if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
-      const reader = r.body.getReader(), dec = new TextDecoder();
-      for (;;) {
-        const { value, done } = await reader.read(); if (done) break;
-        text += dec.decode(value, { stream: true });
-        // The server ends with a record separator and a JSON trailer (what the answer cost).
-        const rs = text.indexOf('\u001e');
-        if (rs >= 0) { try { trailer = JSON.parse(text.slice(rs + 1)); } catch { /* partial */ } text = text.slice(0, rs); }
-        el.innerHTML = md(text) + '<span class="cursor"></span>';
-        if (conLog.scrollHeight - conLog.scrollTop - conLog.clientHeight < 120) conLog.scrollTop = conLog.scrollHeight;
-      }
-      el.innerHTML = md(text) + answerFoot(trailer);
-      el.querySelector('[data-copy]')?.addEventListener('click', (e) => { navigator.clipboard?.writeText(text).then(() => { e.target.textContent = 'copied'; setTimeout(() => { e.target.textContent = 'copy'; }, 1500); }); });
-      history.push({ role: 'assistant', content: text });
-    } catch (err) {
-      el.innerHTML = md(text) + `<div class="err">Request failed: ${esc(err.message)}</div>`;
-      history.pop();
-    } finally { asking = false; conSend.disabled = false; conText.focus(); }
-  }
-  // Footer under an answer: model, tokens, estimated cost, time, copy.
-  function answerFoot(t) {
-    if (!t) return '';
-    const name = String(t.model || '').replace('claude-', '').replace(/-(\d)-(\d)$/, ' $1.$2');
-    const tok = (t.in || 0) + (t.read || 0) + (t.write || 0);
-    const cost = t.cost == null ? '' : t.cost < 0.005 ? '<$0.01' : `$${t.cost.toFixed(2)}`;
-    const cached = t.read ? ` (${Math.round(100 * t.read / tok)}% cached)` : '';
-    return `<div class="foot"><span>${esc(name)}</span><span>${esc(fmt(tok))} in${cached} · ${esc(fmt(t.out || 0))} out${cost ? ` · ~${cost}` : ''}</span><span>${(t.ms / 1000).toFixed(1)} s</span><button class="link" data-copy>copy</button></div>`;
-  }
-  // Minimal, safe markdown: headers, bold, italics, inline code, bullet and numbered lists, paragraphs.
+  // Minimal, safe markdown for the morning brief: headers, bold, italics, inline code, bullet and numbered lists, paragraphs.
   function md(src) {
     const lines = esc(src).split('\n'); const out = []; let inList = null;
-    const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s(])\*([^*\n]+?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s(])\*([^*\n]+?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     const close = () => { if (inList) { out.push(`</${inList}>`); inList = null; } };
     for (const raw of lines) {
       const l = raw.trimEnd();
@@ -604,7 +503,7 @@
   function placeStr(ev) { const parts = [ev.place, ev.country && ev.country !== ev.place ? ev.country : '']; const s = parts.filter(Boolean).join(', '); return s || (ev.precision === 'global' ? 'Global' : 'Location unknown'); }
 
   // Refresh relative times, freshness pulses, and time-window expiry every 30 s.
-  setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); if (!con.classList.contains('hidden')) updateConSub(); }, 30_000);
+  setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); }, 30_000);
 
 
   // ---- Saved places: a named map view; while one is active the feed lists only what happened inside it ----
@@ -703,5 +602,5 @@
 
   loadEvents().catch((e) => { console.error(e); resync(); }).then(connect).then(openLinked);
   // Small surface for add-on modules (traffic.js).
-  window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); }, askDesk: (q) => { openConsole(); if (authState?.authed) ask(q); else { pendingQ = q; renderGate(); } } };
+  window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
 })();

@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { config } from './config.js';
+import { collectBrowserLinks } from './browserlinks.js';
 
 const PREFIX = '/vault';
 const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
@@ -86,4 +87,40 @@ export function proxyVault(req, res) {
   });
   res.on('close', () => up.destroy());
   up.end(body || undefined);
+}
+
+// ---- the plus button: what the browsers on this PC hold that the vault does not have yet ----
+const engine = (method, pathname, body) => new Promise((resolve, reject) => {
+  const data = body ? Buffer.from(JSON.stringify(body)) : null;
+  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1' };
+  if (data) { headers['content-type'] = 'application/json'; headers['content-length'] = data.length; }
+  const req = http.request({ host: '127.0.0.1', port: config.vault.port, method, path: pathname, headers, timeout: 20_000 }, (r) => {
+    const parts = []; r.on('data', (c) => parts.push(c));
+    r.on('end', () => { try { const j = JSON.parse(Buffer.concat(parts).toString('utf8')); if (r.statusCode === 200) resolve(j); else reject(new Error(j.error || `vault answered ${r.statusCode}`)); } catch { reject(new Error('The vault gave an unreadable answer')); } });
+  });
+  req.on('timeout', () => req.destroy(new Error('The vault did not answer')));
+  req.on('error', () => reject(new Error('The vault is not running')));
+  req.end(data || undefined);
+});
+const chunks = (list, n) => { const out = []; for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); return out; };
+
+export async function browserFinds() {
+  const found = collectBrowserLinks();
+  const fresh = { galleries: [], videos: [] };
+  for (const ids of chunks(found.galleries, 200)) {
+    const have = (await engine('GET', `/api/status?g=${ids.join(',')}`)).galleries || {};
+    for (const id of ids) if (!have[id]) fresh.galleries.push(id);
+  }
+  for (const url of found.videos) if (!(await engine('GET', `/api/status?u=${encodeURIComponent(url)}`)).video) fresh.videos.push(url);
+  return { browsers: found.browsers.filter((b) => b.galleries || b.videos), found: { galleries: found.galleries.length, videos: found.videos.length }, fresh };
+}
+export async function addBrowserFinds() {
+  const { fresh } = await browserFinds();
+  let queued = 0;
+  for (const part of chunks([...fresh.galleries.map((id) => `https://nhentai.net/g/${id}/`), ...fresh.videos], 80)) {
+    const r = await engine('POST', '/api/save', { input: part.join('\n') });
+    queued += (r.saved || []).filter((x) => x.kind !== 'unknown').length;
+  }
+  console.log(`[vault] queued ${queued} link(s) found in browsers (${fresh.galleries.length} galleries, ${fresh.videos.length} videos)`);
+  return { queued, galleries: fresh.galleries.length, videos: fresh.videos.length };
 }

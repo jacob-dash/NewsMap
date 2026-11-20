@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { config, DATA_DIR } from './config.js';
 import { store, searchArchive } from './store.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
-import { startTriage, triageStatus, CATEGORIES } from './triage.js';
-import { streamAnswer } from './ask.js';
+import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
+import { resumeTranslate } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
@@ -28,6 +28,10 @@ import { startNetguard, netguardStatus } from './netguard.js';
 import { vaultRoutes } from './routes/vault.js';
 import { startDesktop, desktopStatus } from './desktop.js';
 import { desktopRoutes } from './routes/desktop.js';
+import { startContext, contextStatus } from './context.js';
+import { startWallFeed, wallFeedStatus } from './wallfeed.js';
+import { startNova, novaStatus } from './nova.js';
+import { startMuteKey } from './mutekey.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -77,6 +81,8 @@ app.post('/api/login', rateLimit('login', 10, 10 * 60_000), login);
 app.post('/api/logout', logout);
 app.get('/api/me', me);
 app.post('/api/admin/password', requireAuth, changePassword);
+// "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
+app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
 // Rendering benchmark results from public/perf.js (open /?perf=1 in the browser under test).
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { fs.promises.writeFile(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
 animeRoutes(app); // before /auth/:provider, which would otherwise claim /auth/anilist
@@ -129,9 +135,9 @@ setInterval(() => { for (const res of clients) writeClient(res, ': ping\n\n'); }
 
 function statusPayload() {
   return {
-    now: new Date().toISOString(), triage: triageStatus(), model: config.model, askModel: config.askModel, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
+    now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
   };
 }
@@ -159,17 +165,6 @@ app.get('/api/sources', requireAuth, (_req, res) => res.json(getSources()));
 app.post('/api/sources/:id/enabled', requireAuth, (req, res) => { setSourceEnabled(req.params.id, Boolean(req.body?.enabled)); res.json({ ok: true }); });
 app.post('/api/sources/:id/retry', requireAuth, (req, res) => res.json({ ok: retrySource(req.params.id) }));
 
-// Ask the desk: streams a plain-text answer grounded in the current events. Login required (it spends tokens).
-app.post('/api/ask', requireAuth, rateLimit('ask', 6), async (req, res) => {
-  const b = req.body || {};
-  const history = Array.isArray(b.messages) ? b.messages.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim()).map((m) => ({ role: m.role, content: m.content.slice(0, 4000) })) : [];
-  if (!history.length || history[history.length - 1].role !== 'user') return res.status(400).json({ error: 'messages must end with a user message' });
-  const hours = Math.min(config.maxAgeHours, Math.max(1, Number(b.hours) || 24));
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
-  await streamAnswer({ history, hours }, res);
-  res.end();
-});
-
 app.delete('/api/events/:id', requireAuth, (req, res) => {
   const ok = store.events.delete(req.params.id);
   if (ok) { store.dirty = true; broadcast('event.remove', { id: req.params.id }); }
@@ -191,6 +186,10 @@ startFigures();
 startVault();
 startNetguard();
 startDesktop();
+startContext();
+startWallFeed();
+startNova();
+startMuteKey();
 startUsageLog();
 startMemoryGuard(() => store.flush());
 const server = app.listen(config.port, config.bindHost, () => {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { config, DATA_DIR } from './config.js';
 import { store } from './store.js';
-import { buildContext } from './ask.js';
+import { countryName } from './gazetteer.js';
 import { record as recordLedger } from './usage.js';
 
 const FILE = path.join(DATA_DIR, 'digest.json');
@@ -22,6 +22,37 @@ let digest = null;
 try { digest = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* none yet */ }
 let running = null, lastError = null, lastTry = 0;
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const fmtTime = (iso) => `${iso.slice(5, 16).replace('T', ' ')}Z`; // MM-DD HH:MM
+
+// One compact line per event. Detail is spent where it matters: summaries only from severity 3 up (full at 4+),
+// the latest update headline only at 4+, at most three source names with official channels always tagged.
+function eventLine(e) {
+  const place = [e.place, e.countryCode ? countryName(e.countryCode) : e.country].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(', ') || (e.precision === 'global' ? 'global' : 'place unknown');
+  // Sources: one independent outlet by name, plus up to two official channels (name and tag), newest first.
+  const seen = new Set(); const names = []; let plain = null, official = 0;
+  for (const s of e.sources.slice().reverse()) {
+    const name = String(s.name).replace(/\s*\(via Google News\)/, '');
+    if (seen.has(name)) continue; seen.add(name);
+    if (s.kind) { if (official++ < 2) names.push(`${name} [${s.kind}${s.country ? ' ' + s.country : ''}]`); }
+    else if (!plain || (plain.startsWith('Google News') && !name.startsWith('Google News'))) plain = name; // a named outlet beats a Google News edition
+  }
+  if (plain) names.unshift(plain);
+  const srcs = `${e.sourceCount} src${names.length ? ` (${names.join('; ')})` : ''}`;
+  const cut = (t, n) => (t.length > n ? `${t.slice(0, n).replace(/\s+\S*$/, '')}…` : t);
+  const sum = e.severity >= 4 ? e.summary || '' : e.severity === 3 ? cut(e.summary || '', 110) : '';
+  const latest = e.severity >= 4 && e.updates.length ? ` | +${e.updates.length} upd, latest: ${e.updates[e.updates.length - 1].headline}` : e.updates.length ? ` | +${e.updates.length} upd` : '';
+  return `- ${fmtTime(e.lastUpdate)} ${e.category} sev${e.severity} ${e.status} · ${place} · ${srcs}\n  ${e.headline}${sum ? ` — ${sum}` : ''}${latest}`;
+}
+
+// The event block the brief is written from: the `limit` most severe events of the window, newest first.
+function buildContext(hours, limit) {
+  const events = store.listEvents(hours)
+    .sort((a, b) => (b.severity - a.severity) || (Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate)))
+    .slice(0, limit)
+    .sort((a, b) => Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate));
+  return { count: events.length, text: `WINDOW: last ${hours} hours · ${events.length} events (most recent first; severity 1-5; times are UTC month-day hour:minute; "N src" = source count; [tags] mark official channels)\n\nEVENT DATA:\n${events.map(eventLine).join('\n') || '(no events in this window)'}` };
+}
 
 export function getDigest() { return { enabled: config.digest.enabled && Boolean(config.apiKey), hour: config.digest.hour, digest, error: lastError }; }
 

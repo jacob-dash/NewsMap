@@ -47,6 +47,16 @@ export function tokens(s) {
 }
 const STOP = new Set('the and for with from that this are was were has have had been will into over after says said after amid live latest news update breaking video watch photos'.split(' '));
 
+// The same token set, remembered per string. The duplicate check compares every queued title with every headline and
+// source title on the map; re-splitting those each time froze the server for minutes on a long backlog. Read-only.
+const tokenMemo = new Map();
+export function tokensOf(s) {
+  const key = String(s || '');
+  let t = tokenMemo.get(key);
+  if (!t) { if (tokenMemo.size >= 40_000) tokenMemo.clear(); t = tokens(key); tokenMemo.set(key, t); }
+  return t;
+}
+
 export function jaccard(a, b) {
   if (!a.size || !b.size) return 0;
   let inter = 0;

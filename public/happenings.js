@@ -3,7 +3,7 @@
    no Claude tokens). */
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
-  const { map, $, esc, ls, askDesk } = NM;
+  const { map, $, esc, ls } = NM;
   const F = 'fill="currentColor"';
   const KINDS = {
     music: ['Music', '#d97757', `<path ${F} d="M10 3v12.2a3.5 3.5 0 1 0 2 3.2V8.3l7-1.8V3z"/>`],
@@ -59,14 +59,13 @@
 
   // ---- Popups ----
   const row = (e) => `<div><span class="t">${esc(when(e, true))}</span><span><span class="n"><i style="--k:${col(e.kind)}"></i>${esc(e.nameEn || e.name)}</span><span class="v">${esc([e.venue, e.genre].filter(Boolean).join(' · '))}</span></span></div>`;
-  const askQ = (c) => `What is on the map around ${cityName(c)} right now? Anything (security, unrest, strikes, weather, transport) that could affect going out there tonight?`;
   function cityPopup(c, full) {
     const kinds = Object.entries(c.kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span style="--c:${col(k)}">${lbl(k)} ${n}</span>`).join('');
     const list = full ? full.events : c.top;
     return `<div class="pop hpop" data-key="${esc(c.key)}"><h3>${esc(cityName(c))}</h3><div class="meta"><b>${c.n} happening${c.n === 1 ? '' : 's'}</b> today and tonight</div>
       <div class="hk">${kinds}</div><div class="hl">${list.map(row).join('')}</div>
       ${!full && c.n > c.top.length ? `<button class="link" data-hall="${esc(c.key)}" style="margin-top:8px">Show all ${c.n}</button>` : full && full.total > full.events.length ? `<div class="meta" style="margin-top:6px">First ${full.events.length} of ${full.total}</div>` : ''}
-      <div class="acts"><button class="btn sm" data-hzoom="${c.lat},${c.lon}">Venues</button><button class="btn primary sm" data-hask="${esc(askQ(c))}">Ask the desk</button></div></div>`;
+      <div class="acts"><button class="btn sm" data-hzoom="${c.lat},${c.lon}">Venues</button></div></div>`;
   }
   function eventPopup(e) {
     const c = { city: e.city, country: e.country, cc: e.cc };
@@ -76,12 +75,11 @@
       ${e.artists ? `<div class="meta">${esc(e.artists)}</div>` : ''}
       <div class="meta">${esc([e.venue, cityName(c)].filter(Boolean).join(' · '))}${e.approx ? ' <span class="dim">· approx. location</span>' : ''}</div>
       <div class="meta"><b>${esc(when(e))}</b>${e.price ? ` · ${esc(e.price)}` : ''}${e.going ? ` · ${e.going} going` : ''}${over(e) ? ' · started' : ''}</div>
-      <div class="acts">${e.url ? `<a class="btn sm" href="${esc(e.url)}" target="_blank" rel="noopener">${link} ↗</a>` : ''}<button class="btn primary sm" data-hask="${esc(askQ(c))}">Ask the desk</button></div></div>`;
+      ${e.url ? `<div class="acts"><a class="btn sm" href="${esc(e.url)}" target="_blank" rel="noopener">${link} ↗</a></div>` : ''}</div>`;
   }
   document.addEventListener('click', async (x) => {
-    const ask = x.target.closest('.hpop [data-hask]'), zoom = x.target.closest('.hpop [data-hzoom]'), all = x.target.closest('.hpop [data-hall]');
-    if (ask) { x.preventDefault(); askDesk(ask.dataset.hask); }
-    else if (zoom) { x.preventDefault(); const [lat, lon] = zoom.dataset.hzoom.split(',').map(Number); map.closePopup(); map.flyTo([lat, lon], Math.max(10, map.getZoom()), { duration: .8 }); }
+    const zoom = x.target.closest('.hpop [data-hzoom]'), all = x.target.closest('.hpop [data-hall]');
+    if (zoom) { x.preventDefault(); const [lat, lon] = zoom.dataset.hzoom.split(',').map(Number); map.closePopup(); map.flyTo([lat, lon], Math.max(10, map.getZoom()), { duration: .8 }); }
     else if (all) {
       x.preventDefault();
       const key = all.dataset.hall, m = markers.get(`c:${key}`), c = data?.cities?.find((y) => y.key === key); if (!m || !c) return;

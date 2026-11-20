@@ -1,8 +1,8 @@
 /* Elections layer: markers for elections happening now or soon (from /api/elections), with a popup that shows the
-   status, the related headlines currently on the map, and a shortcut to ask the desk about it. */
+   status, and the related headlines currently on the map. */
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
-  const { map, $, esc, ls, ago, events, focusEvent, askDesk } = NM;
+  const { map, $, esc, ls, ago, events, focusEvent } = NM;
   const STATUS = { voting: ['Voting today', '#d6b74e'], counting: ['Counting', '#e8904a'], results: ['Results', '#74b26f'], upcoming: ['Upcoming', '#6b9ce3'] };
   const NEWS_RE = /election|vote|voting|voter|ballot|\bpolls?\b|midterm|turnout|results?\b|candidate|runoff|referendum|landslide|concede|exit poll|count(ing)?\b/i;
   let list = [], on = ls.get('nm.elections', 'on') !== 'off';
@@ -39,14 +39,13 @@
     return `<div class="pop epop" style="--c:${color}"><h3>${esc(e.label)}</h3>
       <div class="meta"><span class="badge st">${label}</span> ${esc(e.country)}${e.juris && e.juris !== e.country ? ` · ${esc(e.juris)}` : ''} · ${esc(e.type)}</div>
       <div class="meta">${fmtDate(e.date)} · ${when(e)}</div>${rounds}${relHtml}
-      <div class="acts"><button class="btn primary sm" data-ask="${esc(e.label)}">Ask the desk</button>${e.article ? `<a class="btn sm" href="${esc(e.article)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}<a class="btn sm" href="${esc(e.wikidata)}" target="_blank" rel="noopener">Wikidata ↗</a></div></div>`;
+      <div class="acts">${e.article ? `<a class="btn sm" href="${esc(e.article)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}<a class="btn sm" href="${esc(e.wikidata)}" target="_blank" rel="noopener">Wikidata ↗</a></div></div>`;
   }
   // Delegated, in the capture phase: popup content is re-rendered on zoom and refresh (which would drop per-element
   // handlers), and Leaflet stops click propagation at the popup, so a bubbling listener would never see it.
   document.addEventListener('click', (x) => {
-    const ask = x.target.closest('.epop [data-ask]'), link = x.target.closest('.epop [data-ev]');
-    if (ask) { x.preventDefault(); askDesk(`What is the latest on the ${ask.dataset.ask}? Summarize what the map's sources are reporting, including any results, and say how confirmed it is.`); }
-    else if (link) { x.preventDefault(); focusEvent(link.dataset.ev); }
+    const link = x.target.closest('.epop [data-ev]');
+    if (link) { x.preventDefault(); focusEvent(link.dataset.ev); }
   }, true);
 
   function visible(e) { return on && (e.level === 'national' || map.getZoom() >= 5); }

@@ -2,6 +2,7 @@
 import { queryTraffic, trafficNear, trafficTrack } from '../traffic.js';
 import { listElections, electionsStatus } from '../elections.js';
 import { queryHappenings, cityHappenings } from '../happenings.js';
+import { contextOverview, contextFires, contextCables, contextBases, contextCameras, contextNear, cameraImage } from '../context.js';
 
 export function layerRoutes(app) {
   // Live traffic for the current viewport: ?bbox=west,south,east,north&kinds=air,mil,sea&limit=5000
@@ -26,6 +27,26 @@ export function layerRoutes(app) {
     const bbox = String(req.query.bbox || '').split(',').map(Number);
     const kinds = String(req.query.kinds || '').split(',').filter(Boolean);
     res.json(queryHappenings({ bbox: bbox.length === 4 && bbox.every(Number.isFinite) ? bbox : null, zoom: Number(req.query.zoom) || 2, kinds }));
+  });
+  // Context layers (hazards, launches, chokepoints, GPS interference; fires, cables, military sites and cameras apart
+  // because they are bigger or depend on the view).
+  const box = (req) => { const b = String(req.query.bbox || '').split(',').map(Number); return b.length === 4 && b.every(Number.isFinite) ? b : null; };
+  app.get('/api/context', (_req, res) => res.json(contextOverview()));
+  app.get('/api/context/fires', (_req, res) => res.json(contextFires()));
+  app.get('/api/context/cables', (_req, res) => res.set('Cache-Control', 'private, max-age=3600').json(contextCables()));
+  app.get('/api/context/bases', (req, res) => { const b = box(req); res.json(b ? contextBases(b, Number(req.query.z) || 2) : { bases: [] }); });
+  app.get('/api/context/cameras', (req, res) => { const b = box(req); res.json(b ? contextCameras(b) : { cameras: [] }); });
+  app.get('/api/context/near', (req, res) => {
+    const lat = Number(req.query.lat), lon = Number(req.query.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return res.status(400).json({ error: 'lat and lon required' });
+    res.json(contextNear(lat, lon));
+  });
+  app.get('/api/context/camera', async (req, res) => {
+    try {
+      const shot = await cameraImage(String(req.query.id || '').slice(0, 80), req.query.kind === 'video' ? 'video' : 'image');
+      if (!shot) return res.status(404).json({ error: 'unknown camera' });
+      res.set({ 'Content-Type': shot.type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).send(shot.body);
+    } catch { res.status(502).json({ error: 'camera did not answer' }); }
   });
   app.get('/api/happenings/city', (req, res) => res.json(cityHappenings(String(req.query.key || ''), String(req.query.kinds || '').split(',').filter(Boolean))));
 }

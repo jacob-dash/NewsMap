@@ -104,3 +104,23 @@ test('the firewall summary is trimmed to what the panel shows', async () => {
   assert.equal(s.protection.blocks, 1);
   assert.deepEqual(shapeDashboard(null).counts, { now: 0, look: 0, routine: 0 });
 });
+
+test('seen ids survive a rewrite and later appends', async () => {
+  const { readSeen, writeSeen } = await import('../server/seen.js');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nm-seen-')), 'seen.txt');
+  const seen = new Map();
+  for (let i = 0; i < 45_000; i++) seen.set(`id-${i}`, 1_700_000_000_000 + i);
+  seen.set('id with spaces é', 1_700_000_000_123);
+  writeSeen(file, seen);
+  fs.appendFileSync(file, `late ${(1_700_000_999_999).toString(36)}\nid-7 ${(1_800_000_000_000).toString(36)}\nbroken line\n`);
+  const back = new Map();
+  assert.equal(readSeen(file, back), true);
+  assert.equal(back.size, seen.size + 1);
+  assert.equal(back.get('id-44999'), 1_700_000_044_999);
+  assert.equal(back.get('id with spaces é'), 1_700_000_000_123);
+  assert.equal(back.get('late'), 1_700_000_999_999);
+  assert.equal(back.get('id-7'), 1_800_000_000_000, 'a later line wins');
+  assert.equal(readSeen(path.join(path.dirname(file), 'missing.txt'), new Map()), false);
+});
+

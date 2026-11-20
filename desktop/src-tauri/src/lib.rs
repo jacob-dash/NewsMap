@@ -247,6 +247,11 @@ pub fn run() {
                 .min_inner_size(400.0, 300.0)
                 .resizable(true)
                 .decorations(false)
+                // No shadow: on Windows the shadow keeps a 1 px frame (2 px at 200%)
+                // inside the window's edges, which shows as a grey seam where NewsMap
+                // is tiled against T3 Code and the ticker. Placement comes from the
+                // desktop layout lock, so edge resizing is not needed.
+                .shadow(false)
                 .zoom_hotkeys_enabled(true)
                 // Links that ask for a new tab or window go to the default browser instead of being dropped.
                 .on_new_window(|url, _features| {

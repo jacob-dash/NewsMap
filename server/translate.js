@@ -43,6 +43,7 @@ const thinking = (m) => (/claude-haiku/.test(m) ? { thinking: { type: 'disabled'
 const queue = new Map(); // text -> callbacks waiting for it
 let timer = null, busy = false, backoffUntil = 0, client = null;
 export const translateStatus = () => ({ cached: cache.size, queued: queue.size });
+export function resumeTranslate() { backoffUntil = 0; run(); }
 
 // Ask for the English version of `text`; cb(en) runs later only if it differs from the original. Never throws.
 export function translate(text, lang, cb) {

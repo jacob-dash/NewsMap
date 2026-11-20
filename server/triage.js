@@ -140,6 +140,13 @@ export function triageStatus() {
   return { mode: 'claude', model: config.model };
 }
 export function resetAuth() { authFailed = false; backoffUntil = 0; }
+// The admin page's "Retry now": drop the pause and try a batch straight away, so the answer says whether the API
+// took it. A batch that is still running after 25 s is left to finish on its own.
+export async function resumeTriage() {
+  resetAuth();
+  await Promise.race([runBatch().catch((e) => console.error('[triage] resume', e.message)), new Promise((r) => setTimeout(r, 25_000))]);
+  return triageStatus();
+}
 
 export function startTriage() {
   const loop = async () => {

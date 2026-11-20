@@ -1,4 +1,4 @@
-// Slide-to-fit puzzle shared by the admin and Ask sign-in forms. The server draws the picture, keeps the gap's
+// Slide-to-fit puzzle for the admin sign-in form. The server draws the picture, keeps the gap's
 // position to itself and checks the offset on sign-in, so nothing here can tell whether the piece is in place.
 window.NewsCaptcha = (form) => {
   const box = document.createElement('div'); box.className = 'captcha';

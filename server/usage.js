@@ -1,4 +1,4 @@
-// Token ledger. Every Claude call (screen, desk, ask) is booked per day, per hour, per model and per stage, persisted
+// Token ledger. Every Claude call (screen, desk, brief) is booked per day, per hour, per model and per stage, persisted
 // to data/usage.json so numbers survive restarts, with a cost estimate from list prices. The admin page shows it;
 // the server logs an hourly line.
 import fs from 'node:fs';
@@ -36,7 +36,10 @@ const add = (b, u, items) => { b.calls++; b.items += items; b.in += u.in; b.out 
 const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
 const hourKey = (t) => new Date(t).toISOString().slice(0, 13);
 
-// usage: the API's `usage` object. stage: screen | desk | desk-wide | ask.
+// usage: the API's `usage` object. stage: screen | desk | desk-wide | merge | translate | digest | streamwall.
+// Older ledger rows from the removed Ask console (stage `ask`) may carry billed web searches; the summary still
+// prices those at WEB_PRICE each.
+const WEB_PRICE = 0.01;
 export function record(model, stage, usage, items = 1) {
   const u = { in: usage?.input_tokens || 0, out: usage?.output_tokens || 0, read: usage?.cache_read_input_tokens || 0, write: usage?.cache_creation_input_tokens || 0 };
   const t = Date.now();
@@ -46,7 +49,8 @@ export function record(model, stage, usage, items = 1) {
   dirty = true;
   if (Object.keys(ledger.days).length > KEEP_DAYS) for (const k of Object.keys(ledger.days).sort().slice(0, -KEEP_DAYS)) delete ledger.days[k];
   if (Object.keys(ledger.hours).length > KEEP_HOURS) for (const k of Object.keys(ledger.hours).sort().slice(0, -KEEP_HOURS)) delete ledger.hours[k];
-  return { ...u, cost: costOf(model, u) };
+  const cost = costOf(model, u);
+  return { ...u, cost };
 }
 
 // Sum a set of day (or hour) buckets into rows per model+stage, plus totals.
@@ -55,8 +59,9 @@ function roll(buckets) {
   for (const b of buckets) for (const [model, stages] of Object.entries(b)) for (const [stage, v] of Object.entries(stages)) {
     const r = (rows[`${model}|${stage}`] ||= { model, stage, ...empty() });
     for (const k of ['calls', 'items', 'in', 'out', 'read', 'write']) { r[k] += v[k]; total[k] += v[k]; }
+    if (v.web) r.web = (r.web || 0) + v.web;
   }
-  for (const r of Object.values(rows)) { r.cost = costOf(r.model, r); if (r.cost == null) total.priced = false; else total.cost += r.cost; }
+  for (const r of Object.values(rows)) { r.cost = costOf(r.model, r); if (r.cost != null && r.web) r.cost += r.web * WEB_PRICE; if (r.cost == null) total.priced = false; else total.cost += r.cost; }
   return { rows: Object.values(rows).sort((a, b) => (b.cost || 0) - (a.cost || 0)), total };
 }
 

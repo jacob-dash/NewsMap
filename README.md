@@ -21,21 +21,21 @@ NewsMap watches more than 4,000 news sources around the clock. Claude ranks ever
 
 ---
 
-## ✨ Highlights
+## Highlights
 
 | | |
 |---|---|
-| 🌍 **AI news desk** | Thousands of RSS feeds, Telegram channels and official government sources are polled continuously. Claude decides what's newsworthy, scores severity, writes a clean English headline, geolocates the story and merges duplicate coverage into one pin. |
-| ✈️ **Live traffic** | Civil flights (OpenSky), military aircraft (adsb.lol) and ships (AIS) move smoothly across the map. Each story shows what's in the air and at sea within 150 km of it. |
-| 🛰️ **Context layers** | Wildfires, storm tracks, volcanoes, rocket launches, shipping chokepoints, GPS interference, submarine cables, military sites and public cameras. |
-| 🗳️ **Elections and happenings** | Upcoming and live elections worldwide, plus what's on tonight in each city: concerts, club nights, sports, festivals. |
-| 📺 **Anime tracker** | A weekly airing calendar with AniList sync. NewsMap detects which episode you're watching in your browser or media player and updates your progress automatically. |
-| 🖥️ **Desktop app** | A lightweight Tauri shell with a tray icon, native notifications, start at login and remembered window size and position. |
-| 💸 **Cheap to run** | A two-stage Claude pipeline, batching and hourly caps keep the whole news desk at about **$1–2 a day**. |
+| **AI news desk** | Thousands of RSS feeds, Telegram channels and official government sources are polled continuously. Claude decides what's newsworthy, scores severity, writes a clean English headline, geolocates the story and merges duplicate coverage into one pin. |
+| **Live traffic** | Civil flights (OpenSky), military aircraft (adsb.lol) and ships (AIS) move smoothly across the map. Each story shows what's in the air and at sea within 150 km of it. |
+| **Context layers** | Wildfires, storm tracks, volcanoes, rocket launches, shipping chokepoints, GPS interference, submarine cables, military sites and public cameras. |
+| **Elections and happenings** | Upcoming and live elections worldwide, plus what's on tonight in each city: concerts, club nights, sports, festivals. |
+| **Anime tracker** | A weekly airing calendar with AniList sync. NewsMap detects which episode you're watching in your browser or media player and updates your progress automatically. |
+| **Desktop app** | A lightweight Tauri shell with a tray icon, native notifications, start at login and remembered window size and position. |
+| **Cheap to run** | A two-stage Claude pipeline, batching and hourly caps keep the whole news desk at about **$1–2 a day**. |
 
 ---
 
-## 🧠 How it works
+## How it works
 
 ```mermaid
 flowchart LR
@@ -57,7 +57,7 @@ Earthquakes (USGS M5+) and disaster alerts (GDACS) arrive with coordinates and g
 
 ---
 
-## 🚀 Quick start
+## Quick start
 
 **Requirements:** Node.js 18 or later, and an [Anthropic API key](https://console.anthropic.com).
 
@@ -83,7 +83,7 @@ This registers a scheduled task that starts the server at logon with no window a
 
 ---
 
-## 🖥️ Desktop app
+## Desktop app
 
 NewsMap is designed to be used as a desktop app. The `desktop/` folder contains a small [Tauri 2](https://v2.tauri.app) shell that wraps the local server in a native window:
 
@@ -103,7 +103,7 @@ The site is also an installable PWA, with a mobile layout that uses a swipeable 
 
 ---
 
-## 📺 Anime tracker
+## Anime tracker
 
 Click the logo at the top of the panel, or open `/#anime`, to swap the news map for a week of anime:
 
@@ -120,7 +120,7 @@ Create a client at [anilist.co/settings/developer](https://anilist.co/settings/d
 
 ---
 
-## 🗺️ Map layers
+## Map layers
 
 <details>
 <summary><b>Traffic: flights, military aircraft, ships</b></summary>
@@ -158,7 +158,7 @@ Wildfires, storm tracks, volcanoes, rocket launches, shipping chokepoints, GPS i
 
 ---
 
-## 💸 Cost control
+## Cost control
 
 The news desk is built to be cheap without losing judgment:
 
@@ -173,7 +173,7 @@ With the full source list, the pipeline runs at a few million tokens, about **$1
 
 ---
 
-## 📰 Sources
+## Sources
 
 | Type | Count | Notes |
 |---|---|---|
@@ -204,7 +204,7 @@ Add your own feeds in `data/extra_sources.json`:
 
 ---
 
-## 🔒 Security
+## Security
 
 Admin pages, account connections and personal data are behind sign-in:
 
@@ -217,7 +217,7 @@ Generate a password hash with `node scripts/hash-password.mjs`. Never expose the
 
 ---
 
-## 🛠️ Development
+## Development
 
 ```bash
 npm run dev       # start the server with auto-reload
@@ -261,7 +261,7 @@ NewsMap/
 
 ---
 
-## ⚙️ Configuration
+## Configuration
 
 All settings live in `.env`. See [`.env.example`](.env.example) for the full annotated list. The most useful ones:
 
@@ -278,7 +278,7 @@ All settings live in `.env`. See [`.env.example`](.env.example) for the full ann
 
 ---
 
-## 📄 License
+## License
 
 [MIT](LICENSE)
 

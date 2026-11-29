@@ -19,6 +19,9 @@ NewsMap watches more than 4,000 news sources around the clock. Claude ranks ever
 
 </div>
 
+> [!NOTE]
+> **Hosted version coming soon.** Running NewsMap yourself requires your own Anthropic API key. I'm preparing a public hosted instance that runs on my own server and API usage, so anyone can explore the live map without setting up a key or paying for tokens. Until then, follow the [Quick start](#quick-start) to run it locally.
+
 ---
 
 ## Highlights

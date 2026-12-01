@@ -6,6 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config } from './config.js';
+import { llmClient, llmName } from './llm.js';
 import { store, isWideItem } from './store.js';
 import { heuristicTriage, looksLikeJunk } from './heuristic.js';
 import { sanitize, refine } from './geocode.js';
@@ -122,13 +123,7 @@ async function structured(c, params, itemSchema, key = 'items') {
 const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
 
 // ---------- Client / status ----------
-let client = null, clientKey = '';
-function getClient() {
-  const key = config.apiKey;
-  if (!key) return null;
-  if (!client || clientKey !== key) { client = new Anthropic({ apiKey: key, maxRetries: 2, timeout: 120_000 }); clientKey = key; }
-  return client;
-}
+const getClient = () => llmClient({ maxRetries: 2, timeout: 120_000 });
 
 let busy = false, backoffUntil = 0, backoffLabel = '', authFailed = false, lastKey = '';
 
@@ -402,7 +397,7 @@ function recordUsage(model, res, n, stage) {
 let lastErrorLogged = '';
 function recordError(e) {
   store.stats.apiErrors++;
-  if (e instanceof Anthropic.AuthenticationError) { authFailed = true; store.stats.lastError = 'authentication error: check API key'; console.error('[triage] auth error'); }
+  if (e instanceof Anthropic.AuthenticationError) { authFailed = true; store.stats.lastError = `authentication error: check the ${llmName()} API key`; console.error('[triage] auth error'); }
   else if (e instanceof Anthropic.RateLimitError) { backoffUntil = Date.now() + 60_000; backoffLabel = 'rate limited'; store.stats.lastError = 'rate limited, backing off 60s'; }
   // The Console's monthly spend limit comes back as a 400. Nothing will change for minutes at least, so retry every
   // five minutes instead of every 30 s, and say what happened in the top bar.

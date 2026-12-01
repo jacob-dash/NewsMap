@@ -11,7 +11,14 @@ export const config = {
   port: num(process.env.PORT, 3000),
   bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
   anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
-  apiKey: (process.env.ANTHROPIC_API_KEY || '').trim(),
+  // The key model calls use: the OmniRoute key when the gateway is on (see llm.js), otherwise ANTHROPIC_API_KEY.
+  apiKey: ((process.env.OMNIROUTE_API_KEY || '').trim() || (process.env.ANTHROPIC_API_KEY || '').trim()),
+  llm: {
+    gateway: Boolean((process.env.OMNIROUTE_API_KEY || '').trim()),
+    key: ((process.env.OMNIROUTE_API_KEY || '').trim() || (process.env.ANTHROPIC_API_KEY || '').trim()),
+    // The SDK appends /v1/messages, so a trailing /v1 is dropped.
+    baseURL: (process.env.OMNIROUTE_BASE_URL || 'http://127.0.0.1:20128').trim().replace(/\/+$/, '').replace(/\/v1$/, ''),
+  },
   // Protects the /admin page (pipeline, models, sources) and the signed-in add-ons. Either a plain password, a scrypt
   // hash made with `node scripts/hash-password.mjs` (so the secret is not in .env), or OAuth2 (Google / GitHub) with an
   // allowlist of accounts. Nothing configured = /admin disabled.

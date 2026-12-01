@@ -91,39 +91,41 @@
   applyFeedW();
 
   // ---- Glyphs ----
-  // Stroke icons on a 24x24 grid. Each event gets one from its wording (earthquake, drone, ship, protest...) and falls
-  // back to its category, so the map reads at a glance instead of as coloured circles.
-  // Filled silhouettes where the shape allows it (they survive 11 px far better than thin strokes); strokes only for
-  // line-like symbols (waves, seismograph, spiral, crosshair).
-  // Icons are from Lucide (lucide.dev, ISC licence): one consistent line set at 2 px, round caps. The same drawing is
-  // used on the map pins (rasterised white on the category colour, slightly heavier stroke), in the feed, in toasts
-  // and in the Layers panel, so a symbol means the same thing everywhere.
+  // A shared 24px outline set, with simplified geometry for small map badges. Some paths are adapted from
+  // Lucide (lucide.dev, ISC licence). Map, feed, notifications and layer controls use the same symbols.
   const ICONS = {
     dot: '<circle cx="12" cy="12" r="3.5"/>',
-    swords: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>',
+    swords: '<path d="m14 15 6-6V4h-5L9 10M10 15 4 9V4h5l6 6M3 15l6 6m6 0 6-6M6 18l-3 3m15-3 3 3"/>',
     burst: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
-    crosshair: '<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>',
-    missile: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+    crosshair: '<circle cx="12" cy="12" r="6.5"/><path d="M12 3v4m0 10v4M3 12h4m10 0h4"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>',
+    missile: '<path d="m9 11 7-7 5-1-1 5-7 7-4-4ZM9 11H5l-2 4h6m4 0v6l4-2v-4M4 20l3-3"/>',
     jet: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
-    ship: '<path d="M12 10.189V14"/><path d="M12 2v3"/><path d="M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6"/><path d="M19.38 20A11.6 11.6 0 0 0 21 14l-8.188-3.639a2 2 0 0 0-1.624 0L3 14a11.6 11.6 0 0 0 2.81 7.76"/><path d="M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1s1.2 1 2.5 1c2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
-    bomb: '<circle cx="11" cy="13" r="9"/><path d="M14.35 4.65 16.3 2.7a2.41 2.41 0 0 1 3.4 0l1.6 1.6a2.4 2.4 0 0 1 0 3.4l-1.95 1.95"/><path d="m22 2-1.5 1.5"/>',
-    waves: '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
+    ship: '<path d="M7 11V6h10v5M12 3v3m0 5v6M4 14l8-3 8 3-2 5H6l-2-5ZM3 21h18"/>',
+    bomb: '<circle cx="10" cy="14" r="7"/><path d="m15 9 2-2-2-2-2 2m4-2 2-2m0 4h2M17 3V1"/>',
+    waves: '<path d="M3 7c3-4 6 4 9 0s6 4 9 0M3 12c3-4 6 4 9 0s6 4 9 0M3 17c3-4 6 4 9 0s6 4 9 0"/>',
     quake: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
     flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
     storm: '<path d="M21 4H3"/><path d="M18 8H6"/><path d="M19 12H9"/><path d="M16 16h-6"/><path d="M11 20H9"/>',
-    warning: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    warning: '<path d="m10.3 4-8 14a2 2 0 0 0 1.7 3h16a2 2 0 0 0 1.7-3l-8-14a2 2 0 0 0-3.4 0ZM12 9v4"/><circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"/>',
     megaphone: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>',
-    building: '<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
+    building: '<path d="m3 8 9-5 9 5H3Zm3 4v6m6-6v6m6-6v6M3 21h18"/>',
     ballot: '<path d="m9 12 2 2 4-4"/><path d="M5 7c0-1.1.9-2 2-2h10a2 2 0 0 1 2 2v12H5V7Z"/><path d="M22 19H2"/>',
     shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
     gavel: '<path d="m14.5 12.5-8 8a2.119 2.119 0 1 1-3-3l8-8"/><path d="m16 16 6-6"/><path d="m8 8 6-6"/><path d="m9 7 8 8"/><path d="m21 11-8-8"/>',
-    cross: '<path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2h-2z"/>',
+    cross: '<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6V3Z"/>',
     virus: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2.1 2.1M16.9 16.9 19 19M19 5l-2.1 2.1M7.1 16.9 5 19"/>',
     chart: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
-    train: '<path d="M8 3.1V7a4 4 0 0 0 8 0V3.1"/><path d="m9 15-1-1"/><path d="m15 15 1-1"/><path d="M9 19c-2.8 0-5-2.2-5-5v-4a8 8 0 0 1 16 0v4c0 2.8-2.2 5-5 5Z"/><path d="m8 19-2 3"/><path d="m16 19 2 3"/>',
+    train: '<rect x="5" y="3" width="14" height="15" rx="4"/><path d="M5 10h14m-9-7v7M8 18l-2 3m10-3 2 3M8 14h1m6 0h1"/>',
     nuclear: '<path d="M12 12h.01"/><path d="M7.5 4.2c-.3-.5-.9-.7-1.3-.4C3.9 5.5 2.3 8.1 2 11c-.1.5.4 1 1 1h5c0-1.5.8-2.8 2-3.4-1.1-1.9-2-3.5-2.5-4.4z"/><path d="M21 12c.6 0 1-.4 1-1-.3-2.9-1.8-5.5-4.1-7.1-.4-.3-1.1-.2-1.3.3-.6.9-1.5 2.5-2.6 4.3 1.2.7 2 2 2 3.5h5z"/><path d="M7.5 19.8c-.3.5-.1 1.1.4 1.3 2.6 1.2 5.6 1.2 8.2 0 .5-.2.7-.8.4-1.3-.5-.9-1.4-2.5-2.5-4.3-1.2.7-2.8.7-4 0-1.1 1.8-2 3.4-2.5 4.3z"/>',
     music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
     nightlife: '<path d="M8 22h8"/><path d="M12 11v11"/><path d="m19 3-7 8-7-8Z"/>',
+    sports: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-5 5-5 13 0 18m0-18c5 5 5 13 0 18"/>',
+    arts: '<path d="M4 5h16v4a3 3 0 0 0 0 6v4H4v-4a3 3 0 0 0 0-6V5ZM9 5v2m0 4v2m0 4v2"/>',
+    film: '<rect x="3" y="7" width="18" height="14" rx="2"/><path d="m3 7 17-4M7 6l2 3m4-4 2 3M3 12h18"/>',
+    festival: '<path d="m3 20 9-17 9 17H3Zm6 0 3-7 3 7"/>',
+    fair: '<path d="m3 10 2-6h14l2 6M3 10v3h18v-3M5 13v8h14v-8m-9 8v-5h4v5"/>',
+    conference: '<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8 21l4-5 4 5M7 8h10m-10 4h6"/>',
+    attraction: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>',
     radar: '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/>',
   };
   const CAT_ICON = { conflict: 'swords', terror: 'bomb', disaster: 'waves', accident: 'warning', unrest: 'megaphone', politics: 'building', security: 'shield', crime: 'gavel', health: 'cross', economy: 'chart', other: 'dot' };
@@ -140,7 +142,7 @@
     for (const [re, k] of KEYWORD_ICONS) if (re.test(t)) return k;
     return CAT_ICON[ev.category] || 'dot';
   }
-  const glyphSvg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ICONS.dot}</svg>`;
+  const glyphSvg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ICONS.dot}</svg>`;
   // Layer rows in the panel: categories by name, plus the other layers' symbols.
   const LAYER_ICON = { air: 'jet', mil: 'radar', sea: 'ship' };
   const legendIcon = (k) => glyphSvg(CAT_ICON[k] || LAYER_ICON[k] || k);
@@ -149,41 +151,59 @@
   // Pin diameter: severity sets the size, corroboration adds a little; zoomed out to a continent the pins shrink so
   // a busy region reads as a cluster rather than one blob.
   const zoomScale = () => { const z = map.getZoom(); return z <= 3 ? .72 : z <= 4 ? .84 : 1; };
-  const sizeFor = (ev) => Math.round((15 + ev.severity * 2 + Math.min(3, (ev.sourceCount || 1) - 1)) * zoomScale());
+  const sizeFor = (ev) => Math.round((18 + ev.severity * 1.6 + Math.min(2, (ev.sourceCount || 1) - 1)) * zoomScale());
   let lastScale = zoomScale();
   map.on('zoomend', () => { const s = zoomScale(); if (s !== lastScale) { lastScale = s; for (const ev of state.events.values()) upsertMarker(ev); } });
   const isFresh = (ev) => Date.now() - Date.parse(ev.firstSeen) < 15 * 60_000 || Date.now() - Date.parse(ev.lastUpdate) < 5 * 60_000;
 
   // News pins share one canvas rather than hundreds of animated DOM/SVG trees.
-  const sprites = new Map(), SPRITE_PX = 48;
+  const sprites = new Map(), SPRITE_PX = 64;
+  const badgePath = (ctx, x, y, size, radius) => { ctx.beginPath(); ctx.roundRect(x, y, size, size, radius); };
   const pinRenderer = new (L.Canvas.extend({
     _updateNewsPin(layer) {
       if (!this._drawing || layer._empty()) return;
       const ctx = this._ctx, p = layer._point, icon = layer.options.icon, r = layer._radius;
       if (!icon) return;
-      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = icon.color; ctx.fill();
-      ctx.lineWidth = icon.active ? 3 : 1.5;
-      ctx.strokeStyle = icon.active ? '#eee9df' : '#242320'; ctx.stroke();
-      if (icon.fresh) { ctx.beginPath(); ctx.arc(p.x, p.y, r + 2, 0, Math.PI * 2); ctx.lineWidth = 1; ctx.strokeStyle = icon.color; ctx.stroke(); }
+      const x = p.x - r, y = p.y - r, size = r * 2, corner = size * .28;
+      ctx.save();
+      badgePath(ctx, x, y, size, corner);
+      ctx.fillStyle = '#1c2027'; ctx.fill();
+      ctx.globalAlpha = .13; ctx.fillStyle = icon.color; ctx.fill(); ctx.globalAlpha = 1;
+      // A dark keyline separates overlapping badges; the fine category edge keeps each one legible.
+      ctx.lineWidth = 3; ctx.strokeStyle = '#1c2027'; ctx.stroke();
+      ctx.lineWidth = 1; ctx.globalAlpha = .7; ctx.strokeStyle = icon.color; ctx.stroke(); ctx.globalAlpha = 1;
+      if (icon.active) {
+        badgePath(ctx, x - 2.5, y - 2.5, size + 5, corner + 2.5);
+        ctx.lineWidth = 1.5; ctx.strokeStyle = '#f1f5f9'; ctx.stroke();
+      }
       // Glyphs are rasterised once into a small offscreen canvas: drawing an SVG <img> straight onto a canvas makes
       // Firefox re-rasterise the SVG on every call, which is most of the redraw cost there.
-      let sp = sprites.get(icon.glyph);
+      const spriteKey = icon.color + icon.glyph;
+      let sp = sprites.get(spriteKey);
       if (!sp) {
-        sp = { ready: false, canvas: null }; sprites.set(icon.glyph, sp);
+        sp = { ready: false, canvas: null }; sprites.set(spriteKey, sp);
         const img = new Image();
         img.onload = () => {
           const c = document.createElement('canvas'); c.width = c.height = SPRITE_PX;
           c.getContext('2d').drawImage(img, 0, 0, SPRITE_PX, SPRITE_PX); sp.canvas = c; sp.ready = true;
           if (!this._spriteFrame) this._spriteFrame = requestAnimationFrame(() => { this._spriteFrame = null; if (this._map) { this._redrawBounds = null; this._redraw(); } });
         };
-        const svg = icon.glyph.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" ').replace('stroke-width="2"', 'stroke-width="2.75"').replaceAll('currentColor', '#fff');
+        const svg = icon.glyph.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" ').replaceAll('currentColor', icon.color);
         img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
       }
-      if (sp.ready) ctx.drawImage(sp.canvas, p.x - r * .66, p.y - r * .66, r * 1.32, r * 1.32);
+      if (sp.ready) ctx.drawImage(sp.canvas, p.x - r * .72, p.y - r * .72, r * 1.44, r * 1.44);
+      // Recent updates get a small status dot, avoiding another ring in dense areas.
+      if (icon.fresh) {
+        ctx.beginPath(); ctx.arc(x + size - 1, y + 1, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = icon.color; ctx.fill(); ctx.strokeStyle = '#1c2027'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+      ctx.restore();
     }
   }))({ padding: .25 });
   const NewsPin = L.CircleMarker.extend({
+    // Include the square corners in hit testing and the selection frame in redraw bounds.
+    _containsPoint(p) { const r = this._radius + this._clickTolerance(); return Math.abs(p.x - this._point.x) <= r && Math.abs(p.y - this._point.y) <= r; },
+    _updateBounds() { const p = this._point, r = this._radius + 5; this._pxBounds = new L.Bounds([p.x - r, p.y - r], [p.x + r, p.y + r]); },
     _updatePath() { this._renderer._updateNewsPin(this); },
     setIcon(icon) { this.options.icon = icon; return this.setRadius(icon.size / 2); },
     setZIndexOffset(z) { if (this._newsZ !== z) { this._newsZ = z; if (this.options.icon?.active) this.bringToFront(); } return this; }
@@ -198,7 +218,7 @@
     const upds = ev.updates.slice(-4).reverse().map((u) => `<div class="upd"><span class="t">${ago(u.ts)} · ${esc(u.source)}</span><br>${esc(u.headline)}</div>`).join('');
     // Live traffic near the event (traffic.js fills this in asynchronously and re-renders the popup when ready).
     const tnow = ev.precision !== 'global' && window.NewsMap?.trafficNow ? window.NewsMap.trafficNow(ev.lat, ev.lon, () => { const m = state.markers.get(ev.id); if (m?.isPopupOpen()) m.setPopupContent(popupHtml(state.events.get(ev.id) || ev)); }) : '';
-    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div><p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
+    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div>${ev.followsUp ? `<div class="meta">Follow-up to: ${esc(ev.followsUp.headline || 'an earlier story')}</div>` : ''}<p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
   }
   // Shareable link: /e/<id> opens the map on that event (served with title tags for link previews).
   const shareUrl = (id) => `${location.origin}/e/${encodeURIComponent(id)}`;
@@ -258,7 +278,7 @@
     const pips = [1, 2, 3, 4, 5].map((i) => `<i class="${i <= ev.severity ? 'on' : ''}"></i>`).join('');
     const badge = ev.status === 'confirmed' ? '<span class="badge confirmed">confirmed</span>' : ev.status === 'developing' ? '<span class="badge developing">developing</span>' : '';
     const nopin = ev.lat == null ? '<span class="badge nopin">no pin</span>' : '';
-    const archived = ev.archived ? `<span class="badge archived" title="From the archive">${esc(String(ev.firstSeen).slice(0, 10))}</span>` : '';
+    const archived = (ev.followsUp ? `<span class="badge followup" title="${esc(`Follow-up to an earlier story: ${ev.followsUp.headline || ''}`)}">follow-up</span>` : '') + (ev.archived ? `<span class="badge archived" title="From the archive">${esc(String(ev.firstSeen).slice(0, 10))}</span>` : '');
     const n = ev.sourceCount || 1;
     const kinds = new Set(ev.sources.map((s) => s.kind).filter(Boolean));
     const official = kinds.has('government') || kinds.has('military') ? `<span class="badge official" title="${esc([...new Set(ev.sources.filter((s) => s.kind && s.kind !== 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">official</span>` : kinds.has('state-media') ? `<span class="badge state" title="${esc([...new Set(ev.sources.filter((s) => s.kind === 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">state media</span>` : '';
@@ -275,8 +295,8 @@
   map.on('moveend', () => { if (feedPending) { feedPending = false; renderFeed(); } });
   function renderFeed() {
     if (map.getContainer().classList.contains('map-moving')) { feedPending = true; return; }
-    const list = sorted().filter((ev) => !held.has(ev.id));
-    updateCount();
+    const all = sorted(), list = held.size ? all.filter((ev) => !held.has(ev.id)) : all;
+    $('#feedMeta').textContent = String(all.length); // the same number updateCount() gives, without a second pass
     if (!list.length) { feedList.innerHTML = `<div class="empty">${state.archive ? (state.search ? 'Nothing in the archive matches.' : 'The archive is empty so far: events move there after 72 hours.') : `Nothing yet. ${state.events.size ? 'Try widening the filters.' : 'Feeds are being polled; first items usually land within a minute.'}`}</div>`; return; }
     const existing = new Map([...feedList.children].map((el) => [el.dataset.id, el]));
     const keep = new Set(list.map(ev => ev.id));
@@ -285,7 +305,9 @@
     for (const ev of list) {
       let el = existing.get(ev.id);
       if (!el) { el = document.createElement('div'); el.className = 'item'; el.dataset.id = ev.id; el.addEventListener('click', () => focusEvent(ev.id)); }
-      const v = `${ev.lastUpdate}|${ev.headline}|${ev.sourceCount}|${ev.status}`;
+      // Everything the row shows, the "5m ago" text included: a row is rebuilt when one of these changes and at no
+      // other time, so the 30-second tick below no longer rebuilds every row in the list.
+      const v = `${ago(ev.lastUpdate)}|${ev.lastUpdate}|${ev.lastSeen}|${ev.headline}|${ev.category}|${ev.severity}|${ev.status}|${ev.sourceCount}|${ev.sources.length}|${ev.place}|${ev.country}|${ev.precision}|${ev.lat == null}|${ev.archived}`;
       if (el.dataset.v !== v) { el.innerHTML = itemHtml(ev); el.dataset.v = v; }
       el.style.setProperty('--c', color(ev.category));
       el.classList.toggle('active', ev.id === state.activeId);
@@ -293,6 +315,11 @@
       cursor = el.nextElementSibling;
     }
   }
+
+  // Updates to events already listed arrive in bursts (one per translated source title); the list is redrawn once
+  // per frame for all of them, and not at all while the tab is hidden.
+  let feedFrame = 0;
+  function renderFeedSoon() { if (!feedFrame) feedFrame = requestAnimationFrame(() => { feedFrame = 0; renderFeed(); }); }
 
   function focusEvent(id) {
     const ev = state.events.get(id); if (!ev) return;
@@ -307,8 +334,10 @@
     const prev = state.activeId; state.activeId = id;
     for (const i of [prev, id]) { const e = state.events.get(i); if (e) upsertMarker(e); }
     renderFeed();
-    if (scroll) feedList.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (scroll && id) feedList.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
+  // Clicking empty map (markers don't bubble clicks to the map) drops the current selection; Leaflet closes the popup itself.
+  map.on('click', () => { if (state.activeId != null) setActive(null); });
 
   // ---- Legend ----
   function renderLegend() {
@@ -401,7 +430,9 @@
     const seq = ++archiveSeq;
     for (const [id, ev] of state.events) if (ev.archived) { state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); }
     feedList.innerHTML = '<div class="empty">Searching the archive…</div>';
-    const r = await fetch(`/api/archive?q=${encodeURIComponent(state.search)}&limit=300`); const j = await r.json();
+    let j;
+    try { const r = await fetch(`/api/archive?q=${encodeURIComponent(state.search)}&limit=300`); j = await r.json(); if (!r.ok || !Array.isArray(j.events)) throw new Error(j.error || `HTTP ${r.status}`); }
+    catch { if (seq === archiveSeq) feedList.innerHTML = '<div class="empty">The archive could not be searched just now. Try again in a moment.</div>'; return; } // it used to stay on "Searching" for good
     if (seq !== archiveSeq) return;
     for (const ev of j.events) { ev.archived = true; if (!state.events.has(ev.id)) ingest(ev); }
     applyFilters();
@@ -419,7 +450,7 @@
     setTimeout(() => { focusEvent(decoded); setActive(decoded, { scroll: true }); }, 300);
   }
 
-  let es = null, lastBeat = Date.now(), retryMs = 2000, retryTimer = 0, needSync = false, syncing = false, syncTimer = 0, build = null, staleBuild = false;
+  let es = null, lastBeat = Date.now(), retryMs = 500, retryTimer = 0, offlineTimer = 0, fails = 0, needSync = false, syncing = false, syncTimer = 0, build = null, staleBuild = false;
   // Catch up after a gap: the events, then the sign-in state, then the add-on modules (they listen for nm:live).
   // Keeps trying until it works; a gateway check in the way is noticed by getJSON, which reloads the page.
   // Tells the signed-in add-ons (notes, firewall, desktop, vault) whether the session still holds. A failed check
@@ -432,24 +463,40 @@
     loadEvents({ prune: !state.archive }).then(() => { syncing = false; announceAuth(); document.dispatchEvent(new CustomEvent('nm:live')); })
       .catch(() => { syncing = false; syncTimer = setTimeout(resync, 5000); });
   }
+  // A stream that drops is reopened at once and what was missed is fetched again, so a short drop needs no notice.
+  // The "offline" chip is for a stream that has stayed down for several seconds.
+  function streamDown() {
+    needSync = true;
+    if (!offlineTimer && $('#liveDot').classList.contains('hidden')) offlineTimer = setTimeout(() => { offlineTimer = 0; $('#liveDot').classList.remove('hidden'); }, 6000);
+  }
+  function streamUp() { clearTimeout(offlineTimer); offlineTimer = 0; fails = 0; retryMs = 500; lastBeat = Date.now(); $('#liveDot').classList.add('hidden'); }
   function connect() {
     clearTimeout(retryTimer); es?.close();
     const mine = es = new EventSource('/api/stream'); lastBeat = Date.now();
     const on = (type, fn) => mine.addEventListener(type, (e) => { lastBeat = Date.now(); fn(JSON.parse(e.data)); });
-    mine.onopen = () => { retryMs = 2000; lastBeat = Date.now(); $('#liveDot').classList.add('hidden'); if (needSync) { needSync = false; resync(); } };
+    mine.onopen = () => { if (mine !== es) return; streamUp(); if (needSync) { needSync = false; resync(); } };
     mine.onerror = () => {
       if (mine !== es) return;
-      $('#liveDot').classList.remove('hidden'); needSync = true;
-      // The browser retries a dropped stream by itself, but gives up for good on an error answer (a restart behind the gateway).
-      if (mine.readyState === EventSource.CLOSED) { clearTimeout(retryTimer); retryTimer = setTimeout(() => { connect(); resync(); }, retryMs); retryMs = Math.min(retryMs * 1.7, 30_000); }
+      streamDown();
+      // Reopened here, not by the browser: it waits seconds before its own retry, and gives up for good on an error
+      // answer (a restart behind the gateway, too many streams). Half a second at first, then slower while it keeps failing.
+      mine.close();
+      retryTimer = setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 1.7, 15_000);
+      // Still failing: ask for the events as well. That request notices a gateway check in the way and reloads the page.
+      if (++fails >= 2) resync();
     };
     on('event.new', (ev) => { ingest(ev, { announce: true }); renderFeed(); renderLegend(); });
-    on('event.update', (ev) => { ingest(ev); renderFeed(); });
+    on('event.update', (ev) => { ingest(ev); renderFeedSoon(); });
     on('event.remove', ({ id }) => { dropEvent(id); renderFeed(); renderLegend(); updateCount(); });
     on('status', (s) => { renderStatus(s); if (s.build) { if (build === null) build = s.build; else if (s.build !== build) staleBuild = true; } });
   }
   // The server sends a status line every 5 s. Silence means the connection died without saying so (sleep, a network change).
-  setInterval(() => { if (es && Date.now() - lastBeat > 40_000) { needSync = true; connect(); } }, 10_000);
+  setInterval(() => { if (es && Date.now() - lastBeat > 20_000) { streamDown(); connect(); } }, 5000);
+  // Back from sleep, a hidden tab or a network change: do not wait for the timer above.
+  const wake = () => { if (es && Date.now() - lastBeat > 12_000) { streamDown(); connect(); } };
+  window.addEventListener('online', wake);
+  window.addEventListener('pageshow', wake);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
   // A newer page is on the server: load it once nothing is open or being typed.
   const idle = () => !document.querySelector('.an-modal:not(.hidden)') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   setInterval(() => { if (staleBuild && idle()) reloadOnce(); }, 4000);
@@ -503,7 +550,7 @@
   function placeStr(ev) { const parts = [ev.place, ev.country && ev.country !== ev.place ? ev.country : '']; const s = parts.filter(Boolean).join(', '); return s || (ev.precision === 'global' ? 'Global' : 'Location unknown'); }
 
   // Refresh relative times, freshness pulses, and time-window expiry every 30 s.
-  setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); for (const el of feedList.children) el.dataset.v = ''; renderFeed(); }, 30_000);
+  setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); renderFeed(); }, 30_000);
 
 
   // ---- Saved places: a named map view; while one is active the feed lists only what happened inside it ----
@@ -576,9 +623,15 @@
 
   // ---- Story timeline: every report and update on one event, oldest first ----
   const storyModal = $('#storyModal'), storyCard = $('#storyCard');
-  function closeStory() { storyModal.classList.add('hidden'); storyCard.innerHTML = ''; }
+  function closeStory() { storyModal.classList.add('hidden'); storyCard.innerHTML = ''; delete storyCard.dataset.id; }
   function openStory(id) {
     const ev = state.events.get(id); if (!ev) return;
+    showStory(ev);
+    // The feed carries only an event's newest reports; the timeline shows all of them.
+    if (ev.partial) getJSON(`/api/events/${encodeURIComponent(id)}`).then((j) => { if (j.event && storyCard.dataset.id === id) showStory(j.event); }).catch(() => { /* keep the short one */ });
+  }
+  function showStory(ev) {
+    storyCard.dataset.id = ev.id;
     const rows = [...ev.sources.map((src) => ({ ts: src.ts, src })), ...ev.updates.map((upd) => ({ ts: upd.ts, upd }))].filter((r) => r.ts && !Number.isNaN(Date.parse(r.ts))).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
     const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     let lastDay = '';

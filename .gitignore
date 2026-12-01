@@ -39,3 +39,4 @@ data/seen.txt
 data/seen.txt.*
 data/context/
 data/nova.pid
+data/discord.pid

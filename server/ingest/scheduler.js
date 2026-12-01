@@ -5,7 +5,7 @@ import { config, DATA_DIR } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS } from './fetchers.js';
-import { httpUrl, pLimit, hoursAgo } from '../util.js';
+import { httpUrl, pLimit, hoursAgo, detachStrings } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
 import { withPollDeadline } from './network.js';
 
@@ -15,8 +15,11 @@ const nextPoll = new Map();
 // Sources switched off by hand on the admin page, kept in data/settings.json so a restart does not revive them.
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return {}; } };
-const disabled = new Set(Array.isArray(readSettings().disabledSources) ? readSettings().disabledSources : []);
-const saveDisabled = () => fs.promises.writeFile(SETTINGS_FILE, JSON.stringify({ ...readSettings(), disabledSources: [...disabled] }, null, 1)).catch((e) => console.warn(`[scheduler] cannot write settings.json: ${e.message}`));
+const savedOff = readSettings().disabledSources;
+const disabled = new Set(Array.isArray(savedOff) ? savedOff : []);
+// Only the sources switched off by hand are saved. `disabled` also holds the ones given up on automatically, and
+// saving those made them permanent: after a restart nothing marks them as automatic, so the daily re-check never ran.
+const saveDisabled = () => fs.promises.writeFile(SETTINGS_FILE, JSON.stringify({ ...readSettings(), disabledSources: [...disabled].filter((id) => !store.sourceHealth.get(id)?.autoDisabled) }, null, 1)).catch((e) => console.warn(`[scheduler] cannot write settings.json: ${e.message}`));
 let firstRunCutoff = hoursAgo(config.bootstrapHours);
 let started = false;
 const QUIET_AFTER = 300, QUIET_FACTOR = 8;
@@ -85,6 +88,8 @@ async function pollSource(s) {
       // Siren and drone-tracking chatter never enters the queue (see heuristic.js); only the item's own words count.
       if (isAlertChatter(`${it.title} ${(it.text || '').slice(0, 300)}`)) { store.stats.noise = (store.stats.noise || 0) + 1; continue; }
       it.url = httpUrl(it.url); // feeds are untrusted: never pass on a javascript: or data: link
+      // Everything kept from here on is a copy: the item's strings must not hold the downloaded page in memory.
+      detachStrings(it);
       it.tier = s.tier;
       if (s.kind) it.kind = s.kind;
       if (s.country) it.sourceCountry = s.country;

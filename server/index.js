@@ -1,4 +1,5 @@
 import './log.js';
+import './heapdiag.js';
 import express from 'express';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -14,13 +15,14 @@ import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
 import { requireAuth, login, logout, me, oauthStart, oauthCallback, migratePassword, changePassword } from './auth.js';
 import { securityHeaders, sameOrigin, rateLimit, captcha } from './security.js';
-import { startMemoryGuard } from './memory.js';
+import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
 import { startWatch } from './watch.js';
 import { startAnime, animeStatus } from './anime.js';
 import { animeRoutes } from './routes/anime.js';
 import { layerRoutes } from './routes/layers.js';
 import { extraRoutes } from './routes/extras.js';
+import { scheduleRoutes } from './routes/schedule.js';
 import { startDigest } from './digest.js';
 import { startFigures, figuresStatus } from './figures.js';
 import { startVault, vaultStatus } from './vault.js';
@@ -31,7 +33,12 @@ import { desktopRoutes } from './routes/desktop.js';
 import { startContext, contextStatus } from './context.js';
 import { startWallFeed, wallFeedStatus } from './wallfeed.js';
 import { startNova, novaStatus } from './nova.js';
+import { startDiscord, discordStatus } from './discord.js';
 import { startMuteKey } from './mutekey.js';
+import { startActivity } from './activity.js';
+import { startClipboard } from './clipboard.js';
+import { clipboardRoutes } from './routes/clipboard.js';
+import { clients, broadcast, openStream, pingAll, wire } from './stream.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -50,7 +57,8 @@ app.get('/admin', (_req, res) => res.sendFile(path.join(here, '..', 'public', 'a
 // Shareable event link: /e/<id> serves the map with the event focused, with title tags for link previews.
 const indexHtml = fs.readFileSync(path.join(here, '..', 'public', 'index.html'), 'utf8');
 const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-app.get('/e/:id', (req, res) => {
+// An id that is not live is looked up in the archive, which reads every day file: limited like /api/archive.
+app.get('/e/:id', rateLimit('share', 30), (req, res) => {
   const id = String(req.params.id).slice(0, 40);
   const ev = store.events.get(id) || searchArchive({ id, limit: 1 })[0];
   const title = ev ? ev.headline : 'News';
@@ -86,25 +94,25 @@ app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (
 // Rendering benchmark results from public/perf.js (open /?perf=1 in the browser under test).
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { fs.promises.writeFile(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
 animeRoutes(app); // before /auth/:provider, which would otherwise claim /auth/anilist
+clipboardRoutes(app);
 // OAuth2: /auth/google?next=/admin -> provider -> /auth/google/callback -> session cookie -> next
 app.get('/auth/:provider', rateLimit('oauth', 20), oauthStart);
 app.get('/auth/:provider/callback', rateLimit('oauth-callback', 20), oauthCallback);
 
 // ---- SSE ----
-const clients = new Set();
+// Who is listening and what happens when a listener cannot keep up: stream.js.
 const streamCounts = new Map();
-function writeClient(res, payload) {
-  // A suspended/slow browser must not accumulate an unlimited event buffer.
-  if (res.destroyed || res.writableLength > 256 * 1024) { res.destroy(); return; }
-  res.write(payload);
-}
-function broadcast(type, data) {
-  const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) writeClient(res, payload);
-}
 store.on('event.new', (e) => broadcast('event.new', e));
-store.on('event.update', (e) => broadcast('event.update', e));
-store.on('event.remove', (e) => broadcast('event.remove', e));
+// One event is often updated several times in a row (a batch of translated source titles, a source attached and
+// then a severity change). Each update carries the whole event, so only its final state is sent, once per turn of
+// the event loop. A removal cancels an update still waiting, or the page would bring the event back.
+const pendingUpdates = new Map();
+function flushUpdates() {
+  const batch = [...pendingUpdates.values()]; pendingUpdates.clear();
+  for (const e of batch) broadcast('event.update', e);
+}
+store.on('event.update', (e) => { if (!pendingUpdates.size) setImmediate(flushUpdates); pendingUpdates.set(e.id, e); });
+store.on('event.remove', (e) => { pendingUpdates.delete(e.id); broadcast('event.remove', e); });
 setInterval(() => { if (clients.size) broadcast('status', publicStatus()); }, 5000).unref();
 
 // A fingerprint of the page's own files. An open page reloads itself when it changes, so a new version shows up
@@ -131,34 +139,41 @@ function publicStatus() {
   const t = triageStatus();
   return { now: new Date().toISOString(), triage: { mode: t.mode, reason: t.reason }, hasKey: Boolean(config.apiKey), events: store.events.size, build: buildId() };
 }
-setInterval(() => { for (const res of clients) writeClient(res, ': ping\n\n'); }, 20000).unref();
+setInterval(pingAll, 20000).unref();
 
 function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), discord: discordStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
   };
 }
 
 app.get('/api/stream', (req, res) => {
-  if (clients.size >= 200 || (streamCounts.get(req.ip) || 0) >= 6) return res.status(429).json({ error: 'Too many open streams' });
-  streamCounts.set(req.ip, (streamCounts.get(req.ip) || 0) + 1);
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-  res.write(`event: status\ndata: ${JSON.stringify(publicStatus())}\n\n`);
-  clients.add(res);
-  req.on('close', () => { clients.delete(res); const n = (streamCounts.get(req.ip) || 1) - 1; if (n) streamCounts.set(req.ip, n); else streamCounts.delete(req.ip); });
+  // Every window on this PC arrives through the gateway from the same address, and a page that reopens its stream can
+  // overlap its old one for a moment, so the per-address limit leaves room for that.
+  const ip = req.ip;
+  if (clients.size >= 200 || (streamCounts.get(ip) || 0) >= 12) return res.status(429).json({ error: 'Too many open streams' });
+  streamCounts.set(ip, (streamCounts.get(ip) || 0) + 1);
+  openStream(req, res, publicStatus(), () => { const n = (streamCounts.get(ip) || 1) - 1; if (n) streamCounts.set(ip, n); else streamCounts.delete(ip); });
 });
 
 app.get('/api/events', (req, res) => {
   const hours = Math.min(config.maxAgeHours, Math.max(1, Number(req.query.hours) || 24));
-  res.json({ events: store.listEvents(hours), categories: CATEGORIES, now: new Date().toISOString() });
+  res.json({ events: store.listEvents(hours).map(wire), categories: CATEGORIES, now: new Date().toISOString() });
+});
+// One event in full, every source and update, for the story timeline.
+app.get('/api/events/:id', (req, res) => {
+  const event = store.events.get(req.params.id);
+  if (!event) return res.status(404).json({ error: 'Not found' });
+  res.json({ event });
 });
 
 app.get('/api/status', requireAuth, (_req, res) => res.json(statusPayload()));
 layerRoutes(app);
 extraRoutes(app);
+scheduleRoutes(app);
 vaultRoutes(app);
 desktopRoutes(app);
 app.get('/api/sources', requireAuth, (_req, res) => res.json(getSources()));
@@ -167,7 +182,7 @@ app.post('/api/sources/:id/retry', requireAuth, (req, res) => res.json({ ok: ret
 
 app.delete('/api/events/:id', requireAuth, (req, res) => {
   const ok = store.events.delete(req.params.id);
-  if (ok) { store.dirty = true; broadcast('event.remove', { id: req.params.id }); }
+  if (ok) { store.dirty = true; pendingUpdates.delete(req.params.id); broadcast('event.remove', { id: req.params.id }); }
   res.json({ ok });
 });
 
@@ -189,9 +204,13 @@ startDesktop();
 startContext();
 startWallFeed();
 startNova();
+startDiscord();
 startMuteKey();
+startActivity();
+startClipboard();
 startUsageLog();
 startMemoryGuard(() => store.flush());
+startFetchPoolSweep();
 const server = app.listen(config.port, config.bindHost, () => {
   console.log(`NewsMap listening on http://localhost:${config.port}`);
   console.log(`Triage: ${JSON.stringify(triageStatus())}`);

@@ -87,7 +87,7 @@ Items may carry kind=government|military|state-media plus the source's country. 
 Place the pin where the EVENT is happening, not where the publisher is, not where a politician is talking about it (unless the statement itself is the event, then use the location of the speaker). Give the most specific place you can justify and set precision honestly: city (you know the city/town), region (province/state/front sector), country (only the country is known), global (no single place, e.g. a UN vote or markets), none (unknown). Provide lat/lon from your own knowledge for city/region/country precision; be as accurate as you can. For global/none, lat/lon null.
 
 ## Clustering
-You are given the list of currently active events. If an item is about the same incident as an active event (another outlet reporting it, a casualty update, a new development in the same unfolding situation), set event_id to that event's id. Set is_duplicate=true only if it adds nothing new. A new, distinct incident in the same war or place is a NEW event (event_id null): e.g. a strike on Kharkiv today is separate from yesterday's strike on Odesa. Ongoing situations get one event per distinct incident, not one per war.
+You are given the list of currently active events. If an item is about the same incident as an active event (another outlet reporting it, a casualty update, a new development in the same unfolding situation), set event_id to that event's id. Set is_duplicate=true if it adds nothing new: a later article that retells the same facts in other words, a recap, a background piece or a reaction round-up is a duplicate, however recently it was published. This matters most for events that started more than a day ago (the hours-ago column is when the event started): there, is_duplicate=false is shown to the analyst as a separate follow-up entry, so reserve it for a real new fact (a new death toll, an arrest, a ruling, a retaliation). A new, distinct incident in the same war or place is a NEW event (event_id null): e.g. a strike on Kharkiv today is separate from yesterday's strike on Odesa. Ongoing situations get one event per distinct incident, not one per war.
 Incoming items can also be about each other: when two or more INCOMING items report the same incident and no active event matches, give the first one event_id null and give each later one event_id = the first item's id (the incoming item id). Never create two events for one incident.
 
 ## Output
@@ -194,13 +194,20 @@ function prioritiseWide() {
 
 // Pull a batch off a queue for stage 1. Direct items (USGS/GDACS) and cheap local duplicate matches never touch a model.
 // Wide-net items also pass the keyword pre-filter and the hourly admission cap (overflow is dropped, see above).
-function takeBatch(queue, size, wide = false) {
+// One duplicate check costs tens of milliseconds on a full map and a batch can look at hundreds of items, so the loop
+// hands the event loop back every SLICE_MS: done in one go it froze the server (pages, SSE, /api/health) for 3-12 s at
+// a time. The list of recent events is built once per slice and again whenever the map gains or loses an event.
+const SLICE_MS = 25;
+const breathe = () => new Promise((resolve) => setImmediate(resolve));
+async function takeBatch(queue, size, wide = false) {
   const batch = [];
-  let n = 0;
+  let n = 0, sliceStart = Date.now(), pool = null, poolSize = -1;
   while (queue.length && n < size * 8) {
+    if (Date.now() - sliceStart >= SLICE_MS) { await breathe(); sliceStart = Date.now(); pool = null; }
     const item = queue.shift(); n++;
     if (item.direct) { applyDirect(item); continue; }
-    const match = store.findFuzzyMatch(item.title);
+    if (!pool || poolSize !== store.events.size) { pool = store.fuzzyPool(); poolSize = store.events.size; }
+    const match = store.findFuzzyMatch(item.title, 24, 0.6, pool);
     if (match) { store.addSourceToEvent(match, item); store.stats.triaged++; continue; }
     if (!item.retries && isRepeatTitle(item)) { store.stats.triaged++; store.stats.repeats = (store.stats.repeats || 0) + 1; continue; }
     if (wide) {
@@ -234,8 +241,8 @@ async function runBatch() {
     if (mode !== 'claude') {
       // No key, or a rejected one: heuristics are free, drain everything.
       let b;
-      while ((b = takeBatch(store.queue, 200)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
-      while ((b = takeBatch(store.wideQueue, 200, true)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
+      while ((b = await takeBatch(store.queue, 200)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
+      while ((b = await takeBatch(store.wideQueue, 200, true)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
       while ((b = store.candidates.splice(0, 200)).length) applyResults(b, b.map((it) => ({ id: it.id, ...heuristicTriage(it) })));
       // (candidates is reassigned elsewhere; keep the reference fresh)
       store.stats.mode = 'heuristic';
@@ -253,8 +260,8 @@ async function runBatch() {
     if (due1) {
       const p1 = backlog > 600 ? 4 : backlog > 200 ? 3 : backlog > 60 ? 2 : 1;
       for (let i = 0; i < p1; i++) {
-        let b = takeBatch(store.queue, config.stage1BatchSize);
-        if (b.length < config.stage1BatchSize) b = b.concat(takeBatch(store.wideQueue, config.stage1BatchSize - b.length, true));
+        let b = await takeBatch(store.queue, config.stage1BatchSize);
+        if (b.length < config.stage1BatchSize) b = b.concat(await takeBatch(store.wideQueue, config.stage1BatchSize - b.length, true));
         if (b.length) jobs.push(screenBatch(b));
       }
     }
@@ -478,7 +485,7 @@ async function claudeTriage(batch, model) {
   // It only changes when an event is added or updated, so consecutive calls usually hit the cache.
   const now = Date.now();
   // 12 hours / 120 events: the model can only attach to what it is shown. About 25 tokens a line, cached between calls.
-  const active = store.recentEvents(12, 120).map((e) => `${e.id} | ${((now - Date.parse(e.lastUpdate)) / 3600_000).toFixed(1)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
+  const active = store.recentEvents(12, 120).map((e) => `${e.id} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
   const items = batch.map((it) => ({ id: it.id, source: it.source, trust: it.trust, ...(it.kind ? { kind: it.kind, source_country: it.sourceCountry } : {}), published: it.ts, lang: it.lang || 'auto', title: it.title, snippet: (it.text || '').slice(0, 200), screen_score: it.s1?.score }));
   const user = `Current time: ${new Date(now).toISOString()}\n\nINCOMING ITEMS (${items.length}):\n${JSON.stringify(items)}`;
   try {
@@ -537,6 +544,13 @@ function applyResults(batch, results) {
     // Last guard on weak verdicts: sports, line-ups, launches and show business that the cheap desk still waves through.
     if ((r.severity <= 2 || r.category === 'other') && looksLikeJunk(r.headline)) { store.stats.dropped++; store.stats.junk = (store.stats.junk || 0) + 1; continue; }
     let existing = r.event_id ? (store.events.get(r.event_id) || createdFor.get(r.event_id)) : null;
+    // A development in a story that started more than a day ago does not reopen it. It joins the story's current
+    // follow-up event, or becomes one: its own entry in the feed, dated by this article, tagged "follow-up".
+    let root = null;
+    if (existing && !r.is_duplicate && store.isSettled(existing)) {
+      root = existing.followsUp || { id: existing.id, headline: existing.headline };
+      existing = store.followUpOf(root.id);
+    }
     // Guard against parallel batches (or an event outside the model's active list) creating the same incident twice:
     // fuzzy-match the rewritten headline against events of the same category started in the last two hours in the
     // same country. Older look-alikes (yesterday's strike on the same city) are left to the model and the merge check.
@@ -551,6 +565,7 @@ function applyResults(batch, results) {
       continue;
     }
     const ev = makeEvent(item, r);
+    if (root) { ev.followsUp = root; store.stats.followUps = (store.stats.followUps || 0) + 1; }
     createdFor.set(item.id, ev);
     store.upsertEvent(ev);
     store.creditSource(item.sourceId);

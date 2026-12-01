@@ -18,7 +18,9 @@ try { for (const [k, v] of JSON.parse(fs.readFileSync(FILE, 'utf8'))) cache.set(
 let dirty = false;
 function flush() {
   if (!dirty) return;
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(FILE, JSON.stringify([...cache.entries()].slice(-MAX_CACHE))); dirty = false; }
+  // The oldest entries go from memory as well as from the file; the Map used to grow for as long as the server ran.
+  for (const k of cache.keys()) { if (cache.size <= MAX_CACHE) break; cache.delete(k); }
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(FILE, JSON.stringify([...cache.entries()])); dirty = false; }
   catch (e) { console.error('[translate] save failed', e.message); }
 }
 setInterval(flush, 60_000).unref();

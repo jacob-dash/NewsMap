@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { haversineKm, httpUrl } from './util.js';
-import { trafficNear } from './traffic.js';
+import { shipsNear } from './traffic.js';
 
 const c = config.context;
 const DIR = path.join(DATA_DIR, 'context');
@@ -211,7 +211,7 @@ async function fetchCameras() {
 // ---- queries ----
 const inBox = (bbox) => { const [w, s, e, n] = bbox; return (p) => p.lat >= s && p.lat <= n && (w <= e ? p.lon >= w && p.lon <= e : p.lon >= w || p.lon <= e); };
 export function contextOverview() {
-  return { hazards: data.hazards, chokepoints: data.chokepoints.map((p) => ({ ...p, shipsNow: trafficNear(p.lat, p.lon, 60).seaAll })), gnss: data.gnss.filter((g) => g.level === 'medium' || g.level === 'high'),
+  return { hazards: data.hazards, chokepoints: data.chokepoints.map((p) => ({ ...p, shipsNow: shipsNear(p.lat, p.lon, 60) })), gnss: data.gnss.filter((g) => g.level === 'medium' || g.level === 'high'),
     launches: data.launches, status: contextStatus(), now: new Date().toISOString() };
 }
 export const contextFires = () => ({ fires: data.fires, at: status.fires?.lastOk || null });

@@ -1,9 +1,86 @@
 [
  {
+  "name": "Antigua Observer",
+  "url": "https://antiguaobserver.com/feed/",
+  "country": "AG",
+  "lang": "en"
+ },
+ {
+  "name": "Tirana Times",
+  "url": "https://www.tiranatimes.com/?feed=rss2",
+  "country": "AL",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Euronews Albania",
+  "url": "https://euronews.al/en/feed/",
+  "country": "AL",
+  "lang": "en"
+ },
+ {
   "name": "Maka Angola",
   "url": "https://www.makaangola.org/feed/",
   "country": "AO",
   "lang": "pt"
+ },
+ {
+  "name": "Correio da Kianda",
+  "url": "https://correiokianda.info/feed/",
+  "country": "AO",
+  "lang": "pt"
+ },
+ {
+  "name": "O País (Angola)",
+  "url": "https://www.opais.ao/feed/",
+  "country": "AO",
+  "lang": "pt",
+  "trust": 2
+ },
+ {
+  "name": "Jornal de Angola (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:jornaldeangola.ao+when:2d&hl=pt-PT&gl=PT&ceid=PT:pt-150",
+  "country": "AO",
+  "lang": "pt"
+ },
+ {
+  "name": "Novo Jornal (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:novojornal.co.ao+when:2d&hl=pt-PT&gl=PT&ceid=PT:pt-150",
+  "country": "AO",
+  "lang": "pt",
+  "trust": 2
+ },
+ {
+  "name": "Club-K (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:club-k.net+when:2d&hl=pt-PT&gl=PT&ceid=PT:pt-150",
+  "country": "AO",
+  "lang": "pt"
+ },
+ {
+  "name": "Folha 8",
+  "url": "https://jornalf8.net/feed/",
+  "country": "AO",
+  "lang": "pt"
+ },
+ {
+  "name": "Notícias de Angola",
+  "url": "https://www.noticiasdeangola.co.ao/feed/",
+  "country": "AO",
+  "lang": "pt"
+ },
+ {
+  "name": "Sarajevo Times",
+  "url": "https://sarajevotimes.com/feed/",
+  "country": "BA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Barbados Today",
+  "url": "https://barbadostoday.bb/feed/",
+  "country": "BB",
+  "lang": "en",
+  "trust": 2
  },
  {
   "name": "Prothom Alo",
@@ -48,10 +125,92 @@
   "lang": "fr"
  },
  {
+  "name": "SOS Medias Burundi",
+  "url": "https://www.sosmediasburundi.org/feed/",
+  "country": "BI",
+  "lang": "fr"
+ },
+ {
+  "name": "Iwacu",
+  "url": "https://www.iwacu-burundi.org/feed/",
+  "country": "BI",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "Benin Web TV",
+  "url": "https://beninwebtv.com/feed/",
+  "country": "BJ",
+  "lang": "fr"
+ },
+ {
+  "name": "Matin Libre",
+  "url": "https://matinlibre.com/feed/",
+  "country": "BJ",
+  "lang": "fr"
+ },
+ {
+  "name": "La Nouvelle Tribune",
+  "url": "https://lanouvelletribune.info/feed/",
+  "country": "BJ",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "The Scoop",
+  "url": "https://thescoop.co/feed/",
+  "country": "BN",
+  "lang": "en"
+ },
+ {
   "name": "Erbol",
   "url": "https://erbol.com.bo/rss.xml",
   "country": "BO",
   "lang": "es"
+ },
+ {
+  "name": "Botswana Gazette",
+  "url": "https://www.thegazette.news/feed/",
+  "country": "BW",
+  "lang": "en"
+ },
+ {
+  "name": "Weekend Post",
+  "url": "https://www.weekendpost.co.bw/feed/",
+  "country": "BW",
+  "lang": "en"
+ },
+ {
+  "name": "Mmegi (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:mmegi.bw+when:2d&hl=en-ZA&gl=ZA&ceid=ZA:en",
+  "country": "BW",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Botswana Daily News (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:dailynews.gov.bw+when:2d&hl=en-ZA&gl=ZA&ceid=ZA:en",
+  "country": "BW",
+  "lang": "en"
+ },
+ {
+  "name": "Breaking Belize News",
+  "url": "https://www.breakingbelizenews.com/feed/",
+  "country": "BZ",
+  "lang": "en"
+ },
+ {
+  "name": "Amandala",
+  "url": "https://amandala.com.bz/news/feed/",
+  "country": "BZ",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Love FM",
+  "url": "https://lovefm.com/feed/",
+  "country": "BZ",
+  "lang": "en"
  },
  {
   "name": "Actualite.cd",
@@ -72,6 +231,42 @@
   "lang": "fr"
  },
  {
+  "name": "Corbeau News",
+  "url": "https://corbeaunews-centrafrique.org/feed/",
+  "country": "CF",
+  "lang": "fr"
+ },
+ {
+  "name": "Oubangui Medias",
+  "url": "https://oubanguimedias.com/feed/",
+  "country": "CF",
+  "lang": "fr"
+ },
+ {
+  "name": "Journal de Bangui",
+  "url": "https://www.journaldebangui.com/feed/",
+  "country": "CF",
+  "lang": "fr"
+ },
+ {
+  "name": "Les Echos du Congo",
+  "url": "https://lesechos-congobrazza.com/?format=feed&type=rss",
+  "country": "CG",
+  "lang": "fr"
+ },
+ {
+  "name": "Vox Congo",
+  "url": "https://www.vox.cg/feed/",
+  "country": "CG",
+  "lang": "fr"
+ },
+ {
+  "name": "Journal de Brazza",
+  "url": "https://www.journaldebrazza.com/feed/",
+  "country": "CG",
+  "lang": "fr"
+ },
+ {
   "name": "AIP Cote d'Ivoire",
   "url": "https://aip.ci/feed/",
   "country": "CI",
@@ -80,6 +275,24 @@
  {
   "name": "Linfodrome",
   "url": "https://www.linfodrome.com/rss",
+  "country": "CI",
+  "lang": "fr"
+ },
+ {
+  "name": "Afrik Soir",
+  "url": "https://afriksoir.net/feed/",
+  "country": "CI",
+  "lang": "fr"
+ },
+ {
+  "name": "Fraternité Matin (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:fratmat.info+when:2d&hl=fr&gl=FR&ceid=FR:fr",
+  "country": "CI",
+  "lang": "fr"
+ },
+ {
+  "name": "Abidjan.net (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:abidjan.net+when:2d&hl=fr&gl=FR&ceid=FR:fr",
   "country": "CI",
   "lang": "fr"
  },
@@ -108,6 +321,64 @@
   "lang": "fr"
  },
  {
+  "name": "China Digital Times",
+  "url": "https://chinadigitaltimes.net/feed/",
+  "country": "CN",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "A Nação",
+  "url": "https://www.anacao.cv/feed/",
+  "country": "CV",
+  "lang": "pt"
+ },
+ {
+  "name": "Dominica News Online",
+  "url": "https://dominicanewsonline.com/news/feed/",
+  "country": "DM",
+  "lang": "en"
+ },
+ {
+  "name": "Listín Diario (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:listindiario.com+when:2d&hl=es-419&gl=US&ceid=US:es-419",
+  "country": "DO",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "El Caribe (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:elcaribe.com.do+when:2d&hl=es-419&gl=US&ceid=US:es-419",
+  "country": "DO",
+  "lang": "es"
+ },
+ {
+  "name": "Diario Libre",
+  "url": "https://www.diariolibre.com/rss/portada.xml",
+  "country": "DO",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "TSA Algérie (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:tsa-algerie.com+when:2d&hl=fr&gl=FR&ceid=FR:fr",
+  "country": "DZ",
+  "lang": "fr"
+ },
+ {
+  "name": "TSA Algérie",
+  "url": "https://www.tsa-algerie.com/feed/",
+  "country": "DZ",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "Algerie360",
+  "url": "https://www.algerie360.com/feed/",
+  "country": "DZ",
+  "lang": "fr"
+ },
+ {
   "name": "El Comercio EC",
   "url": "https://www.elcomercio.com/feed/",
   "country": "EC",
@@ -126,6 +397,20 @@
   "lang": "es"
  },
  {
+  "name": "ERR News (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:news.err.ee+when:2d&hl=en-US&gl=US&ceid=US:en",
+  "country": "EE",
+  "lang": "en",
+  "trust": 3
+ },
+ {
+  "name": "Postimees EN",
+  "url": "https://news.postimees.ee/rss",
+  "country": "EE",
+  "lang": "en",
+  "trust": 2
+ },
+ {
   "name": "Addis Fortune",
   "url": "https://addisfortune.news/feed/",
   "country": "ET",
@@ -141,6 +426,33 @@
   "name": "FBC News",
   "url": "https://www.fbcnews.com.fj/feed/",
   "country": "FJ",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Fiji Times (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:fijitimes.com.fj+when:2d&hl=en-AU&gl=AU&ceid=AU:en",
+  "country": "FJ",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Gabonactu",
+  "url": "https://gabonactu.com/feed/",
+  "country": "GA",
+  "lang": "fr"
+ },
+ {
+  "name": "Gabon Review",
+  "url": "https://www.gabonreview.com/feed",
+  "country": "GA",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "NOW Grenada",
+  "url": "https://www.nowgrenada.com/feed/",
+  "country": "GD",
   "lang": "en"
  },
  {
@@ -159,13 +471,56 @@
   "name": "MyJoyOnline",
   "url": "https://www.myjoyonline.com/feed/",
   "country": "GH",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Foroyaa",
+  "url": "https://foroyaa.net/feed/",
+  "country": "GM",
   "lang": "en"
+ },
+ {
+  "name": "Kerr Fatou",
+  "url": "https://www.kerrfatou.com/feed/",
+  "country": "GM",
+  "lang": "en"
+ },
+ {
+  "name": "Ahora EG",
+  "url": "https://ahoraeg.com/feed/",
+  "country": "GQ",
+  "lang": "es"
+ },
+ {
+  "name": "Diario Rombe",
+  "url": "https://diariorombe.es/feed/",
+  "country": "GQ",
+  "lang": "es"
+ },
+ {
+  "name": "Real Equatorial Guinea",
+  "url": "https://realequatorialguinea.com/feed/",
+  "country": "GQ",
+  "lang": "en"
+ },
+ {
+  "name": "Guinea Ecuatorial Press (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:guineaecuatorialpress.com+when:2d&hl=es&gl=ES&ceid=ES:es",
+  "country": "GQ",
+  "lang": "es"
  },
  {
   "name": "Republica GT",
   "url": "https://republica.gt/feed/",
   "country": "GT",
   "lang": "es"
+ },
+ {
+  "name": "O Democrata (Guiné-Bissau)",
+  "url": "https://www.odemocratagb.com/?feed=rss2",
+  "country": "GW",
+  "lang": "pt"
  },
  {
   "name": "Demerara Waves",
@@ -183,7 +538,15 @@
   "name": "Kaieteur News",
   "url": "https://www.kaieteurnewsonline.com/feed/",
   "country": "GY",
-  "lang": "en"
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Hong Kong Free Press",
+  "url": "https://www.hongkongfp.com/feed/",
+  "country": "HK",
+  "lang": "en",
+  "trust": 2
  },
  {
   "name": "Criterio HN",
@@ -208,6 +571,61 @@
   "url": "https://lenouvelliste.com/rss",
   "country": "HT",
   "lang": "fr"
+ },
+ {
+  "name": "RÚV English",
+  "url": "https://www.ruv.is/rss/english",
+  "country": "IS",
+  "lang": "en",
+  "trust": 3
+ },
+ {
+  "name": "Iceland Review",
+  "url": "https://www.icelandreview.com/feed/",
+  "country": "IS",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Jamaica Gleaner",
+  "url": "https://jamaica-gleaner.com/feed/rss.xml",
+  "country": "JM",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Jamaica Observer",
+  "url": "https://www.jamaicaobserver.com/feed/",
+  "country": "JM",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "The Star (Kenya) (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:the-star.co.ke+when:2d&hl=en-KE&gl=KE&ceid=KE:en",
+  "country": "KE",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "The Standard (Kenya)",
+  "url": "https://www.standardmedia.co.ke/rss/headlines.php",
+  "country": "KE",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Capital FM",
+  "url": "https://www.capitalfm.co.ke/news/feed/",
+  "country": "KE",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Kenyans.co.ke",
+  "url": "https://www.kenyans.co.ke/feeds/news",
+  "country": "KE",
+  "lang": "en"
  },
  {
   "name": "24.kg",
@@ -238,6 +656,30 @@
   "url": "https://www.rfa.org/khmer/rss2.xml",
   "country": "KH",
   "lang": "km"
+ },
+ {
+  "name": "Comores Infos",
+  "url": "https://www.comoresinfos.net/feed/",
+  "country": "KM",
+  "lang": "fr"
+ },
+ {
+  "name": "Habari za Comores",
+  "url": "https://www.habarizacomores.com/feeds/posts/default?alt=rss",
+  "country": "KM",
+  "lang": "fr"
+ },
+ {
+  "name": "WINN FM",
+  "url": "https://www.winnmediaskn.com/feed/",
+  "country": "KN",
+  "lang": "en"
+ },
+ {
+  "name": "St Kitts Nevis Observer",
+  "url": "https://www.thestkittsnevisobserver.com/feed/",
+  "country": "KN",
+  "lang": "en"
  },
  {
   "name": "Astana Times",
@@ -276,6 +718,12 @@
   "lang": "lo"
  },
  {
+  "name": "The Voice St Lucia",
+  "url": "https://thevoiceslu.com/feed/",
+  "country": "LC",
+  "lang": "en"
+ },
+ {
   "name": "Ada Derana",
   "url": "https://www.adaderana.lk/rss.php",
   "country": "LK",
@@ -291,6 +739,82 @@
   "name": "Island LK",
   "url": "https://island.lk/feed/",
   "country": "LK",
+  "lang": "en"
+ },
+ {
+  "name": "FrontPage Africa",
+  "url": "https://frontpageafricaonline.com/feed/",
+  "country": "LR",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "The Reporter (Lesotho)",
+  "url": "https://www.thereporter.co.ls/feed/",
+  "country": "LS",
+  "lang": "en"
+ },
+ {
+  "name": "Newsday Lesotho",
+  "url": "https://newsdayonline.co.ls/feed/",
+  "country": "LS",
+  "lang": "en"
+ },
+ {
+  "name": "Lesotho Tribune",
+  "url": "https://lesothotribune.co.ls/feed/",
+  "country": "LS",
+  "lang": "en"
+ },
+ {
+  "name": "RTL Today",
+  "url": "https://today.rtl.lu/rss/headlines",
+  "country": "LU",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Luxembourg Times",
+  "url": "https://www.luxtimes.lu/rss",
+  "country": "LU",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Hespress English",
+  "url": "https://en.hespress.com/feed",
+  "country": "MA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Hespress Français",
+  "url": "https://fr.hespress.com/feed",
+  "country": "MA",
+  "lang": "fr"
+ },
+ {
+  "name": "Le360",
+  "url": "https://fr.le360.ma/arc/outboundfeeds/rss/?outputType=xml",
+  "country": "MA",
+  "lang": "fr"
+ },
+ {
+  "name": "Yabiladi",
+  "url": "https://www.yabiladi.com/rss/news.xml",
+  "country": "MA",
+  "lang": "fr"
+ },
+ {
+  "name": "Morocco World News (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:moroccoworldnews.com+when:2d&hl=en-US&gl=US&ceid=US:en",
+  "country": "MA",
+  "lang": "en"
+ },
+ {
+  "name": "Monaco Life",
+  "url": "https://monacolife.net/feed/",
+  "country": "MC",
   "lang": "en"
  },
  {
@@ -310,6 +834,18 @@
   "url": "https://www.midi-madagasikara.mg/feed/",
   "country": "MG",
   "lang": "fr"
+ },
+ {
+  "name": "Marshall Islands Journal",
+  "url": "https://marshallislandsjournal.com/feed/",
+  "country": "MH",
+  "lang": "en"
+ },
+ {
+  "name": "Republika English",
+  "url": "https://english.republika.mk/feed/",
+  "country": "MK",
+  "lang": "en"
  },
  {
   "name": "Journal du Mali",
@@ -360,6 +896,85 @@
   "lang": "mn"
  },
  {
+  "name": "Sahara Medias",
+  "url": "https://www.saharamedias.net/feed/",
+  "country": "MR",
+  "lang": "ar"
+ },
+ {
+  "name": "Kassataya",
+  "url": "https://kassataya.com/feed/",
+  "country": "MR",
+  "lang": "fr"
+ },
+ {
+  "name": "Newsbook",
+  "url": "https://newsbook.com.mt/en/feed/",
+  "country": "MT",
+  "lang": "en"
+ },
+ {
+  "name": "MaltaToday (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:maltatoday.com.mt+when:2d&hl=en-GB&gl=GB&ceid=GB:en",
+  "country": "MT",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Times of Malta",
+  "url": "https://timesofmalta.com/?feed=rss2",
+  "country": "MT",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Newsmoris",
+  "url": "https://newsmoris.com/feed/",
+  "country": "MU",
+  "lang": "fr"
+ },
+ {
+  "name": "L'Express Maurice (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:lexpress.mu+when:2d&hl=fr&gl=FR&ceid=FR:fr",
+  "country": "MU",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "Defimedia",
+  "url": "https://defimedia.info/rss.xml",
+  "country": "MU",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "The Times (Malawi)",
+  "url": "https://times.mw/feed/",
+  "country": "MW",
+  "lang": "en"
+ },
+ {
+  "name": "The Nation (Malawi)",
+  "url": "https://mwnation.com/feed/",
+  "country": "MW",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Nyasa Times",
+  "url": "https://www.nyasatimes.com/feed/",
+  "country": "MW",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Malay Mail",
+  "url": "https://www.malaymail.com/feed/rss/malaysia",
+  "country": "MY",
+  "lang": "en",
+  "trust": 2
+ },
+ {
   "name": "Club of Mozambique",
   "url": "https://clubofmozambique.com/feed/",
   "country": "MZ",
@@ -378,6 +993,38 @@
   "lang": "pt"
  },
  {
+  "name": "Zitamar",
+  "url": "https://www.zitamar.com/rss/",
+  "country": "MZ",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Carta de Moçambique (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:cartamz.com+when:2d&hl=pt-PT&gl=PT&ceid=PT:pt-150",
+  "country": "MZ",
+  "lang": "pt"
+ },
+ {
+  "name": "Windhoek Observer",
+  "url": "https://www.observer24.com.na/feed/",
+  "country": "NA",
+  "lang": "en"
+ },
+ {
+  "name": "The Namibian",
+  "url": "https://www.namibian.com.na/feed/",
+  "country": "NA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Les Nouvelles Calédoniennes (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:lnc.nc+when:2d&hl=fr&gl=FR&ceid=FR:fr",
+  "country": "NC",
+  "lang": "fr"
+ },
+ {
   "name": "Air Info Niger",
   "url": "https://airinfoagadez.com/feed/",
   "country": "NE",
@@ -394,6 +1041,38 @@
   "url": "https://nigerinter.com/feed/",
   "country": "NE",
   "lang": "fr"
+ },
+ {
+  "name": "Confidencial",
+  "url": "https://confidencial.digital/feed/",
+  "country": "NI",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "Articulo 66",
+  "url": "https://www.articulo66.com/feed/",
+  "country": "NI",
+  "lang": "es"
+ },
+ {
+  "name": "Despacho 505",
+  "url": "https://www.despacho505.com/feed/",
+  "country": "NI",
+  "lang": "es"
+ },
+ {
+  "name": "Divergentes",
+  "url": "https://www.divergentes.com/feed/",
+  "country": "NI",
+  "lang": "es"
+ },
+ {
+  "name": "La Prensa (Nicaragua) (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:laprensani.com+when:2d&hl=es-419&gl=US&ceid=US:es-419",
+  "country": "NI",
+  "lang": "es",
+  "trust": 2
  },
  {
   "name": "Kathmandu Post",
@@ -435,7 +1114,45 @@
   "name": "Post-Courier",
   "url": "https://postcourier.com.pg/feed/",
   "country": "PG",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Inside PNG",
+  "url": "https://insidepng.com/feed/",
+  "country": "PG",
   "lang": "en"
+ },
+ {
+  "name": "PINA",
+  "url": "https://pina.com.fj/feed/",
+  "country": "PG",
+  "lang": "en"
+ },
+ {
+  "name": "El Nuevo Día",
+  "url": "https://www.elnuevodia.com/arc/outboundfeeds/rss/?outputType=xml",
+  "country": "PR",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "Primera Hora",
+  "url": "https://www.primerahora.com/arc/outboundfeeds/rss/?outputType=xml",
+  "country": "PR",
+  "lang": "es"
+ },
+ {
+  "name": "NotiCel",
+  "url": "https://www.noticel.com/rss",
+  "country": "PR",
+  "lang": "es"
+ },
+ {
+  "name": "Metro Puerto Rico",
+  "url": "https://www.metro.pr/arc/outboundfeeds/rss/?outputType=xml",
+  "country": "PR",
+  "lang": "es"
  },
  {
   "name": "ABC Color",
@@ -456,6 +1173,19 @@
   "lang": "es"
  },
  {
+  "name": "The New Times (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:newtimes.co.rw+when:2d&hl=en-KE&gl=KE&ceid=KE:en",
+  "country": "RW",
+  "lang": "en"
+ },
+ {
+  "name": "KT Press",
+  "url": "https://www.ktpress.rw/feed/",
+  "country": "RW",
+  "lang": "en",
+  "trust": 2
+ },
+ {
   "name": "Island Sun",
   "url": "https://theislandsun.com.sb/feed/",
   "country": "SB",
@@ -465,6 +1195,12 @@
   "name": "SIBC",
   "url": "https://www.sibconline.com.sb/feed/",
   "country": "SB",
+  "lang": "en"
+ },
+ {
+  "name": "Seychelles Nation (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:nation.sc+when:2d&hl=en-KE&gl=KE&ceid=KE:en",
+  "country": "SC",
   "lang": "en"
  },
  {
@@ -489,6 +1225,39 @@
   "name": "Dabanga",
   "url": "https://www.dabangasudan.org/en/feed",
   "country": "SD",
+  "lang": "en"
+ },
+ {
+  "name": "CNA · Singapore",
+  "url": "https://www.channelnewsasia.com/api/v1/rss-outbound-feed?_format=xml&category=10416",
+  "country": "SG",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Straits Times · Singapore",
+  "url": "https://www.straitstimes.com/news/singapore/rss.xml",
+  "country": "SG",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "CNA · Singapore",
+  "url": "https://www.channelnewsasia.com/rssfeeds/8396082",
+  "country": "SG",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Sierraloaded",
+  "url": "https://sierraloaded.sl/feed/",
+  "country": "SL",
+  "lang": "en"
+ },
+ {
+  "name": "Sierra Leone Telegraph",
+  "url": "https://www.thesierraleonetelegraph.com/feed/",
+  "country": "SL",
   "lang": "en"
  },
  {
@@ -570,6 +1339,12 @@
   "lang": "nl"
  },
  {
+  "name": "Starnieuws",
+  "url": "https://www.starnieuws.com/rss/starnieuws.rss",
+  "country": "SR",
+  "lang": "nl"
+ },
+ {
   "name": "Radio Tamazuj",
   "url": "https://www.radiotamazuj.org/en/feed",
   "country": "SS",
@@ -582,6 +1357,31 @@
   "lang": "en"
  },
  {
+  "name": "La Prensa Gráfica (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:laprensagrafica.com+when:2d&hl=es-419&gl=US&ceid=US:es-419",
+  "country": "SV",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "Última Hora SV",
+  "url": "https://ultimahora.sv/feed/",
+  "country": "SV",
+  "lang": "es"
+ },
+ {
+  "name": "ContraPunto",
+  "url": "https://www.contrapunto.com.sv/feed/",
+  "country": "SV",
+  "lang": "es"
+ },
+ {
+  "name": "Eswatini Observer",
+  "url": "https://eswatiniobserver.com/feed/",
+  "country": "SZ",
+  "lang": "en"
+ },
+ {
   "name": "Journal du Tchad",
   "url": "https://journaldutchad.com/feed/",
   "country": "TD",
@@ -591,6 +1391,18 @@
   "name": "Tchadinfos",
   "url": "https://tchadinfos.com/feed/",
   "country": "TD",
+  "lang": "fr"
+ },
+ {
+  "name": "iciLome",
+  "url": "https://www.icilome.com/feed/",
+  "country": "TG",
+  "lang": "fr"
+ },
+ {
+  "name": "Republic of Togo (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:republicoftogo.com+when:2d&hl=fr&gl=FR&ceid=FR:fr",
+  "country": "TG",
   "lang": "fr"
  },
  {
@@ -618,6 +1430,79 @@
   "lang": "ru"
  },
  {
+  "name": "Tatoli (English)",
+  "url": "https://en.tatoli.tl/feed/",
+  "country": "TL",
+  "lang": "en"
+ },
+ {
+  "name": "Tatoli",
+  "url": "https://tatoli.tl/feed/",
+  "country": "TL",
+  "lang": "pt"
+ },
+ {
+  "name": "Turkmen.news",
+  "url": "https://turkmen.news/feed/",
+  "country": "TM",
+  "lang": "ru",
+  "trust": 2
+ },
+ {
+  "name": "Chronicles of Turkmenistan",
+  "url": "https://www.hronikatm.com/feed/",
+  "country": "TM",
+  "lang": "ru",
+  "trust": 2
+ },
+ {
+  "name": "Kapitalis",
+  "url": "https://kapitalis.com/tunisie/feed/",
+  "country": "TN",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "Mosaïque FM",
+  "url": "https://www.mosaiquefm.net/fr/rss",
+  "country": "TN",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "Webdo",
+  "url": "https://www.webdo.tn/fr/feed",
+  "country": "TN",
+  "lang": "fr"
+ },
+ {
+  "name": "Business News Tunisie (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:businessnews.com.tn+when:2d&hl=fr&gl=FR&ceid=FR:fr",
+  "country": "TN",
+  "lang": "fr",
+  "trust": 2
+ },
+ {
+  "name": "Kaniva Tonga",
+  "url": "https://www.kanivatonga.co.nz/feed/",
+  "country": "TO",
+  "lang": "en"
+ },
+ {
+  "name": "Trinidad Express",
+  "url": "https://trinidadexpress.com/search/?f=rss&t=article&c=news&l=50&s=start_time&sd=desc",
+  "country": "TT",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Trinidad Guardian (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:guardian.co.tt+when:2d&hl=en-US&gl=US&ceid=US:en",
+  "country": "TT",
+  "lang": "en",
+  "trust": 2
+ },
+ {
   "name": "Daily News TZ rss",
   "url": "https://dailynews.co.tz/rss",
   "country": "TZ",
@@ -628,6 +1513,19 @@
   "url": "https://dailynews.co.tz/feed/",
   "country": "TZ",
   "lang": "en"
+ },
+ {
+  "name": "The Chanzo",
+  "url": "https://thechanzo.com/feed/",
+  "country": "TZ",
+  "lang": "en"
+ },
+ {
+  "name": "The Citizen (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:thecitizen.co.tz+when:2d&hl=en-TZ&gl=TZ&ceid=TZ:en",
+  "country": "TZ",
+  "lang": "en",
+  "trust": 2
  },
  {
   "name": "Nile Post",
@@ -646,6 +1544,33 @@
   "url": "https://www.independent.co.ug/feed/",
   "country": "UG",
   "lang": "en"
+ },
+ {
+  "name": "Daily Monitor (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:monitor.co.ug+when:2d&hl=en-UG&gl=UG&ceid=UG:en",
+  "country": "UG",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "El Observador",
+  "url": "https://www.elobservador.com.uy/rss/pages/home.xml",
+  "country": "UY",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "El País (Uruguay)",
+  "url": "https://www.elpais.com.uy/rss/",
+  "country": "UY",
+  "lang": "es",
+  "trust": 2
+ },
+ {
+  "name": "Montevideo Portal",
+  "url": "https://www.montevideo.com.uy/anxml.aspx?59",
+  "country": "UY",
+  "lang": "es"
  },
  {
   "name": "Daryo",
@@ -678,6 +1603,81 @@
   "lang": "ru"
  },
  {
+  "name": "VnExpress International",
+  "url": "https://e.vnexpress.net/rss/news.rss",
+  "country": "VN",
+  "lang": "en"
+ },
+ {
+  "name": "Vanuatu Daily Post (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:dailypost.vu+when:2d&hl=en-AU&gl=AU&ceid=AU:en",
+  "country": "VU",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Samoa Observer (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:samoaobserver.ws+when:2d&hl=en-NZ&gl=NZ&ceid=NZ:en",
+  "country": "WS",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Prishtina Insight",
+  "url": "https://prishtinainsight.com/feed/",
+  "country": "XK",
+  "lang": "en"
+ },
+ {
+  "name": "IOL",
+  "url": "https://www.iol.co.za/rss",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "GroundUp",
+  "url": "https://groundup.org.za/sitenews/rss/",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "eNCA",
+  "url": "https://www.enca.com/rss.xml",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "News24 (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:news24.com+when:2d&hl=en-ZA&gl=ZA&ceid=ZA:en",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "EWN (via Google News)",
+  "url": "https://news.google.com/rss/search?q=site:ewn.co.za+when:2d&hl=en-ZA&gl=ZA&ceid=ZA:en",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Daily Maverick",
+  "url": "https://www.dailymaverick.co.za/dmrss/",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "TimesLIVE",
+  "url": "https://www.timeslive.co.za/arc/outboundfeeds/rss/",
+  "country": "ZA",
+  "lang": "en",
+  "trust": 2
+ },
+ {
   "name": "Diggers",
   "url": "https://diggers.news/feed/",
   "country": "ZM",
@@ -687,7 +1687,8 @@
   "name": "Lusaka Times",
   "url": "https://www.lusakatimes.com/feed/",
   "country": "ZM",
-  "lang": "en"
+  "lang": "en",
+  "trust": 2
  },
  {
   "name": "Mwebantu",
@@ -722,6 +1723,25 @@
  {
   "name": "The Standard Zimbabwe",
   "url": "https://www.thestandard.co.zw/feed/",
+  "country": "ZW",
+  "lang": "en"
+ },
+ {
+  "name": "NewsDay Zimbabwe",
+  "url": "https://www.newsday.co.zw/feed",
+  "country": "ZW",
+  "lang": "en",
+  "trust": 2
+ },
+ {
+  "name": "Nehanda Radio",
+  "url": "https://nehandaradio.com/feed/",
+  "country": "ZW",
+  "lang": "en"
+ },
+ {
+  "name": "ZimEye",
+  "url": "https://www.zimeye.net/feed/",
   "country": "ZW",
   "lang": "en"
  }

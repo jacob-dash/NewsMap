@@ -265,6 +265,10 @@ let refreshing = false;
 export async function refreshHappenings() {
   if (!c.enabled || refreshing) return;
   refreshing = true;
+  // Whatever goes wrong below, the flag comes down again: left up, no later refresh would ever run.
+  try { await refreshAll(); } catch (e) { log('refresh failed:', String(e?.message || e).slice(0, 200)); } finally { refreshing = false; }
+}
+async function refreshAll() {
   const st = happenings.status;
   let tm = null, wd = null, ra = null;
   if (c.ticketmasterKey) {
@@ -283,7 +287,6 @@ export async function refreshHappenings() {
   // Event names in other scripts (Cyrillic, CJK, Arabic...) get an English version; cached, so only new names cost anything.
   for (const e of happenings.events) if (!e.nameEn) translate(e.name, '', (en) => { e.nameEn = en; });
   fs.promises.writeFile(FILE, JSON.stringify({ fetchedAt: new Date().toISOString(), events: happenings.events })).catch(() => {});
-  refreshing = false;
 }
 
 // ---- Queries ----

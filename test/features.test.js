@@ -105,6 +105,25 @@ test('the firewall summary is trimmed to what the panel shows', async () => {
   assert.deepEqual(shapeDashboard(null).counts, { now: 0, look: 0, routine: 0 });
 });
 
+test('repository risk is scoped by full repository name and retains incomplete scan status', async () => {
+  const { shapeRepositoryRisk } = await import('../server/netguard.js');
+  const scan = { enabled: true, running: true, total: 3, scanned: 1, repositories: [
+    { name: 'one/app', status: 'partial', findings: [{ severity: 'unknown' }, { severity: 'critical' }] },
+    { name: 'two/app', status: 'unavailable', findings: [{ severity: 'MODERATE', exploited: true }] },
+    { name: 'one/clean', status: 'checked', findings: [] },
+  ] };
+  const risk = shapeRepositoryRisk(scan);
+  assert.equal(risk.state, 'scanning');
+  assert.equal(risk.gaps, 2);
+  assert.deepEqual(risk.affected, [
+    { name: 'two/app', findings: 1, highest: 'medium', exploited: 1, stale: true },
+    { name: 'one/app', findings: 2, highest: 'critical', exploited: 0, stale: false },
+  ]);
+  assert.deepEqual(shapeRepositoryRisk({ ...scan, enabled: false }), { state: 'disabled' });
+  assert.equal(shapeRepositoryRisk({ ...scan, error: 'failed' }).state, 'error');
+  assert.equal(shapeRepositoryRisk(null).state, 'unavailable');
+});
+
 test('seen ids survive a rewrite and later appends', async () => {
   const { readSeen, writeSeen } = await import('../server/seen.js');
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
@@ -122,5 +141,41 @@ test('seen ids survive a rewrite and later appends', async () => {
   assert.equal(back.get('late'), 1_700_000_999_999);
   assert.equal(back.get('id-7'), 1_800_000_000_000, 'a later line wins');
   assert.equal(readSeen(path.join(path.dirname(file), 'missing.txt'), new Map()), false);
+});
+
+test('the compact seen table agrees with a Map, drops expired ids, and the file is compacted without them', async () => {
+  const { SeenSet, readSeen, writeSeen, compactSeenFile } = await import('../server/seen.js');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path'), crypto = await import('node:crypto');
+  const id = (i) => crypto.createHash('sha1').update(String(i)).digest('hex');
+  const base = 1_700_000_000_000, n = 150_000;
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nm-seen-')), 'seen.txt');
+  const map = new Map();
+  for (let i = 0; i < n; i++) map.set(id(i), base + i * 1000);
+  map.set('not a hash id', base + 5000);
+  writeSeen(file, map);
+  const set = new SeenSet();
+  assert.equal(readSeen(file, set), true);
+  assert.equal(set.size, map.size);
+  for (let i = 0; i < n; i += 37) assert.equal(set.get(id(i)), base + i * 1000);
+  assert.ok(set.has('not a hash id'));
+  for (let i = n; i < n + 5000; i++) assert.equal(set.has(id(i)), false);
+  set.set(id(3), base + 900_000_000); // an id seen again keeps one entry
+  assert.equal(set.size, map.size);
+  assert.equal(set.get(id(3)), base + 900_000_000);
+  // Everything before the half-way point expires (id 3 was refreshed and stays; the odd id is old and goes).
+  const cutoff = base + (n / 2) * 1000;
+  assert.equal(set.prune(cutoff), n / 2);
+  assert.equal(set.size, n / 2 + 1);
+  assert.equal(set.has(id(10)), false);
+  assert.ok(set.has(id(3)) && set.has(id(n / 2)) && set.has(id(n - 1)));
+  assert.equal(set.prune(cutoff), 0);
+  fs.appendFileSync(file, 'broken line\n');
+  compactSeenFile(file, cutoff);
+  const back = new SeenSet();
+  readSeen(file, back);
+  assert.equal(back.size, n / 2);
+  assert.ok(back.has(id(n / 2)) && !back.has(id(n / 2 - 1)));
+  compactSeenFile(path.join(path.dirname(file), 'fresh.txt'), cutoff);
+  assert.equal(fs.readFileSync(path.join(path.dirname(file), 'fresh.txt'), 'utf8'), '');
 });
 

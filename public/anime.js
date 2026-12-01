@@ -112,6 +112,22 @@
     ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures })[state.tab]();
     renderAcct(); renderFoot(); renderDetail();
   }
+  // One day's episodes with back-to-back episodes of the same show (a marathon) folded into one run, kept where
+  // the show first appears in the day.
+  function epRuns(items) {
+    const shows = new Map();
+    items.forEach((it, at) => { if (!shows.has(it.id)) shows.set(it.id, []); shows.get(it.id).push({ it, at }); });
+    const runs = [];
+    for (const eps of shows.values()) {
+      eps.sort((a, b) => a.it.episode - b.it.episode || a.at - b.at);
+      let run = null;
+      for (const { it, at } of eps) {
+        if (run && it.episode === run.items[run.items.length - 1].episode + 1) { run.items.push(it); run.at = Math.min(run.at, at); }
+        else runs.push(run = { at, items: [it] });
+      }
+    }
+    return runs.sort((a, b) => a.at - b.at).map((r) => r.items);
+  }
   function renderCal() {
     if (!state.sched) return;
     const items = state.sched.items.filter((i) => matches(i) && (!state.onlyMine || state.mine.has(i.id)));
@@ -121,10 +137,18 @@
     const byKey = new Map(days.map((d) => [d.key, d]));
     for (const it of items) byKey.get(dayKey(it.airingAt))?.items.push(it);
     const nowS = Date.now() / 1000;
-    cal.innerHTML = days.map((day) => `<div class="an-day${day.i === 0 ? ' today' : ''}"><div class="an-dayh">${dayLabel(day.d, day.i)} <span class="d">${monthDay(day.d)}</span><span class="n">${day.items.length || ''}</span></div><div class="an-dayl">${day.items.length ? day.items.map((it) => `
-      <div class="an-ep${it.airingAt < nowS - (it.duration || 24) * 60 ? ' aired' : ''}${state.mine.has(it.id) ? ' mine' : ''}" data-id="${it.id}" data-sid="${it.scheduleId}" style="--c:${esc(col(it.id) || it.color || '')}">
-        <img src="${esc(it.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(it.title)}</div><div class="m"><b>${epLabel(it.episode, it.episodes)}</b><span>${hhmm(it.airingAt)}</span><span class="cd">${countdown(it.airingAt, it.duration)}</span>${tag(it.id)}</div></div></div>`).join('')
-      : `<div class="an-empty">${state.q || state.onlyMine ? 'Nothing matches' : 'Nothing scheduled'}</div>`}</div></div>`).join('');
+    const over = (it) => it.airingAt < nowS - (it.duration || 24) * 60;
+    const row = (run) => {
+      // A run of several episodes stands in for the one that is on now or up next (the last one once all have aired).
+      const first = run[0], last = run[run.length - 1], it = run.find((e) => !over(e)) || last;
+      const eps = run.length > 1 ? `Eps ${first.episode}–${last.episode}${it.episodes ? `/${it.episodes}` : ''}` : epLabel(it.episode, it.episodes);
+      const from = hhmm(first.airingAt), to = hhmm(last.airingAt);
+      return `
+      <div class="an-ep${over(last) ? ' aired' : ''}${state.mine.has(it.id) ? ' mine' : ''}" data-id="${it.id}" data-sid="${it.scheduleId}" style="--c:${esc(col(it.id) || it.color || '')}">
+        <img src="${esc(it.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(it.title)}</div><div class="m"><b>${eps}</b><span>${from === to ? from : `${from}–${to}`}</span><span class="cd">${countdown(it.airingAt, it.duration)}</span>${tag(it.id)}</div></div></div>`;
+    };
+    cal.innerHTML = days.map((day) => { const runs = epRuns(day.items); return `<div class="an-day${day.i === 0 ? ' today' : ''}"><div class="an-dayh">${dayLabel(day.d, day.i)} <span class="d">${monthDay(day.d)}</span><span class="n">${runs.length || ''}</span></div><div class="an-dayl">${runs.length ? runs.map(row).join('')
+      : `<div class="an-empty">${state.q || state.onlyMine ? 'Nothing matches' : 'Nothing scheduled'}</div>`}</div></div>`; }).join('');
     if (!state.sched.items.length) cal.innerHTML = `<div class="an-empty">${state.sched.error ? `AniList could not be reached: ${esc(state.sched.error)}` : 'The schedule is being fetched; try again in a moment.'}</div>`;
   }
   function renderList() {
@@ -213,8 +237,12 @@
     const total12 = weeks.reduce((n, w) => n + w.episodes, 0), hours = (min) => (min >= 600 ? Math.round(min / 60) : Math.round(min / 6) / 10);
     const tile = (v, k) => `<div class="an-tile"><b>${v}</b><span>${k}</span></div>`;
     const wk = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    put(el, `<div class="an-tiles">${tile(cur.episodes, `episodes this week · ${hours(cur.minutes)} h`)}${tile(Math.round(total12 / weeks.length * 10) / 10, 'episodes a week, 12-week average')}${tile(NM.fmt(t.episodes), 'episodes in total')}${tile(`${(t.minutes / 1440).toFixed(1)} d`, 'time watched')}${tile(t.titles, 'titles')}${t.meanScore ? tile(t.meanScore, 'mean score') : ''}</div>
-      <div class="an-sec"><h4>Episodes per week</h4><div class="an-bars">${weeks.map((w, i) => `<div class="b${i === weeks.length - 1 ? ' now' : ''}" title="Week of ${esc(wk(w.start))}: ${w.episodes} episode${w.episodes === 1 ? '' : 's'}, ${hours(w.minutes)} h"><em>${w.episodes || ''}</em><i style="height:${Math.round(100 * w.episodes / max)}%"></i><span>${esc(wk(w.start))}</span></div>`).join('')}</div></div>
+    // ISO 8601 week: Monday to Sunday (the server's buckets), numbered by the year its Thursday falls in, so week 1 is the one holding 4 January.
+    const iso = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7)); const y = d.getFullYear(); return { year: y, week: Math.floor(Math.round((d - new Date(y, 0, 1)) / 864e5) / 7) + 1 }; };
+    const wkName = (ms) => { const w = iso(ms); return `${w.year} Week ${w.week}`; };
+    const wkSpan = (ms) => { const e = new Date(ms); e.setDate(e.getDate() + 6); return `${wk(ms)} to ${wk(e.getTime())}`; };
+    put(el, `<div class="an-tiles">${tile(cur.episodes, `episodes this week (${cur.start ? wkName(cur.start) : 'no data'}) · ${hours(cur.minutes)} h`)}${tile(Math.round(total12 / weeks.length * 10) / 10, 'episodes a week, 12-week average')}${tile(NM.fmt(t.episodes), 'episodes in total')}${tile(`${(t.minutes / 1440).toFixed(1)} d`, 'time watched')}${tile(t.titles, 'titles')}${t.meanScore ? tile(t.meanScore, 'mean score') : ''}</div>
+      <div class="an-sec"><h4>Episodes per week <small>ISO weeks, Monday to Sunday</small></h4><div class="an-bars">${weeks.map((w, i) => `<div class="b${i === weeks.length - 1 ? ' now' : ''}" title="${esc(wkName(w.start))} (${esc(wkSpan(w.start))}): ${w.episodes} episode${w.episodes === 1 ? '' : 's'}, ${hours(w.minutes)} h"><em>${w.episodes || ''}</em><i style="height:${Math.round(100 * w.episodes / max)}%"></i><span><b>${iso(w.start).year} <br><u>Week&nbsp;</u>${iso(w.start).week}</b><small>${esc(wk(w.start))}</small></span></div>`).join('')}</div></div>
       <div class="an-sec"><h4>Recent</h4><div class="an-acts">${stats.recent.length ? stats.recent.map((a) => `<div class="an-act" data-id="${a.id}"><img src="${esc(a.cover)}" alt="" loading="lazy" /><div><b>${esc(a.title)}</b><span>${esc(a.status)}${a.progress ? ` ${esc(a.progress)}` : ''} · ${NM.ago(new Date(a.at).toISOString())}</span></div></div>`).join('') : '<div class="an-empty">No activity on AniList yet.</div>'}</div></div>`);
   }
 
@@ -313,6 +341,16 @@
   setTimeout(() => { if (!alertsOn) return; if (window.__TAURI__) askPermission(); if (!state.sched) loadSchedule(); if (!state.lists) loadLists(); }, 4000);
   setInterval(() => { if (alertsOn && !state.open) { loadSchedule(); loadLists(); } }, 30 * 60_000);
 
+  async function openAnimdl(m, ep, button) {
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/anime/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: m.id, episode: ep || 1, title: m.romaji || m.title || '' }) });
+      const r = await response.json();
+      if (!response.ok || !r.opened) throw new Error(r.error || r.reason || 'AnimDL did not start');
+      note(`AnimDL opened for episode ${r.episode || ep || 1}. Choose your show and source in its window.`);
+    } catch (e) { note(e.message || 'Could not start AnimDL. Check that NewsMap is running on this PC.'); }
+    finally { button.disabled = false; }
+  }
   // ---- Detail card ----
   function openDetail(id, scheduleId, given) {
     const it = (scheduleId && state.sched?.items.find((i) => i.scheduleId === scheduleId)) || state.sched?.items.find((i) => i.id === id) || state.mine.get(id) || given;
@@ -340,10 +378,12 @@
           ${connected ? `<select id="animeStatusSel" ${state.busy.has(m.id) ? 'disabled' : ''}><option value="">Not on my list</option>${LIST_ORDER.map((s) => `<option value="${s}" ${mine?.status === s ? 'selected' : ''}>${STATUS[s][0]}</option>`).join('')}</select>
             ${mine ? stepper({ ...m, progress: mine.progress }) : ''}
             ${it.airingAt && it.airingAt < Date.now() / 1000 && (!mine || mine.progress < it.episode) ? `<button class="btn sm" id="animeWatched" ${state.busy.has(m.id) ? 'disabled' : ''}>Watched ep ${it.episode}</button>` : ''}` : state.account?.configured ? `<a class="btn sm" href="/auth/anilist">Connect AniList to track this</a>` : ''}
-          <a class="btn sm" href="${esc(m.url)}" target="_blank" rel="noopener" style="margin-left:auto">AniList ↗</a>${m.mal ? `<a class="btn sm" href="https://myanimelist.net/anime/${m.mal}" target="_blank" rel="noopener">MAL ↗</a>` : ''}
+          <button class="btn sm" id="animeAnimdl" style="margin-left:auto" title="Watch episode ${mine?.progress > 0 && (!m.episodes || mine.progress < m.episodes) ? mine.progress + 1 : 1} with AnimDL">Watch · AnimDL ↗</button>
+          <a class="btn sm" href="${esc(m.url)}" target="_blank" rel="noopener">AniList ↗</a>${m.mal ? `<a class="btn sm" href="https://myanimelist.net/anime/${m.mal}" target="_blank" rel="noopener">MAL ↗</a>` : ''}
         </div>
       </div>`;
     $('#animeDetailClose').onclick = closeDetail;
+    $('#animeAnimdl').onclick = (e) => openAnimdl(m, mine?.progress > 0 && (!m.episodes || mine.progress < m.episodes) ? mine.progress + 1 : 1, e.currentTarget);
     const sel = $('#animeStatusSel'); if (sel) sel.onchange = () => { if (!sel.value) remove(m.id); else save(m.id, { status: sel.value, progress: sel.value === 'COMPLETED' && m.episodes ? m.episodes : undefined }); };
     const w = $('#animeWatched'); if (w) w.onclick = () => save(m.id, { progress: it.episode, status: mine?.status && mine.status !== 'PLANNING' ? undefined : (m.episodes && it.episode >= m.episodes ? 'COMPLETED' : 'CURRENT') });
   }
@@ -362,7 +402,7 @@
       const pick = choices[Math.floor(Math.random() * choices.length)];
       lastRandomId = pick.id;
       hideDrop();
-      openDetail(pick.id, 0, pick);
+      openDetail(pick.id, 0, pick); // only shows the pick: nothing opens until Watch (AnimDL) is clicked
     } finally { button.disabled = false; }
   };
   root.addEventListener('click', (e) => {

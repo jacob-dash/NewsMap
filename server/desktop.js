@@ -16,6 +16,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config } from './config.js';
+import { desktopKeepalive } from './desktop-keepalive.js';
 import { record as recordLedger } from './usage.js';
 import { store } from './store.js';
 
@@ -41,7 +42,7 @@ function tools() {
         try { if (t.match) match = new RegExp(String(t.match).slice(0, 200), 'i'); } catch { /* shown as not startable */ }
         // Anything malformed is skipped rather than half-trusted.
         if (!/^[a-z0-9-]{1,40}$/.test(t.id || '') || !target || (t.args && !args(t.args)) || (!t.once && !match)) continue;
-        out.push({ id: t.id, name: String(t.name || t.id).slice(0, 60), about: String(t.about || '').slice(0, 200), once: Boolean(t.once), script: Boolean(t.script), target, args: args(t.args) || [], match, stop: t.stop === 'kill' ? 'kill' : args(t.stop) });
+        out.push({ id: t.id, name: String(t.name || t.id).slice(0, 60), about: String(t.about || '').slice(0, 200), once: Boolean(t.once), keepRunning: t.keepRunning === true && !t.once, script: Boolean(t.script), target, args: args(t.args) || [], match, stop: t.stop === 'kill' ? 'kill' : args(t.stop) });
       }
       listed = { at: 0, mtime, tools: out, error: '' };
     }
@@ -82,7 +83,7 @@ function launch(tool, args) {
 export async function getDesktop() {
   const { tools: list, error } = tools();
   const live = await running();
-  return { enabled: Boolean(root), error: error || null, wallPort: d.wallPort, picker: pickerStatus(), tools: list.map((t) => { const n = pidsOf(t, live).length; return { id: t.id, name: t.name, about: t.about, once: t.once, running: n > 0, canStop: Boolean(t.stop) }; }) };
+  return { enabled: Boolean(root), error: error || null, wallPort: d.wallPort, picker: pickerStatus(), tools: list.map((t) => { const n = pidsOf(t, live).length; return { id: t.id, name: t.name, about: t.about, once: t.once, running: n > 0, keepRunning: t.keepRunning, canStop: Boolean(t.stop) && !t.keepRunning }; }) };
 }
 export async function setDesktop(id, verb) {
   const tool = tools().tools.find((t) => t.id === id);
@@ -93,6 +94,7 @@ export async function setDesktop(id, verb) {
     await launch(tool, tool.args);
     console.log(`[desktop] started ${tool.id}`);
   } else if (verb === 'stop') {
+    if (tool.keepRunning) throw fail(409, `${tool.name} is kept running automatically; turn off keepRunning in desktop-tools.json first`);
     if (!tool.stop) throw fail(400, `${tool.name} cannot be stopped from here`);
     if (!pids.length) return;
     if (tool.stop === 'kill') for (const pid of pids) { try { process.kill(pid); } catch { /* already gone */ } }
@@ -292,9 +294,17 @@ async function pickRound() {
   } finally { busy = false; }
 }
 
+const keepalive = desktopKeepalive({ tools: () => tools().tools, running, launch, matches: pidsOf });
+let desktopStarted = false;
+
 export function startDesktop() {
-  if (!root) return;
+  if (!root || desktopStarted) return;
   if (!fs.existsSync(root)) { console.warn('[desktop] DESKTOP_DIR does not exist'); return; }
+  desktopStarted = true;
+  if (process.platform === 'win32') {
+    void keepalive.tick();
+    setInterval(() => { void keepalive.tick(); }, 30_000).unref();
+  }
   if (d.pickStreams && config.apiKey) setInterval(() => { pickRound().catch(() => {}); }, 15_000).unref();
 }
-export const desktopStatus = () => ({ enabled: Boolean(root), tools: root ? tools().tools.length : 0, error: root ? tools().error || null : null, picker: pickerStatus() });
+export const desktopStatus = () => ({ enabled: Boolean(root), tools: root ? tools().tools.length : 0, error: root ? tools().error || null : null, picker: pickerStatus(), keepalive: { intervalSeconds: 30, ...keepalive.status } });

@@ -103,8 +103,10 @@
     $('#currentPassword').required = Boolean(auth?.password);
     loginBox.classList.add('hidden'); $('#logout').classList.remove('hidden'); stop(); loadStatus(); loadSources();
     const u = $('#adminUser'); if (auth?.user) { u.textContent = `${auth.user.name} · ${auth.user.via}`; u.classList.remove('hidden'); }
-    timers = [setInterval(loadStatus, 5000), setInterval(loadSources, 30_000)];
+    // The status read is the heaviest the server answers; a hidden admin tab does not ask for it every five seconds.
+    timers = [setInterval(() => { if (!document.hidden) loadStatus(); }, 5000), setInterval(() => { if (!document.hidden) loadSources(); }, 30_000)];
   }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && timers.length) loadStatus(); });
   function stop() { timers.forEach(clearInterval); timers = []; }
 
   // ---- Render ----

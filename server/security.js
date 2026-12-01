@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import sharp from 'sharp';
 import { config } from './config.js';
 
 const buckets = new Map();
@@ -19,12 +18,15 @@ export function rateLimit(scope, limit = 30, windowMs = 60_000) {
     next();
   };
 }
+// The vault's short address: the anime page checks it can reach it before "Open vault" links there.
+const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ? new URL(config.vault.url).origin : ''; } catch { return ''; } })();
+const CSP = "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net https://cdnjs.cloudflare.com; connect-src 'self' https://cdnjs.cloudflare.com http://ipc.localhost" + (vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 export function securityHeaders(req, res, next) {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
   // Only the hosts the page really uses: Leaflet from cdnjs, map tiles from ArcGIS, cover art from AniList,
   // figure pictures from MyFigureCollection.
   // http://ipc.localhost is the desktop shell's own bridge. A new image or API host must be added here.
-  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net https://cdnjs.cloudflare.com; connect-src 'self' https://cdnjs.cloudflare.com http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  res.set('Content-Security-Policy', CSP);
   if (config.publicUrl.startsWith('https://')) res.set('Strict-Transport-Security', 'max-age=31536000');
   if (/^\/(api|auth|admin)/.test(req.path)) res.set('Cache-Control', 'no-store');
   next();
@@ -63,6 +65,14 @@ function capScene() {
   for (let i = 0; i < 140; i++) parts.push(`<circle cx="${r(CAP.w)}" cy="${r(CAP.h)}" r="${(5 + r(10)) / 10}" fill="${r(2) ? '#fff' : '#000'}" opacity="${(15 + r(30)) / 100}"/>`);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${CAP.w}" height="${CAP.h}">${parts.join('')}</svg>`;
 }
+// The image library is only needed to draw a login puzzle, so it is loaded on the first one (it costs tens of MB of
+// native memory otherwise held from startup), without its pixel cache and on one thread.
+let sharpLib;
+async function loadSharp() {
+  if (!sharpLib) { sharpLib = (await import('sharp')).default; sharpLib.cache(false); sharpLib.concurrency(1); }
+  return sharpLib;
+}
+
 export async function captcha(req, res) {
   if (!allowAttempt('captcha-global', 120, 60_000)) return res.status(429).json({ error: 'Verification busy. Try again later.' });
   const now = Date.now();
@@ -71,6 +81,7 @@ export async function captcha(req, res) {
   const x = crypto.randomInt(90, CAP.w - CAP.size - 8), y = crypto.randomInt(12, CAP.h - CAP.size - 12);
   // The decoy sits well away from the real gap and has a different outline, so a person is not misled by it.
   const decoyX = (x > 170 ? x - 70 - crypto.randomInt(40) : x + 70 + crypto.randomInt(40)) + 24, decoyY = 24 + crypto.randomInt(CAP.h - 48);
+  const sharp = await loadSharp();
   const base = await sharp(Buffer.from(capScene())).png().toBuffer();
   const piece = await sharp(base).extract({ left: x, top: y, width: CAP.size, height: CAP.size }).ensureAlpha()
     .composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${CAP.size}" height="${CAP.size}">${capShape(0, 0, 'fill="#fff"')}</svg>`), blend: 'dest-in' }]).png().toBuffer();

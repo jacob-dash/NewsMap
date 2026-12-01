@@ -4,6 +4,9 @@ import { requireAuth, isAuthed } from '../auth.js';
 import { rateLimit } from '../security.js';
 import { getSchedule, getMedia, searchAnime, accountInfo, getLists, getSeason, getStats, saveEntry, removeEntry, disconnect as animeDisconnect, connectStart, connectCallback } from '../anime.js';
 import { nowPayload, skipCurrent, addCurrent, testTitle } from '../watch.js';
+import { openAnimdl, streamArgs } from '../animdl.js';
+
+const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
 
 export function animeRoutes(app) {
   // AniList (anime calendar): /auth/anilist -> anilist.co -> /auth/callback (the redirect URL registered with the client).
@@ -13,7 +16,7 @@ export function animeRoutes(app) {
   const animeErr = (res, e) => res.status(e.status && e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message });
   app.get('/api/anime/schedule', (req, res) => res.json({ ...getSchedule(), adult: config.anime.adult, mfc: config.mfc.user, account: isAuthed(req) ? accountInfo() : { connected: false, configured: true, loginRequired: true }, now: new Date().toISOString() }));
   // A connected AniList account and screen/window titles are private, including all mutations.
-  app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now', '/api/anime/stats'], requireAuth);
+  app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now', '/api/anime/stats', '/api/anime/open'], requireAuth);
   app.use('/api/anime', rateLimit('anime', 90));
   app.get('/api/anime/media/:id', (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' }); getMedia(id).then((m) => res.json(m)).catch((e) => animeErr(res, e)); });
   app.get('/api/anime/search', (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); if (q.length < 2) return res.json({ results: [] }); searchAnime(q).then((results) => res.json({ results })).catch((e) => animeErr(res, e)); });
@@ -29,6 +32,13 @@ export function animeRoutes(app) {
   });
   app.delete('/api/anime/entry/:id', (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' }); removeEntry(id).then((r) => res.json(r)).catch((e) => animeErr(res, e)); });
   app.post('/api/anime/disconnect', (_req, res) => { animeDisconnect(); res.json({ ok: true }); });
+  // Launch AnimDL only for an authenticated page on this PC, never through a tunnel or another device.
+  app.post('/api/anime/open', (req, res) => {
+    const b = req.body || {}, target = { id: Number(b.id), episode: b.episode == null ? 1 : Number(b.episode), title: String(b.title || '') };
+    if (!LOOPBACK.test(req.socket.remoteAddress || '') || !/^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(req.hostname || '')) return res.status(403).json({ opened: false, error: 'Open NewsMap on this PC to use AnimDL' });
+    try { streamArgs(target); } catch (e) { return res.status(400).json({ error: e.message }); }
+    openAnimdl(target).then((r) => res.status(r.opened ? 200 : 503).json(r)).catch((e) => animeErr(res, e));
+  });
   // Watch detection: what is on screen right now, and the two buttons on the calendar's bar.
   app.get('/api/anime/now', (_req, res) => res.json(nowPayload()));
   app.post('/api/anime/now/skip', (_req, res) => res.json(skipCurrent()));

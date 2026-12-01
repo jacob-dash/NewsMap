@@ -17,7 +17,7 @@ export function extraRoutes(app) {
   app.post('/api/figures/settings', requireAuth, (req, res) => { setFigureUser(req.body?.user).then((s) => res.json(s)).catch((e) => figErr(res, e)); });
   app.post('/api/figures/refresh', requireAuth, rateLimit('figures-refresh', 6, 10 * 60_000), (_req, res) => { refreshFigures().catch(() => {}); res.json(figuresStatus()); });
   app.get('/api/figures', requireAuth, (_req, res) => res.json(getFigures()));
-  // The firewall summary is about this PC: signed-in only, read-only, and never on the public event stream.
+  // PC alerts and private repository findings share this signed-in, read-only route.
   app.get('/api/netguard', requireAuth, (_req, res) => { getNetguard().then((s) => res.json(s)).catch(() => res.status(502).json({ error: 'The firewall could not be read' })); });
   // Notes are private: every route needs a session. Saving is frequent (the editor saves as you type), so the limit is loose.
   const noteErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : 500).json({ error: e.status ? e.message : 'The note could not be saved' });

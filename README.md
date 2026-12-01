@@ -34,7 +34,7 @@ NewsMap watches more than 4,000 news sources around the clock. Claude ranks ever
 | **Elections and happenings** | Upcoming and live elections worldwide, plus what's on tonight in each city: concerts, club nights, sports, festivals. |
 | **Anime tracker** | A weekly airing calendar with AniList sync. NewsMap detects which episode you're watching in your browser or media player and updates your progress automatically. |
 | **Desktop app** | A lightweight Tauri shell with a tray icon, native notifications, start at login and remembered window size and position. |
-| **Cheap to run** | A two-stage Claude pipeline, batching and hourly caps keep the whole news desk at about **$1–2 a day**. |
+| **Cheap to run** | A two-stage Claude pipeline, batching and hourly caps keep the whole news desk at about **$1–2 a day**, or free on NVIDIA models through [OmniRoute](#routing-through-omniroute-free-models). |
 
 ---
 
@@ -174,6 +174,62 @@ The news desk is built to be cheap without losing judgment:
 
 With the full source list, the pipeline runs at a few million tokens, about **$1–2 a day**.
 
+### Routing through OmniRoute (free models)
+
+NewsMap can send every model call through a local [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway instead of the Anthropic API, so free providers do the work. It works well on **NVIDIA's free API** ([build.nvidia.com](https://build.nvidia.com)). That API allows about 40 requests a minute and publishes no daily token cap. NewsMap averages about 3 calls a minute, roughly 20M tokens a day.
+
+**Setup (Windows)**
+
+1. Install the gateway with `npm install -g omniroute`. It needs Node 22.22.2 or newer. If your system Node is older, unzip a portable Node 22 into `%LOCALAPPDATA%\omniroute-node`; `scripts/start-omniroute.ps1` finds it there, or uses the path in `OMNIROUTE_NODE`. Your system Node stays as it is.
+2. Lock it down in `%USERPROFILE%\.omniroute\.env`:
+   ```
+   OMNIROUTE_SERVER_HOST=127.0.0.1
+   APP_BIND_HOST=127.0.0.1
+   REQUIRE_API_KEY=true
+   JWT_SECRET=<random>
+   API_KEY_SECRET=<random>
+   INITIAL_PASSWORD=<random>
+   ```
+3. Run `scripts/start-omniroute.ps1` and open `http://localhost:20128`. Add your NVIDIA key under **Providers** and create an API key for NewsMap under **API Keys**.
+4. Create two combos (fallback chains):
+   ```
+   omniroute combo create newsmap-screen --strategy priority --models "nvidia/nvidia/nemotron-3-ultra-550b-a55b,nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+   omniroute combo create newsmap-desk   --strategy priority --models "nvidia/nvidia/nemotron-3-ultra-550b-a55b,nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+   ```
+5. In `.env`:
+   ```
+   OMNIROUTE_API_KEY=<the key from step 3>
+   OMNIROUTE_BASE_URL=http://127.0.0.1:20128
+   TRIAGE_MODEL=newsmap-desk
+   STAGE1_MODEL=newsmap-screen
+   DESK_MODEL_WIDE=newsmap-screen
+   ```
+   Restart with `npm run restart`. While `OMNIROUTE_API_KEY` is set, `ANTHROPIC_API_KEY` is not used, so it can stay in `.env` for other tools. Comment out `OMNIROUTE_API_KEY` to go back to Claude.
+
+**What changes on the gateway path** (all in `server/llm.js`)
+
+- Calls go to OmniRoute's Anthropic-compatible `/v1/messages` endpoint. The background launcher (`scripts/run-server.ps1`) starts OmniRoute before the server.
+- OmniRoute drops Anthropic's structured-output schema when it translates a request for another provider. NewsMap writes the JSON Schema into the system prompt instead and reads the reply leniently: code fences or text around the JSON are fine.
+- Nemotron writes its reasoning into the output, which overran the token limits sized for Claude. Reasoning is off for every stage except the main desk (`TRIAGE_MODEL`). OmniRoute lets an `effort` setting override "reasoning off", so `effort` is removed whenever reasoning is off. Token limits are tripled, up to 32k.
+
+**Tested NVIDIA models** (a batch of 80 headlines, December 2026)
+
+| Model | Result |
+|---|---|
+| `nemotron-3-ultra-550b-a55b` | Valid JSON in about 30 s. The default for both combos. |
+| `nemotron-3.5-super-vl-120b-a12b` | Valid, but needs about 9,000 output tokens per 80 items. Used only as the fallback. |
+| `nemotron-3.5-lightning-30b-a3b` | Ran out of output tokens while reasoning. |
+| `poolside/laguna-xs-2.1` | Fast, but left items out. |
+| `openai/gpt-oss-20b`, `google/gemma-4-31b-it`, `meta/muse-glimmer-30b` | Retired by NVIDIA (HTTP 410). |
+
+**Caveats**
+
+- Nemotron judges, geocodes and clusters less well than Sonnet and Haiku.
+- NVIDIA describes its free API as being for development and prototyping, so it could throttle you or change the terms.
+- When the gateway fails, triage pauses and retries; it doesn't fall back to Claude.
+- `/admin` prices only Claude models, so gateway calls show tokens but no cost.
+- When a provider fails, OmniRoute can answer a call with a model from a different provider.
+
 ---
 
 ## Sources
@@ -270,7 +326,8 @@ All settings live in `.env`. See [`.env.example`](.env.example) for the full ann
 
 | Variable | Purpose |
 |---|---|
-| `ANTHROPIC_API_KEY` | Enables Claude triage (required for good results) |
+| `ANTHROPIC_API_KEY` | Enables Claude triage (or use OmniRoute below) |
+| `OMNIROUTE_API_KEY` / `OMNIROUTE_BASE_URL` | Route model calls through a local OmniRoute gateway instead (see [Routing through OmniRoute](#routing-through-omniroute-free-models)) |
 | `TRIAGE_MODEL` / `STAGE1_MODEL` | Models for the desk and the screening stage |
 | `MIN_SCORE` | Newsworthiness threshold for the map (0–100) |
 | `AISSTREAM_API_KEY` | Enables live ship tracking |

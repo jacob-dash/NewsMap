@@ -34,6 +34,13 @@ export const COUNTRIES = {
   UZ: ['Uzbekistan', 41.4, 64.6], VE: ['Venezuela', 6.4, -66.6], VN: ['Vietnam', 14.1, 108.3], YE: ['Yemen', 15.6, 48.5], ZM: ['Zambia', -13.1, 27.8], ZW: ['Zimbabwe', -19.0, 29.2],
   VU: ['Vanuatu', -15.4, 166.9], FJ: ['Fiji', -17.7, 178.1], SB: ['Solomon Islands', -9.6, 160.2], TO: ['Tonga', -21.2, -175.2], GL: ['Greenland', 71.7, -42.6], BT: ['Bhutan', 27.5, 90.4],
   MV: ['Maldives', 3.2, 73.2], BN: ['Brunei', 4.5, 114.7], TT: ['Trinidad and Tobago', 10.7, -61.2], BS: ['Bahamas', 25.0, -77.4], PR: ['Puerto Rico', 18.2, -66.5],
+  AD: ['Andorra', 42.5, 1.6], AG: ['Antigua and Barbuda', 17.1, -61.8], BB: ['Barbados', 13.2, -59.5], BZ: ['Belize', 17.2, -88.5], CV: ['Cabo Verde', 16.0, -24.0],
+  KM: ['Comoros', -11.9, 43.9], DM: ['Dominica', 15.4, -61.4], GQ: ['Equatorial Guinea', 1.6, 10.3], SZ: ['Eswatini', -26.5, 31.5], GM: ['Gambia', 13.4, -15.4],
+  GD: ['Grenada', 12.1, -61.7], GW: ['Guinea-Bissau', 12.0, -15.0], GY: ['Guyana', 4.9, -58.9], KI: ['Kiribati', 1.4, 173.0], LS: ['Lesotho', -29.6, 28.2],
+  LI: ['Liechtenstein', 47.2, 9.6], MT: ['Malta', 35.9, 14.4], MH: ['Marshall Islands', 7.1, 171.2], MU: ['Mauritius', -20.3, 57.6], FM: ['Micronesia', 6.9, 158.2],
+  MC: ['Monaco', 43.7, 7.4], NR: ['Nauru', -0.5, 166.9], PW: ['Palau', 7.5, 134.6], KN: ['Saint Kitts and Nevis', 17.3, -62.7], LC: ['Saint Lucia', 13.9, -61.0],
+  VC: ['Saint Vincent and the Grenadines', 13.2, -61.2], WS: ['Samoa', -13.8, -172.1], SM: ['San Marino', 43.9, 12.5], ST: ['São Tomé and Príncipe', 0.2, 6.6], SC: ['Seychelles', -4.7, 55.5],
+  SR: ['Suriname', 4.0, -56.0], TV: ['Tuvalu', -8.5, 179.2], VA: ['Vatican City', 41.9, 12.45], NC: ['New Caledonia', -21.3, 165.6], EH: ['Western Sahara', 24.2, -13.0],
 };
 
 export const CITIES = [

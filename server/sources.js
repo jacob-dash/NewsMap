@@ -131,7 +131,6 @@ export const CURATED = [
   rss('vanguard', 'Vanguard (NG)', 'https://www.vanguardngr.com/feed/', { trust: 1, country: 'NG', tier: 3 }),
   rss('nation-gn', 'Nation Africa (via Google News)', 'https://news.google.com/rss/search?q=site:nation.africa+when:1d&hl=en-KE&gl=KE&ceid=KE:en', { trust: 2, country: 'KE', tier: 3 }),
   rss('dailymaverick-gn', 'Daily Maverick (via Google News)', 'https://news.google.com/rss/search?q=site:dailymaverick.co.za+when:1d&hl=en-ZA&gl=ZA&ceid=ZA:en', { trust: 2, country: 'ZA', tier: 3 }),
-  rss('mg-gn', 'Mail & Guardian (via Google News)', 'https://news.google.com/rss/search?q=site:mg.co.za+when:1d&hl=en-ZA&gl=ZA&ceid=ZA:en', { trust: 2, country: 'ZA', tier: 3 }),
   rss('unnews', 'UN News', 'https://news.un.org/feed/subscribe/en/news/all/rss.xml', { trust: 3, country: 'UN', tier: 3 }),
 
   // ---- Tier 2: major outlets, world desks ----
@@ -190,6 +189,29 @@ export const CURATED = [
   rss('cnbc-world', 'CNBC World', 'https://www.cnbc.com/id/100727362/device/rss/rss.html', { trust: 2, country: 'US' }),
   rss('politico-gn', 'Politico (via Google News)', 'https://news.google.com/rss/search?q=site:politico.com+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 2, country: 'US', tier: 3 }),
   rss('nypost', 'NY Post', 'https://nypost.com/feed/', { trust: 1, country: 'US', tier: 3 }),
+
+  // ---- Regional desks (added 2026-11-29 after the coverage audit: Africa, the Pacific, the Caribbean and Central Asia
+  // had no trusted source, so everything from there had to pass the wide net's keyword pre-filter). ----
+  rss('bbc-africa', 'BBC Africa', 'https://feeds.bbci.co.uk/news/world/africa/rss.xml', { trust: 3, country: 'GB' }),
+  rss('bbc-latam', 'BBC Latin America', 'https://feeds.bbci.co.uk/news/world/latin_america/rss.xml', { trust: 3, country: 'GB' }),
+  rss('bbc-asia', 'BBC Asia', 'https://feeds.bbci.co.uk/news/world/asia/rss.xml', { trust: 3, country: 'GB' }),
+  rss('bbc-afrique', 'BBC Afrique', 'https://www.bbc.com/afrique/index.xml', { trust: 3, country: 'GB', lang: 'fr' }),
+  rss('rfi-afrique', 'RFI Afrique', 'https://www.rfi.fr/fr/afrique/rss', { trust: 3, country: 'FR', lang: 'fr' }),
+  rss('rfi-pt', 'RFI Português', 'https://www.rfi.fr/pt/rss', { trust: 3, country: 'FR', lang: 'pt' }),
+  rss('dw-africa', 'DW Africa', 'https://rss.dw.com/rdf/rss-en-africa', { trust: 3, country: 'DE' }),
+  rss('dw-pt-africa', 'DW Português para África', 'https://rss.dw.com/rdf/rss-br-africa', { trust: 3, country: 'DE', lang: 'pt' }),
+  rss('rnz-pacific', 'RNZ Pacific', 'https://www.rnz.co.nz/rss/pacific.xml', { trust: 3, country: 'NZ' }),
+  rss('abc-pacific', 'ABC Pacific', 'https://www.abc.net.au/news/feed/9167762/rss.xml', { trust: 3, country: 'AU' }),
+  rss('africanews', 'Africanews', 'https://www.africanews.com/feed/rss', { trust: 2, country: 'FR' }),
+  rss('jeuneafrique', 'Jeune Afrique', 'https://www.jeuneafrique.com/feed/', { trust: 2, country: 'FR', lang: 'fr' }),
+  rss('africareport', 'The Africa Report', 'https://www.theafricareport.com/feed/', { trust: 2, country: 'FR', tier: 3 }),
+  rss('eastafrican-gn', 'The East African (via Google News)', 'https://news.google.com/rss/search?q=site:theeastafrican.co.ke+when:2d&hl=en-KE&gl=KE&ceid=KE:en', { trust: 2, country: 'KE', tier: 3 }),
+  rss('newhumanitarian', 'The New Humanitarian', 'https://www.thenewhumanitarian.org/rss/all.xml', { trust: 2, country: 'CH', tier: 3 }),
+  rss('balkaninsight', 'Balkan Insight', 'https://balkaninsight.com/feed/', { trust: 2, country: 'RS', tier: 3 }),
+  rss('mercopress', 'MercoPress', 'https://en.mercopress.com/rss/', { trust: 2, country: 'UY', tier: 3 }),
+  rss('timesca', 'Times of Central Asia', 'https://timesca.com/feed/', { trust: 2, country: 'KZ', tier: 3 }),
+  rss('islandsbusiness', 'Islands Business', 'https://islandsbusiness.com/feed/', { trust: 2, country: 'FJ', tier: 3 }),
+  rss('caribnewsglobal', 'Caribbean News Global', 'https://www.caribbeannewsglobal.com/feed/', { trust: 1, country: 'LC', tier: 3 }),
 ];
 
 // Feeds from the public rss-news-list directory (519 feeds, 28 countries). Only general/world/breaking
@@ -221,9 +243,10 @@ export function loadDirectorySources() {
 
 // Direct feeds from local outlets in countries the curated list and the Google News editions reach only through
 // searches (data/regional_feeds.json: Sahel, Horn and southern Africa, Central Asia, the Pacific, the Andes...).
-// Verified to parse on 2026-11-05; tier 3, trust 1, own language, so they go through the wide net.
+// Verified to parse on 2026-11-05 (second batch 2026-11-29); tier 3, own language. Trust is 1 (the wide net) unless the
+// entry says "trust": 2 or 3: an established national outlet, which skips the keyword pre-filter like a curated source.
 export function loadRegionalSources() {
-  return loadJson('regional_feeds.json').map((s) => ({ id: 'rg:' + s.url.replace(/^https?:\/\//, '').replace(/[^a-z0-9]+/gi, '-').slice(0, 80), name: s.name, type: 'rss', url: s.url, tier: 3, trust: 1, country: s.country || '', lang: s.lang || '' }));
+  return loadJson('regional_feeds.json').map((s) => ({ id: 'rg:' + s.url.replace(/^https?:\/\//, '').replace(/[^a-z0-9]+/gi, '-').slice(0, 80), name: s.name, type: 'rss', url: s.url, tier: 3, trust: s.trust === 2 || s.trust === 3 ? s.trust : 1, country: s.country || '', lang: s.lang || '' }));
 }
 
 // Optional user additions: data/extra_sources.json = [{ id, name, type: "rss"|"telegram", url|handle, tier, trust, country }]
@@ -288,7 +311,7 @@ const gnSearch = (q, hl, gl, ceid) => `https://news.google.com/rss/search?q=${en
 
 // Countries without a Google News edition: watched through a regional edition in the right language, by name plus the
 // event terms. [cc, name as written in that language, hl, gl, ceid].
-const LATAM = ['es-419', 'US', 'US:es-419'], FR = ['fr', 'FR', 'FR:fr'], EN = ['en-US', 'US', 'US:en'], PT = ['pt-PT', 'PT', 'PT:pt-150'], RU = ['ru', 'RU', 'RU:ru'], AR = ['ar', 'EG', 'EG:ar'];
+const LATAM = ['es-419', 'US', 'US:es-419'], FR = ['fr', 'FR', 'FR:fr'], EN = ['en-US', 'US', 'US:en'], PT = ['pt-PT', 'PT', 'PT:pt-150'], RU = ['ru', 'RU', 'RU:ru'], AR = ['ar', 'EG', 'EG:ar'], ES = ['es', 'ES', 'ES:es'], NL = ['nl', 'NL', 'NL:nl'];
 const COUNTRY_WATCH = [
   ['EC', 'Ecuador', ...LATAM], ['BO', 'Bolivia', ...LATAM], ['PY', 'Paraguay', ...LATAM], ['UY', 'Uruguay', ...LATAM], ['GT', 'Guatemala', ...LATAM], ['HN', 'Honduras', ...LATAM],
   ['SV', '"El Salvador"', ...LATAM], ['NI', 'Nicaragua', ...LATAM], ['CR', '"Costa Rica"', ...LATAM], ['PA', 'Panamá', ...LATAM], ['DO', '"República Dominicana"', ...LATAM], ['HT', 'Haïti', ...FR],
@@ -303,16 +326,42 @@ const COUNTRY_WATCH = [
   ['AM', 'Армения', ...RU], ['AZ', 'Азербайджан', ...RU], ['GE', 'Грузия', ...RU], ['MD', 'Молдова', ...RU], ['BY', 'Беларусь', ...RU],
   ['IQ', 'العراق', ...AR], ['SY', 'سوريا', ...AR], ['JO', 'الأردن', ...AR], ['YE', 'اليمن', ...AR], ['OM', '"سلطنة عمان"', ...AR], ['KW', 'الكويت', ...AR], ['QA', 'قطر', ...AR], ['BH', 'البحرين', ...AR],
   ['LY', 'ليبيا', ...AR], ['SD', 'السودان', ...AR], ['PS', '(غزة OR "الضفة الغربية")', ...AR], ['LB', 'لبنان', ...AR],
+  // Added 2026-11-29: countries that had no source at all, or only a feed or two.
+  ['CF', '(Centrafrique OR Bangui)', ...FR], ['DJ', 'Djibouti', ...FR], ['KM', 'Comores', ...FR], ['MU', '"île Maurice"', ...FR], ['NC', '"Nouvelle-Calédonie"', ...FR], ['LU', 'Luxembourg', ...FR],
+  ['GQ', '"Guinea Ecuatorial"', ...ES], ['PR', '"Puerto Rico"', ...LATAM], ['CV', '"Cabo Verde"', ...PT], ['ST', '"São Tomé"', ...PT], ['TL', '"Timor-Leste"', ...PT], ['SR', 'Suriname', ...NL],
+  ['LS', 'Lesotho', ...EN], ['SZ', '(Eswatini OR Swaziland)', ...EN], ['GM', 'Gambia', ...EN], ['SC', 'Seychelles', ...EN], ['MU', 'Mauritius', ...EN], ['AO', 'Angola', ...EN], ['MZ', 'Mozambique', ...EN],
+  ['JM', 'Jamaica', ...EN], ['TT', '"Trinidad and Tobago"', ...EN], ['BS', 'Bahamas', ...EN], ['BB', 'Barbados', ...EN], ['GY', 'Guyana', ...EN], ['BZ', 'Belize', ...EN],
+  ['AG', '"Antigua and Barbuda"', ...EN], ['DM', 'Dominica -Dominican', ...EN], ['GD', 'Grenada', ...EN], ['KN', '("Saint Kitts" OR "St Kitts")', ...EN], ['LC', '("Saint Lucia" OR "St Lucia")', ...EN], ['VC', '("Saint Vincent" OR "St Vincent")', ...EN],
+  ['SB', '"Solomon Islands"', ...EN], ['VU', 'Vanuatu', ...EN], ['WS', 'Samoa', ...EN], ['TO', 'Tonga', ...EN], ['KI', 'Kiribati', ...EN], ['MH', '"Marshall Islands"', ...EN], ['FM', 'Micronesia', ...EN], ['PW', 'Palau', ...EN], ['NR', 'Nauru', ...EN], ['TV', 'Tuvalu', ...EN],
+  ['BN', 'Brunei', ...EN], ['TL', '("Timor-Leste" OR "East Timor")', ...EN], ['KP', '"North Korea"', ...EN], ['GL', 'Greenland', ...EN],
+  ['MT', 'Malta', ...EN], ['IS', 'Iceland', ...EN], ['AL', 'Albania', ...EN], ['MK', '"North Macedonia"', ...EN], ['XK', 'Kosovo', ...EN], ['BA', 'Bosnia', ...EN], ['ME', 'Montenegro', ...EN], ['CY', 'Cyprus', ...EN], ['EE', 'Estonia', ...EN],
 ];
+// The watch above only finds a country's deaths and disasters (name AND an event word, last day): for a quiet country
+// that is a handful of items a day and never an election, a protest ban or a court ruling. Every watched country that is
+// not already a running conflict story (or a name that mostly returns other people's news) also gets the plain search.
+// Tier 4 (every 30 min): a day-wide search of a quiet country does not change faster, and it keeps the load on Google down.
+const WATCH_HOT = new Set(['SD', 'SS', 'SO', 'LY', 'CD', 'ML', 'NE', 'BF', 'HT', 'MM', 'AF', 'IQ', 'SY', 'YE', 'PS', 'LB', 'KP', 'QA', 'KW', 'BH', 'JO', 'OM', 'GL', 'LU']);
+// Editions that share their language with a bigger one: the events search of the Tanzanian, Zimbabwean or Moroccan
+// edition returns the American, British or French pool (measured 2026-11-29: no Tanzanian outlet in 100 items), so
+// these also get the same search with the country's name in it. 'cc:hl' -> name as written in that language.
+const EDITION_NAME = {
+  'CA:en-CA': 'Canada', 'AU:en-AU': 'Australia', 'IN:en-IN': 'India', 'IE:en-IE': 'Ireland', 'ZA:en-ZA': '"South Africa"', 'NG:en-NG': 'Nigeria', 'KE:en-KE': 'Kenya', 'PK:en-PK': 'Pakistan',
+  'PH:en-PH': 'Philippines', 'SG:en-SG': 'Singapore', 'MY:en-MY': 'Malaysia', 'NZ:en-NZ': '"New Zealand"', 'IL:en-IL': 'Israel', 'ET:en-ET': 'Ethiopia', 'GH:en-GH': 'Ghana', 'TZ:en-TZ': 'Tanzania',
+  'UG:en-UG': 'Uganda', 'ZW:en-ZW': 'Zimbabwe', 'AT:de': 'Österreich', 'CH:de': 'Schweiz', 'BE:fr': 'Belgique', 'SN:fr': 'Sénégal', 'MA:fr': 'Maroc', 'CO:es-419': 'Colombia', 'CL:es-419': 'Chile',
+  'PE:es-419': 'Perú', 'VE:es-419': 'Venezuela', 'CU:es-419': 'Cuba', 'PT:pt-PT': 'Portugal', 'SA:ar': 'السعودية', 'AE:ar': 'الإمارات', 'LB:ar': 'لبنان',
+};
 
 export function googleNewsSources() {
   const out = [];
   for (const [cc, hl, gl, ceid] of GOOGLE_EDITIONS) {
     out.push({ id: `gn:${cc}:${hl}`, name: `Google News · ${cc} (${hl})`, type: 'rss', url: `https://news.google.com/rss?hl=${hl}&gl=${gl}&ceid=${ceid}`, tier: 3, trust: 1, country: cc, lang: hl.split('-')[0] });
     out.push({ id: `gn-ev:${cc}:${hl}`, name: `Google News events · ${cc} (${hl})`, type: 'rss', url: gnSearch(`(${termsFor(hl)})`, hl, gl, ceid), tier: 3, trust: 1, country: cc, lang: hl.split('-')[0] });
+    const local = EDITION_NAME[`${cc}:${hl}`];
+    if (local) out.push({ id: `gn-evl:${cc}:${hl}`, name: `Google News local events · ${cc} (${hl})`, type: 'rss', url: gnSearch(`${local} (${termsFor(hl)})`, hl, gl, ceid), tier: 3, trust: 1, country: cc, lang: hl.split('-')[0] });
   }
   for (const [cc, name, hl, gl, ceid] of COUNTRY_WATCH) {
     out.push({ id: `gn-cw:${cc}:${hl}`, name: `Google News watch · ${cc} (${hl})`, type: 'rss', url: gnSearch(`${name} (${termsFor(hl)})`, hl, gl, ceid), tier: 3, trust: 1, country: cc, lang: hl.split('-')[0] });
+    if (!WATCH_HOT.has(cc)) out.push({ id: `gn-cwp:${cc}:${hl}`, name: `Google News · ${cc} by name (${hl})`, type: 'rss', url: gnSearch(name, hl, gl, ceid), tier: 4, trust: 1, country: cc, lang: hl.split('-')[0] });
   }
   return out;
 }

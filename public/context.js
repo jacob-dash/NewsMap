@@ -5,7 +5,7 @@
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
   const { map, $, esc, ls, ago, fmt, events, focusEvent } = NM;
-  const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+  const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
   const ICON = {
     fires: NM.glyphSvg('flame'), storms: NM.glyphSvg('storm'),
     volcanoes: svg('<path d="m8 3 4 8 5-5 5 15H2L8 3z"/>'),
@@ -140,7 +140,7 @@
   function drawCables() {
     groups.cables.clearLayers(); if (!cables) return;
     for (const cb of cables) L.polyline(cb.lines, { renderer: canvas, color: LAYERS.cables[1], weight: 1.1, opacity: .6 }).addTo(groups.cables).bindTooltip(esc(cb.name), { sticky: true })
-      .bindPopup((layer) => { const at = layer.getCenter(); return card({ color: LAYERS.cables[1], title: cb.name, badge: 'Submarine cable', lines: [], at: null }); }, opts);
+      .bindPopup(() => card({ color: LAYERS.cables[1], title: cb.name, badge: 'Submarine cable', lines: [], at: null }), opts);
     counts.cables = cables.length;
   }
   const viewBox = () => { const b = map.getBounds(); return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((v) => v.toFixed(3)).join(','); };
@@ -178,7 +178,6 @@
   }
 
   // ---- loading ----
-  const DRAW = { storms: drawHazards, volcanoes: drawHazards, fires: () => { drawHazards(); drawFires(true); }, launches: drawLaunches, gps: drawGps, chokepoints: drawChokepoints, cables: drawCables, bases: drawBases, cameras: drawCameras };
   async function loadOverview() {
     try { const r = await (await fetch('/api/context')).json(); if (r.hazards) overview = r; } catch { /* keep */ }
     drawHazards(); drawLaunches(); drawGps(); drawChokepoints(); renderLegend();

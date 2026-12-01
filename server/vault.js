@@ -89,14 +89,14 @@ export function proxyVault(req, res) {
   up.end(body || undefined);
 }
 
-// ---- the plus button: what the browsers on this PC hold that the vault does not have yet ----
+// ---- the plus button: what is open in the browsers on this PC now that the vault does not have yet ----
 const engine = (method, pathname, body) => new Promise((resolve, reject) => {
   const data = body ? Buffer.from(JSON.stringify(body)) : null;
   const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1' };
   if (data) { headers['content-type'] = 'application/json'; headers['content-length'] = data.length; }
   const req = http.request({ host: '127.0.0.1', port: config.vault.port, method, path: pathname, headers, timeout: 20_000 }, (r) => {
     const parts = []; r.on('data', (c) => parts.push(c));
-    r.on('end', () => { try { const j = JSON.parse(Buffer.concat(parts).toString('utf8')); if (r.statusCode === 200) resolve(j); else reject(new Error(j.error || `vault answered ${r.statusCode}`)); } catch { reject(new Error('The vault gave an unreadable answer')); } });
+    r.on('end', () => { try { const j = JSON.parse(Buffer.concat(parts).toString('utf8')); if (r.statusCode === 200) resolve(j); else reject(Object.assign(new Error(j.error || `vault answered ${r.statusCode}`), { locked: r.statusCode === 423 && Boolean(j.locked) })); } catch { reject(new Error('The vault gave an unreadable answer')); } });
   });
   req.on('timeout', () => req.destroy(new Error('The vault did not answer')));
   req.on('error', () => reject(new Error('The vault is not running')));
@@ -107,20 +107,30 @@ const chunks = (list, n) => { const out = []; for (let i = 0; i < list.length; i
 export async function browserFinds() {
   const found = collectBrowserLinks();
   const fresh = { galleries: [], videos: [] };
-  for (const ids of chunks(found.galleries, 200)) {
-    const have = (await engine('GET', `/api/status?g=${ids.join(',')}`)).galleries || {};
-    for (const id of ids) if (!have[id]) fresh.galleries.push(id);
+  let locked = false;
+  try {
+    for (const ids of chunks(found.galleries, 200)) {
+      const have = (await engine('GET', `/api/status?g=${ids.join(',')}`)).galleries || {};
+      for (const id of ids) if (!have[id]) fresh.galleries.push(id);
+    }
+    for (const url of found.videos) if (!(await engine('GET', `/api/status?u=${encodeURIComponent(url)}`)).video) fresh.videos.push(url);
+  } catch (e) {
+    // Locked: the library cannot be read, but it still takes new links (sealed until the next unlock). Offer
+    // everything; whatever it already holds is skipped when it unlocks.
+    if (!e.locked) throw e;
+    locked = true;
+    fresh.galleries = [...found.galleries]; fresh.videos = [...found.videos];
   }
-  for (const url of found.videos) if (!(await engine('GET', `/api/status?u=${encodeURIComponent(url)}`)).video) fresh.videos.push(url);
-  return { browsers: found.browsers.filter((b) => b.galleries || b.videos), found: { galleries: found.galleries.length, videos: found.videos.length }, fresh };
+  return { browsers: found.browsers.filter((b) => b.galleries || b.videos), found: { galleries: found.galleries.length, videos: found.videos.length }, fresh, locked };
 }
 export async function addBrowserFinds() {
   const { fresh } = await browserFinds();
-  let queued = 0;
+  let queued = 0, locked = false;
   for (const part of chunks([...fresh.galleries.map((id) => `https://nhentai.net/g/${id}/`), ...fresh.videos], 80)) {
     const r = await engine('POST', '/api/save', { input: part.join('\n') });
     queued += (r.saved || []).filter((x) => x.kind !== 'unknown').length;
+    locked ||= Boolean(r.locked);
   }
-  console.log(`[vault] queued ${queued} link(s) found in browsers (${fresh.galleries.length} galleries, ${fresh.videos.length} videos)`);
-  return { queued, galleries: fresh.galleries.length, videos: fresh.videos.length };
+  console.log(`[vault] ${locked ? 'sealed' : 'queued'} ${queued} link(s) from open browser tabs (${fresh.galleries.length} galleries, ${fresh.videos.length} videos)`);
+  return { queued, locked, galleries: fresh.galleries.length, videos: fresh.videos.length };
 }

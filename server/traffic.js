@@ -226,6 +226,12 @@ export function trafficNear(lat, lon, km = 150) {
   const c = (map, f = () => true) => { let n = 0; for (const v of map.values()) if (f(v) && Math.abs(v.lat - lat) <= km / 100 && haversineKm(lat, lon, v.lat, v.lon) <= km) n++; return n; };
   return { km, air: c(traffic.air, (a) => !a.gnd && !traffic.mil.has(a.hex)), mil: c(traffic.mil), sea: c(traffic.sea, (v) => (v.sog || 0) >= 0.5), seaAll: c(traffic.sea), turning: c(traffic.air, (a) => a.turn > 0) };
 }
+// Ships of any speed around a point: all the chokepoint list needs, without the four other counts above.
+export function shipsNear(lat, lon, km) {
+  let n = 0;
+  for (const v of traffic.sea.values()) if (Math.abs(v.lat - lat) <= km / 100 && haversineKm(lat, lon, v.lat, v.lon) <= km) n++;
+  return n;
+}
 export function trafficStatus() {
   const st = traffic.status;
   let turning = 0; for (const a of traffic.air.values()) if (a.turn) turning++;

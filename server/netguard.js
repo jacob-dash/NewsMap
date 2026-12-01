@@ -67,11 +67,41 @@ export function shapeDashboard(d) {
     started: count(d?.started),
   };
 }
-let cache = null, pending = null;
-async function read() {
-  const r = await fetch(new URL('/api/dashboard', api), { signal: AbortSignal.timeout(4000), redirect: 'error' });
+const severityOrder = ['unrated', 'low', 'medium', 'high', 'critical'];
+export function shapeRepositoryRisk(scan) {
+  if (typeof scan?.enabled !== 'boolean' || !Array.isArray(scan.repositories)) return { state: 'unavailable' };
+  if (!scan.enabled) return { state: 'disabled' };
+  const affected = [];
+  let gaps = 0;
+  for (const repo of scan.repositories) {
+    if (repo?.status !== 'checked') gaps++;
+    if (!repo?.name || !Array.isArray(repo.findings) || !repo.findings.length) continue;
+    let rank = 0, exploited = 0;
+    for (const finding of repo.findings) {
+      const severity = String(finding.severity || '').toLowerCase();
+      rank = Math.max(rank, severityOrder.indexOf(severity === 'moderate' ? 'medium' : severity));
+      if (finding.exploited === true) exploited++;
+    }
+    affected.push({ name: text(repo.name, 401), findings: repo.findings.length, highest: severityOrder[rank], exploited, stale: repo.status === 'unavailable' });
+  }
+  affected.sort((a, b) => Number(b.exploited > 0) - Number(a.exploited > 0) ||
+    severityOrder.indexOf(b.highest) - severityOrder.indexOf(a.highest) || b.findings - a.findings || a.name.localeCompare(b.name));
+  const state = scan.error ? 'error' : scan.running ? 'scanning' : scan.completed ? 'complete' : 'pending';
+  return { state, affected, gaps, completed: count(scan.completed), scanned: count(scan.scanned), total: count(scan.total) };
+}
+
+let cache = null, pending = null, repositoryCache = null;
+async function readJson(path, timeout) {
+  const r = await fetch(new URL(path, api), { signal: AbortSignal.timeout(timeout), redirect: 'error' });
   if (!r.ok) throw new Error(`netguard answered ${r.status}`);
-  return shapeDashboard(await r.json());
+  return r.json();
+}
+function readRepositoryRisk() {
+  if (!repositoryCache || Date.now() - repositoryCache.at >= 30_000) {
+    const value = readJson('/api/repository-threats', 4000).then(shapeRepositoryRisk).catch(() => ({ state: 'unavailable' }));
+    repositoryCache = { at: Date.now(), value };
+  }
+  return repositoryCache.value;
 }
 // What the panel gets. A few seconds of caching so several open tabs cost one read.
 export async function getNetguard() {
@@ -79,7 +109,12 @@ export async function getNetguard() {
   if (!g.enabled) return base;
   if (!api) return { ...base, running: false, error: lastError };
   if (cache && Date.now() - cache.at < 4000) return cache.value;
-  pending ||= read().then((s) => ({ ...base, running: true, ...s }), () => ({ ...base, running: false, error: lastError || 'The firewall is not running' }))
+  // The history query can take several seconds on a busy PC. Each reader can still succeed on its own.
+  pending ||= Promise.all([
+    readJson('/api/dashboard', 15000).then(d => ({ running: true, ...shapeDashboard(d) }),
+      () => ({ running: false, error: lastError || 'The PC firewall dashboard could not be read' })),
+    readRepositoryRisk(),
+  ]).then(([pc, repositoryRisk]) => ({ ...base, ...pc, repositoryRisk }))
     .then((value) => { cache = { at: Date.now(), value }; return value; }).finally(() => { pending = null; });
   return pending;
 }

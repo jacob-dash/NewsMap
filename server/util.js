@@ -9,6 +9,25 @@ export function httpUrl(u) {
   try { const p = new URL(String(u || '')).protocol; return p === 'https:' || p === 'http:' ? String(u) : ''; } catch { return ''; }
 }
 
+// A string cut out of a larger one (a link out of a downloaded feed, a regex match in a page) is stored as a pointer
+// into the original, so the whole original stays in memory for as long as the piece is kept. An article link of 60
+// characters held on an event for three days kept its 500 KB feed with it; the heap grew about 65 MB an hour.
+// detach() returns an independent copy. Strings under 13 characters are always copied by the engine already.
+export function detach(s) {
+  if (typeof s !== 'string' || s.length < 13) return s;
+  const copy = Buffer.from(s).toString();
+  return copy === s ? copy : Buffer.from(s, 'utf16le').toString('utf16le'); // a broken surrogate pair does not survive UTF-8
+}
+// The same for every string an object holds, one level into nested objects (an item's `direct` and `geo`).
+export function detachStrings(obj, deep = true) {
+  for (const k of Object.keys(obj)) {
+    const v = obj[k];
+    if (typeof v === 'string') obj[k] = detach(v);
+    else if (deep && v && typeof v === 'object' && !Array.isArray(v)) detachStrings(v, false);
+  }
+  return obj;
+}
+
 export function canonicalUrl(u) {
   try {
     const url = new URL(u);

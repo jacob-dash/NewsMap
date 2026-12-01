@@ -50,6 +50,9 @@ export const config = {
   minScore: Math.max(0, Math.min(100, num(process.env.MIN_SCORE, 55))),
   bootstrapHours: num(process.env.BOOTSTRAP_HOURS, 6),
   maxAgeHours: num(process.env.MAX_AGE_HOURS, 72),
+  // An event that started longer ago than this takes no new headline; a later development becomes its own event,
+  // tagged "follow-up".
+  followupHours: num(process.env.FOLLOWUP_HOURS, 24),
   // Events older than MAX_AGE_HOURS move to data/archive/<day>.jsonl, searchable from the map ("older" window) and by
   // event link, for this many days.
   archiveDays: num(process.env.ARCHIVE_DAYS, 60),
@@ -138,6 +141,8 @@ export const config = {
     dir: (process.env.VAULT_DIR || '').trim(),
     port: num(process.env.VAULT_PORT, 8765),
     python: (process.env.VAULT_PYTHON || 'python').trim(),
+    // The vault's own short address on this PC ("Open vault" goes there when this browser can reach it, else /vault/).
+    url: (process.env.VAULT_URL ?? 'https://vault/').trim(),
   },
   // Desktop panel: DESKTOP_DIR is a separate folder of desktop helpers listed in its desktop-tools.json (see
   // desktop.js); empty turns the panel off. DESKTOP_PYTHON runs its scripts (pythonw shows no console window).

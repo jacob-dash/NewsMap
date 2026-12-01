@@ -119,7 +119,7 @@ export function parseSuruga(row) {
 // "湊智花～うさぎさんVer.～ 「ロウきゅーぶ!SS」 1/7 PVC製塗装済み完成品" with scale 1/7 gives ["湊智花", "うさぎさんver.", "ロウきゅーぶ!ss", "1/7"].
 // The series is part of it: a bare name and scale also matches model kits of the warship a character is named after.
 export function mandarakeWords(surugaTitle, scale) {
-  const title = String(surugaTitle || '').normalize('NFKC'), clean = (s) => s.replace(/[~〜\[\]()【】<>]/g, ' ').split(/\s+/).map((w) => w.toLowerCase()).filter((w) => w.length >= 2);
+  const title = String(surugaTitle || '').normalize('NFKC'), clean = (s) => s.replace(/[~〜[\]()【】<>]/g, ' ').split(/\s+/).map((w) => w.toLowerCase()).filter((w) => w.length >= 2);
   const series = clean(title.match(/「([^」]+)」/)?.[1] || '')[0], words = clean(title.split('「')[0]).slice(0, 4);
   if (!words.length || !series) return null;
   words.push(series);

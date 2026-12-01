@@ -14,6 +14,10 @@ while ($true) {
       Start-Sleep -Seconds 10
       continue
     }
+    # Model calls go through the local OmniRoute gateway when .env sets OMNIROUTE_API_KEY; make sure it is up first.
+    if (Select-String -LiteralPath (Join-Path $newsRoot '.env') -Pattern '^\s*OMNIROUTE_API_KEY\s*=\s*\S' -Quiet -ErrorAction SilentlyContinue) {
+      try { & (Join-Path $PSScriptRoot 'start-omniroute.ps1') | Out-Null } catch { Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) OmniRoute start failed: $($_.Exception.Message)" }
+    }
     $newsAnubis = Join-Path $newsRoot 'data/tools/anubis/v1.28.2/anubis-1.28.2-windows-amd64/bin/anubis.exe'
     if ($newsConfig.anubis -and !(Test-Path -LiteralPath $newsAnubis)) { throw 'Anubis is required but missing. Run scripts/install-anubis.ps1.' }
     # Every run writes new log files; keep the last 14 days and never more than the newest 40.

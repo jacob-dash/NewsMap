@@ -3,7 +3,7 @@
 // a visitor does can trigger it; only the clock here and the signed-in refresh button. DIGEST=false turns it off.
 import fs from 'node:fs';
 import path from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
+import { llmClient, llmName } from './llm.js';
 import { config, DATA_DIR } from './config.js';
 import { store } from './store.js';
 import { countryName } from './gazetteer.js';
@@ -59,10 +59,10 @@ export function getDigest() { return { enabled: config.digest.enabled && Boolean
 export function generateDigest() {
   if (running) return running;
   running = (async () => {
-    if (!config.apiKey) throw Object.assign(new Error('No Anthropic API key is configured'), { status: 503 });
+    if (!config.apiKey) throw Object.assign(new Error(`No ${llmName()} API key is configured`), { status: 503 });
     const ctx = buildContext(24, 60);
     if (ctx.count < 5) throw Object.assign(new Error('Too few events for a brief yet'), { status: 409 });
-    const client = new Anthropic({ apiKey: config.apiKey, maxRetries: 1, timeout: 60_000 });
+    const client = llmClient({ maxRetries: 1, timeout: 60_000 });
     const msg = await client.messages.create({
       // Haiku writes this without thinking; other models think regardless, so the cap leaves room for that.
       model: config.digest.model, max_tokens: 2000, system: SYSTEM, ...(/claude-haiku/.test(config.digest.model) ? { thinking: { type: 'disabled' } } : {}),

@@ -10,7 +10,13 @@ const CACHE_FILE = path.join(DATA_DIR, 'geocache.json');
 let cache = {};
 try { cache = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')); } catch { /* empty */ }
 let dirty = false;
-setInterval(() => { if (dirty) { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CACHE_FILE, JSON.stringify(cache)); dirty = false; } }, 60_000).unref();
+// A failed write (the file held open by a sync client, a full disk) is tried again next minute; thrown from a timer
+// it would end the server.
+setInterval(() => {
+  if (!dirty) return;
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CACHE_FILE, JSON.stringify(cache)); dirty = false; }
+  catch (e) { console.warn(`[geocode] cache not saved; will retry: ${e.code || e.message}`); }
+}, 60_000).unref();
 
 const queue = [];
 let running = false;

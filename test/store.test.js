@@ -67,6 +67,30 @@ test('attaching a source bumps lastSeen but not lastUpdate; a new headline bumps
   assert.equal(e.updates.length, 1);
 });
 
+test('an article older than the event\'s last development joins the timeline without taking the headline or the clock', () => {
+  store.events.clear();
+  const t = (h) => new Date(Date.now() - h * 3600_000).toISOString();
+  const e = store.upsertEvent(ev('a', 'Death toll rises to 30 in Genoa bridge collapse', { firstSeen: t(8), lastUpdate: t(2), lastSeen: t(2) }));
+  store.addSourceToEvent(e, { sourceId: 's9', source: 'Slow', title: 'Bridge falls in Genoa, several dead', url: 'https://w/3', ts: t(7), trust: 2 }, { headline: 'Bridge falls in Genoa, several dead', summary: '' });
+  assert.equal(e.headline, 'Death toll rises to 30 in Genoa bridge collapse');
+  assert.ok(Date.now() - Date.parse(e.lastUpdate) > 3600_000);
+  assert.equal(e.updates.length, 1);
+});
+
+test('a story is settled a day after it started, and its live follow-up is found by the root id', () => {
+  store.events.clear();
+  const t = (h) => new Date(Date.now() - h * 3600_000).toISOString();
+  const oldEv = store.upsertEvent(ev('root', 'Cartel boss captured in Sinaloa raid', { firstSeen: t(80), lastUpdate: t(70), lastSeen: t(1) }));
+  const fresh = store.upsertEvent(ev('young', 'Protest in Lima turns violent', { firstSeen: t(3) }));
+  assert.equal(store.isSettled(oldEv), true);
+  assert.equal(store.isSettled(fresh), false);
+  assert.equal(store.followUpOf('root'), null);
+  store.upsertEvent(ev('f1', 'Seventeen civilians dead in violence after cartel boss capture', { firstSeen: t(9), followsUp: { id: 'root', headline: oldEv.headline } }));
+  assert.equal(store.followUpOf('root'), null); // started more than six hours ago
+  store.upsertEvent(ev('f2', 'Mexico will try cartel boss at home', { firstSeen: t(1), followsUp: { id: 'root', headline: oldEv.headline } }));
+  assert.equal(store.followUpOf('root').id, 'f2');
+});
+
 test('pruned events land in the archive and can be searched by text and id', () => {
   store.events.clear();
   const old = new Date(Date.now() - 100 * 3600_000).toISOString();

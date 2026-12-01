@@ -120,7 +120,7 @@ console.log(`candidates: ${cands.length} (${cands.filter((c) => c.kind === 'feed
 const curatedUrls = new Set(CURATED.map((s) => canonicalUrl(s.url).toLowerCase()));
 const limit = pLimit(CONCURRENCY);
 const results = new Map(); // feed url -> record
-let done = 0, okCount = 0;
+let done = 0;
 const fresh = (c) => c && Date.now() - Date.parse(c.checkedAt) < CACHE_DAYS * 86400_000;
 
 async function handle(c) {
@@ -140,7 +140,6 @@ async function handle(c) {
     const cu = canonicalUrl(f.url).toLowerCase();
     if (curatedUrls.has(cu) || results.has(cu)) continue;
     results.set(cu, { id: 'disc:' + cu.replace(/^https?:\/\//, '').replace(/[^a-z0-9]+/gi, '-').slice(0, 90), name: (c.name && c.kind === 'feed' ? c.name : f.title || c.name || cu).slice(0, 80), type: 'rss', url: f.url, tier: 4, trust: 1, country: c.country || '', lang: f.lang || '', site: f.link || c.url, newest: f.newest, items: f.items });
-    okCount++;
   }
   done++;
   if (done % 100 === 0) { console.log(`${done}/${cands.length} checked · ${results.size} feeds found`); saveCache(); }

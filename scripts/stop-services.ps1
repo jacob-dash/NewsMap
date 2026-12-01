@@ -1,5 +1,5 @@
 # Stop only the expected NewsMap processes listening on its documented local ports.
-# The copy of Nova that NewsMap started (data\nova.pid) stops with it.
+# The copies of Nova and of her Discord bridge that NewsMap started (data\nova.pid, data\discord.pid) stop with it.
 $newsRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $newsAnubisRoot = Join-Path $newsRoot 'data\tools\anubis\'
 $newsPids = @(Get-NetTCPConnection -LocalPort 3000,3001 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
@@ -7,7 +7,12 @@ foreach ($newsId in $newsPids) {
   $newsProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$newsId" -ErrorAction SilentlyContinue
   if (!$newsProcess) { continue }
   $newsIsNode = $newsProcess.Name -eq 'node.exe' -and $newsProcess.CommandLine -match 'server[\\/]index\.js(?:\s|$)'
-  $newsIsGateway = $newsProcess.Name -eq 'anubis.exe' -and $newsProcess.ExecutablePath -and $newsProcess.ExecutablePath.StartsWith($newsAnubisRoot, [StringComparison]::OrdinalIgnoreCase)
+  # The same folder can be reached by more than one path (for example through a directory junction), so the
+  # gateway counts when the part of its path from data\tools\anubis\ on names a file in this copy's anubis folder.
+  $newsExe = "$($newsProcess.ExecutablePath)"
+  $newsAt = $newsExe.IndexOf('\data\tools\anubis\', [StringComparison]::OrdinalIgnoreCase)
+  $newsIsGateway = $newsProcess.Name -eq 'anubis.exe' -and $newsAt -ge 0 -and (Test-Path -LiteralPath (Join-Path $newsAnubisRoot $newsExe.Substring($newsAt + '\data\tools\anubis\'.Length)))
   if ($newsIsNode -or $newsIsGateway) { Stop-Process -Id $newsId -Force -ErrorAction SilentlyContinue }
 }
+if ((Test-Path -LiteralPath (Join-Path $newsRoot 'data\discord.pid'))) { & (Join-Path $PSScriptRoot 'stop-discord.ps1') }
 if ((Test-Path -LiteralPath (Join-Path $newsRoot 'data\nova.pid'))) { & (Join-Path $PSScriptRoot 'stop-nova.ps1') }

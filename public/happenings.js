@@ -4,20 +4,19 @@
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
   const { map, $, esc, ls } = NM;
-  const F = 'fill="currentColor"';
   const KINDS = {
-    music: ['Music', '#d97757', `<path ${F} d="M10 3v12.2a3.5 3.5 0 1 0 2 3.2V8.3l7-1.8V3z"/>`],
-    nightlife: ['Bars & clubs', '#c76bd1', `<path ${F} d="M3 3h18l-8 9v6h4v2H7v-2h4v-6z"/>`],
-    sports: ['Sports', '#74b26f', `<circle cx="12" cy="12" r="8.5" ${F}/><path d="M5.5 7c3.5 2.2 9.5 2.2 13 0M5.5 17c3.5-2.2 9.5-2.2 13 0" stroke="#1b1a18" stroke-width="1.6" fill="none"/>`],
-    arts: ['Arts & theatre', '#e8b04a', `<path ${F} d="M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2.5a2.5 2.5 0 0 0 0 5V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2.5a2.5 2.5 0 0 0 0-5z"/>`],
-    film: ['Film', '#6b9ce3', `<path ${F} d="M3 9h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3.5 4.5l16.5-1.5.5 4L4 8.5z"/>`],
-    festival: ['Festivals', '#58b5a4', `<path ${F} d="M12 3.5L2 20h7l3-5 3 5h7z"/>`],
-    fair: ['Fairs & expos', '#b8a26a', `<path ${F} fill-rule="evenodd" d="M3 10l2-6h14l2 6v2H3zM4 13h16v8H4zm5 2v6h6v-6z"/>`],
-    conference: ['Conferences', '#9a8ad8', `<path ${F} d="M4 4h16v11h-8l-5 4v-4H4z"/>`],
-    attraction: ['Attractions', '#7fa7b8', `<path ${F} d="M12 2.5l2.3 6.1 6.5.3-5.1 4.1 1.8 6.3L12 15.7l-5.5 3.6 1.8-6.3-5.1-4.1 6.5-.3z"/>`],
-    other: ['Other', '#8a847a', `<circle cx="12" cy="12" r="3.6" ${F}/>`],
+    music: ['Music', '#d97757'],
+    nightlife: ['Bars & clubs', '#c76bd1'],
+    sports: ['Sports', '#74b26f'],
+    arts: ['Arts & theatre', '#e8b04a'],
+    film: ['Film', '#6b9ce3'],
+    festival: ['Festivals', '#58b5a4'],
+    fair: ['Fairs & expos', '#b8a26a'],
+    conference: ['Conferences', '#9a8ad8'],
+    attraction: ['Attractions', '#7fa7b8'],
+    other: ['Other', '#8a847a'],
   };
-  const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${(KINDS[k] || KINDS.other)[2]}</svg>`;
+  const svg = (k) => NM.glyphSvg(k === 'other' || !KINDS[k] ? 'dot' : k);
   const col = (k) => (KINDS[k] || KINDS.other)[1];
   const lbl = (k) => (KINDS[k] || KINDS.other)[0];
 

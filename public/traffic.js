@@ -139,7 +139,8 @@
       tracks.clear(); near.clear(); clearTimeout(trailTimer); pinned = hover = trail = null;
       tip.classList.add('hidden'); map.getContainer().style.cursor = '';
     } else {
-      if (!poll) poll = setInterval(load, 20_000);
+      // A tab nobody is looking at does not fetch thousands of positions every 20 s; it catches up when shown again.
+      if (!poll) poll = setInterval(() => { if (!document.hidden) load(); }, 20_000);
       if (!motion) motion = setInterval(() => { if (!document.hidden && !mapMoving) layer.draw(); }, NM.lite ? 2000 : 1000);
     }
   }
@@ -167,6 +168,8 @@
     const covered = got && got.z === map.getZoom() && got.kinds === [...on].filter((k) => !status || status[k]?.enabled !== false).join(',') && got.box.contains(map.getBounds().pad(PAD));
     if (!covered) mt = setTimeout(() => load(true), 120);
   });
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && on.size && Date.now() - fetchedAt > 20_000) load(); });
 
   // ---- Legend ----
   function renderLegend() {
@@ -210,7 +213,7 @@
     const c = tracks.get(key);
     const apply = (pts2) => { trail = { key, points: pts2, at: [q.lat, q.lon], color: describe(q).color }; layer.draw(); };
     if (c && Date.now() - c.ts < 30_000) return apply(c.points);
-    trailTimer = setTimeout(() => fetch(`/api/traffic/track?kind=${q.kind}&id=${encodeURIComponent(q.it[0])}`).then((r) => r.json()).then((t) => { tracks.set(key, { points: t.points, ts: Date.now() }); if (hover?.it === q.it || pinned?.it === q.it) apply(t.points); }).catch(() => {}), 200);
+    trailTimer = setTimeout(() => fetch(`/api/traffic/track?kind=${q.kind}&id=${encodeURIComponent(q.it[0])}`).then((r) => r.json()).then((t) => { tracks.set(key, { points: t.points, ts: Date.now() }); if (tracks.size > 200) tracks.delete(tracks.keys().next().value); if (hover?.it === q.it || pinned?.it === q.it) apply(t.points); }).catch(() => {}), 200);
   }
   let raf = null, pinned = null;
   map.on('mousemove', (e) => {
@@ -248,7 +251,7 @@
       fetch(`/api/traffic/near?lat=${lat}&lon=${lon}&km=150`).then((r) => r.json()).then((n) => {
         const seaOn = status?.sea?.enabled !== false;
         const txt = `Within ${n.km} km now: <b>${n.air}</b> flights${n.turning ? ` (<b>${n.turning}</b> turned)` : ''} · <b>${n.mil}</b> military${seaOn ? ` · <b>${n.sea}</b> ships under way` : ''}`;
-        near.set(key, { txt, ts: Date.now() }); onReady?.();
+        near.set(key, { txt, ts: Date.now() }); if (near.size > 300) near.delete(near.keys().next().value); onReady?.();
       }).catch(() => near.delete(key));
     }
     return c?.txt || '';

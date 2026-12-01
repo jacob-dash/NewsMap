@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { readSeen, writeSeen, seenLine } from './seen.js';
+import { SeenSet, readSeen, writeSeen, compactSeenFile, seenLine } from './seen.js';
 import { DATA_DIR, config } from './config.js';
 import { tokens, tokensOf, jaccard, hoursAgo, haversineKm } from './util.js';
 import { translate } from './translate.js';
@@ -13,7 +13,8 @@ const ARCHIVE_DIR = path.join(DATA_DIR, 'archive');
 // Over a million ids (every feed item of the last six days). They used to be saved with the rest of the state every
 // 30 s: a 90 MB file rebuilt in memory each time, which froze the server for a moment and now and then pushed the
 // heap to the restart limit. They live in their own file now: new ids are appended, and the whole file is rewritten
-// in small pieces at startup and once a day. One id per line: "<id> <time in base 36>".
+// in small pieces at startup and once a day. One id per line: "<id> <time in base 36>". In memory they are a compact
+// table of 64-bit keys (seen.js), not the ids themselves, so that rewrite filters the file rather than dumping memory.
 const SEEN_FILE = path.join(DATA_DIR, 'seen.txt');
 
 // Events that age out of the live store are appended to data/archive/YYYY-MM-DD.jsonl (the day they started), so the
@@ -75,9 +76,9 @@ class Store extends EventEmitter {
   constructor() {
     super();
     this.events = new Map();     // eventId -> event
-    this.seen = new Map();       // itemId -> ts (dedupe)
-    this.seenNew = [];           // ids not yet appended to the seen file
-    this.seenFile = false;       // false until the seen file is known good; until then ids stay in state.json
+    this.seen = new SeenSet();   // itemId -> ts (dedupe), 12 bytes an id
+    this.seenNew = [];           // lines not yet appended to the seen file
+    this.seenFile = false;       // false until the seen file is known good; until then new ids wait in seenNew
     this.seenCompactedAt = 0;
     this.queue = [];             // curated / trusted items waiting for triage (main model)
     this.wideQueue = [];         // wide-net items (tier 3/4, trust 1) waiting for stage 1 (pre-filtered, capped)
@@ -107,7 +108,10 @@ class Store extends EventEmitter {
         this.events.set(e.id, e);
       }
       // Ids from the seen file; a state file from before that file existed still carries them.
-      if (!readSeen(SEEN_FILE, this.seen)) for (const [k, v] of s.seen || []) this.seen.set(k, v);
+      if (!readSeen(SEEN_FILE, this.seen) && s.seen?.length) {
+        for (const [k, v] of s.seen) this.seen.set(k, v);
+        try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeSeen(SEEN_FILE, s.seen); } catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
+      }
       // Per-source yield counters (items sent on, items that became or joined an event) survive restarts; the poll
       // state does not, so a feed starts "pending" again but keeps its record.
       for (const [id, h] of s.sourceHealth || []) this.sourceHealth.set(id, { ok: 0, fail: 0, items: h.items || 0, shown: h.shown || 0 });
@@ -123,12 +127,13 @@ class Store extends EventEmitter {
     this.compactSeen();
   }
 
-  // Rewrites the seen file from memory: drops expired ids and folds in everything appended since.
+  // Rewrites the seen file without the expired ids, after adding the ones not yet written.
   compactSeen() {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      writeSeen(SEEN_FILE, this.seen);
-      // The first time, state.json still holds the old copy: save it again without.
+      if (this.seenNew.length) fs.appendFileSync(SEEN_FILE, this.seenNew.join(''));
+      compactSeenFile(SEEN_FILE, hoursAgo(config.maxAgeHours * 2));
+      // A state.json from before the seen file existed still holds the old copy: save it again without.
       if (!this.seenFile) this.dirty = true;
       this.seenFile = true; this.seenNew = []; this.seenCompactedAt = Date.now();
     } catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
@@ -138,16 +143,16 @@ class Store extends EventEmitter {
     if (this.seenNew.length) {
       if (!this.seenFile) this.compactSeen();
       else {
-        try { fs.appendFileSync(SEEN_FILE, this.seenNew.map((id) => seenLine(id, this.seen.get(id) || Date.now())).join('')); this.seenNew = []; }
+        try { fs.appendFileSync(SEEN_FILE, this.seenNew.join('')); this.seenNew = []; }
         catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
       }
     }
     if (!this.dirty) return;
-    fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = `${STATE_FILE}.${process.pid}.tmp`;
     const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], ...(this.seenFile ? {} : { seen: [...this.seen.entries()] }), queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
       fs.renameSync(tmp, STATE_FILE);
       this.dirty = false;
     } catch (e) {
@@ -162,7 +167,7 @@ class Store extends EventEmitter {
     for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); gone.push(e); this.dirty = true; }
     if (gone.length) archive(gone);
     const seenCutoff = hoursAgo(config.maxAgeHours * 2);
-    for (const [id, ts] of this.seen) if (ts < seenCutoff) this.seen.delete(id);
+    this.seen.prune(seenCutoff);
     if (this.seenCompactedAt && Date.now() - this.seenCompactedAt > 24 * 3600_000) this.compactSeen();
   }
 
@@ -176,7 +181,7 @@ class Store extends EventEmitter {
   }
 
   hasSeen(id) { return this.seen.has(id); }
-  markSeen(id) { this.seen.set(id, Date.now()); this.seenNew.push(id); }
+  markSeen(id) { const now = Date.now(); this.seen.set(id, now); this.seenNew.push(seenLine(id, now)); }
 
   enqueue(item) {
     item.qAt = Date.now();
@@ -199,11 +204,13 @@ class Store extends EventEmitter {
   }
 
   // Cheap local duplicate check: does this headline closely match a recent event's headline or any of its source titles?
-  findFuzzyMatch(title, hours = 24, threshold = 0.6) {
+  // `pool` lets a caller checking many titles in a row build the list of recent events once (see fuzzyPool).
+  fuzzyPool(hours = 24) { return this.recentEvents(hours, 400); }
+  findFuzzyMatch(title, hours = 24, threshold = 0.6, pool = this.fuzzyPool(hours)) {
     const t = tokens(title);
     if (t.size < 3) return null;
     let best = null, bestScore = 0;
-    for (const e of this.recentEvents(hours, 400)) {
+    for (const e of pool) {
       let s = jaccard(t, tokensOf(e.headline));
       for (const src of e.sources) s = Math.max(s, jaccard(t, tokensOf(src.title)));
       if (s > bestScore) { bestScore = s; best = e; }
@@ -225,18 +232,19 @@ class Store extends EventEmitter {
   // can describe one crash with hardly a word in common). Newest event first in each pair, best pairs first.
   duplicateCandidates(min, max = Infinity, hours = 12) {
     const recent = this.recentEvents(24, 600);
-    const tok = new Map(recent.map((e) => [e.id, [tokens(e.headline), srcTokens(e)]]));
+    // Tokens and start times once per event, not once per pair: 600 events are 180,000 pairs.
+    const pre = recent.map((e) => ({ t: tokens(e.headline), s: srcTokens(e), first: Date.parse(e.firstSeen) }));
     const out = [];
     for (let i = 0; i < recent.length; i++) for (let j = i + 1; j < recent.length; j++) {
       const a = recent[i], b = recent[j];
       if (a.countryCode && b.countryCode && a.countryCode !== b.countryCode) continue;
-      if (Math.abs(Date.parse(a.firstSeen) - Date.parse(b.firstSeen)) > hours * 3600_000) continue;
-      const [ta, sa] = tok.get(a.id), [tb, sb] = tok.get(b.id);
-      const score = this.pairScore(a, b, ta, tb, sa, sb);
+      const apart = Math.abs(pre[i].first - pre[j].first);
+      if (apart > hours * 3600_000) continue;
+      const score = this.pairScore(a, b, pre[i].t, pre[j].t, pre[i].s, pre[j].s);
       // Same place name, or pinned within 60 km of each other and started within six hours: two outlets can describe
       // one attack with hardly a word in common ("truck bomb hits police station" / "explosion on Pan-American highway").
       const near = (a.place && a.place === b.place && a.category === b.category)
-        || (a.lat != null && b.lat != null && Math.abs(Date.parse(a.firstSeen) - Date.parse(b.firstSeen)) <= 6 * 3600_000 && haversineKm(a.lat, a.lon, b.lat, b.lon) <= 60);
+        || (a.lat != null && b.lat != null && apart <= 6 * 3600_000 && haversineKm(a.lat, a.lon, b.lat, b.lon) <= 60);
       if (score < max && (score >= min || (near && score >= min / 2))) out.push({ a, b, score });
     }
     return out.sort((x, y) => y.score - x.score);
@@ -279,6 +287,20 @@ class Store extends EventEmitter {
     return merged;
   }
 
+  // A story that started more than FOLLOWUP_HOURS ago is settled: further outlets still attach to it (so it is not
+  // reported twice), but it takes no new headline and does not move in the feed. A real development becomes an event
+  // of its own, marked as a follow-up to this one (triage.js).
+  isSettled(e) { return Date.now() - Date.parse(e.firstSeen) > config.followupHours * 3600_000; }
+
+  // The live follow-up event for a settled story, if one started in the last `hours`: later developments join it
+  // instead of each becoming another event.
+  followUpOf(rootId, hours = 6) {
+    const cutoff = hoursAgo(hours);
+    let best = null;
+    for (const e of this.events.values()) if (e.followsUp?.id === rootId && Date.parse(e.firstSeen) >= cutoff && (!best || e.firstSeen > best.firstSeen)) best = e;
+    return best;
+  }
+
   upsertEvent(event) {
     const isNew = !this.events.has(event.id);
     this.events.set(event.id, event);
@@ -306,11 +328,17 @@ class Store extends EventEmitter {
     const now = new Date().toISOString();
     event.lastSeen = item.ts > (event.lastSeen || event.lastUpdate) ? item.ts : now;
     // Only a new headline from the desk is a development; a corroborating source leaves the event where it is.
+    // The development is dated by when the article was published, never by when it reached us: an article that is
+    // older than what the event already shows goes into the timeline and changes nothing else. (It used to take over
+    // the headline and stamp the event "just now".)
     if (headline && headline !== event.headline) {
+      const at = Math.min(Date.parse(item.ts) || 0, Date.now());
       event.updates.push({ ts: item.ts, headline, summary: summary || '', source: item.source, url: item.url });
-      event.headline = headline;
-      if (summary) event.summary = summary;
-      event.lastUpdate = item.ts > event.lastUpdate ? item.ts : now;
+      if (at > Date.parse(event.lastUpdate)) {
+        event.headline = headline;
+        if (summary) event.summary = summary;
+        event.lastUpdate = new Date(at).toISOString();
+      } else event.updates.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
     }
     event.maxTrust = Math.max(event.maxTrust || 0, item.trust);
     if (event.sourceCount >= 3 || (event.sourceCount >= 2 && event.maxTrust >= 3)) event.status = 'confirmed';

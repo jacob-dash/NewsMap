@@ -14,13 +14,14 @@ NewsMap watches more than 4,000 news sources around the clock. Claude ranks ever
 ![Leaflet](https://img.shields.io/badge/Map-Leaflet-199900?logo=leaflet&logoColor=white)
 ![Express](https://img.shields.io/badge/Server-Express%205-000000?logo=express&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue)
+[![Live demo](https://img.shields.io/badge/Live%20demo-news.spherein.space-d97757)](https://news.spherein.space)
 
 <img src="docs/screenshot.png" alt="NewsMap: live AI-curated world news map with layers panel and live feed" width="100%" />
 
 </div>
 
 > [!NOTE]
-> **Hosted version coming soon.** Running NewsMap yourself requires your own Anthropic API key. I'm preparing a public hosted instance that runs on my own server and API usage, so anyone can explore the live map without setting up a key or paying for tokens. Until then, follow the [Quick start](#quick-start) to run it locally.
+> **Live demo: [news.spherein.space](https://news.spherein.space)**. Explore the live map without an API key; it runs on my own server and API usage. Your browser solves a short automatic check before the map opens. The demo shows the public map only: sign-in and the personal add-ons are turned off there. To run your own copy, follow the [Quick start](#quick-start).
 
 ---
 

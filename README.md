@@ -66,7 +66,7 @@ Earthquakes (USGS M5+) and disaster alerts (GDACS) arrive with coordinates and g
 **Requirements:** Node.js 18 or later, and an [Anthropic API key](https://console.anthropic.com).
 
 ```bash
-git clone https://github.com/ru-dash/NewsMap.git
+git clone https://github.com/jacob-dash/NewsMap.git
 cd NewsMap
 npm install
 cp .env.example .env     # then set ANTHROPIC_API_KEY

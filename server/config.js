@@ -26,6 +26,9 @@ export const config = {
   adminPasswordHash: (process.env.ADMIN_PASSWORD_HASH || '').trim(),
   sessionSecret: (process.env.SESSION_SECRET || '').trim(),
   sessionDays: num(process.env.SESSION_DAYS, 30),
+  // Sign-in (and every signed-in feature) only from this PC or the local network. Requests that arrive through
+  // Cloudflare or another forwarding proxy count as remote. LOGIN_LOCAL_ONLY=false lifts it.
+  loginLocalOnly: process.env.LOGIN_LOCAL_ONLY !== 'false',
   // Where the app is reachable from a browser; OAuth redirect URIs are built from it.
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, ''),
   oauth: {

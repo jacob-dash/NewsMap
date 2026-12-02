@@ -109,7 +109,7 @@ test('authentication, migration, CAPTCHA, CSRF and session revocation', async ()
     // OAuth state cookies share a signer but must never count as login sessions.
     config.oauth.google.id = 'test-client'; config.oauth.google.secret = 'test-secret';
     let oauthCookie;
-    auth.oauthStart({ params: { provider: 'google' }, query: {} }, { append: (_key, value) => { oauthCookie = value.split(';')[0].replace('nm_oauth=', 'nm_auth='); }, redirect: () => {} });
+    auth.oauthStart({ params: { provider: 'google' }, query: {}, headers: {}, socket: { remoteAddress: '127.0.0.1' } }, { append: (_key, value) => { oauthCookie = value.split(';')[0].replace('nm_oauth=', 'nm_auth='); }, redirect: () => {} });
     assert.equal((await request('/private', null, oauthCookie)).status, 401);
   } finally {
     crypto.randomInt = randomInt;

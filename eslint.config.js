@@ -12,7 +12,7 @@ const rules = {
 };
 
 export default [
-  { ignores: ['node_modules/', 'data/', 'desktop/', 'public/map/'] },
+  { ignores: ['node_modules/', 'data/', 'desktop/', 'public/map/', 'public/vendor/'] },
   { files: ['server/**/*.js', 'scripts/**/*.mjs', 'test/**/*.{js,mjs}', 'eslint.config.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: globals.node }, rules },
   { files: ['public/**/*.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'script', globals: { ...globals.browser, L: 'readonly' } }, rules },
   { files: ['public/sw.js'], languageOptions: { globals: globals.serviceworker } },

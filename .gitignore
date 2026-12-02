@@ -34,6 +34,7 @@ data/anilist.json
 data/figures.json
 data/digest.json
 data/notes.json
+data/notes.key
 data/anubis-key.hex
 data/seen.txt
 data/seen.txt.*

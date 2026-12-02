@@ -5,7 +5,7 @@ import Parser from 'rss-parser';
 import { execFile } from 'node:child_process';
 import { config } from '../config.js';
 import { sha1, canonicalUrl, stripHtml } from '../util.js';
-import { readText, assertPublicUrl } from './network.js';
+import { readText, assertPublicUrl, fetchPublic, isRefused } from './network.js';
 
 const parser = new Parser({
   timeout: 20_000,
@@ -30,9 +30,12 @@ const looseParser = new Parser({ xml2js: { strict: false, normalizeTags: true },
 
 // Fetch the feed text ourselves so we can repair the sloppy XML many outlets publish before parsing.
 // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
-function curlOnce(url, ms, ua, signal) {
+// pin: the address assertPublicUrl checked, so curl connects to exactly that one and does not look the name up again.
+function curlOnce(url, ms, ua, signal, pin) {
+  const u = new URL(url), host = u.hostname.replace(/^\[|\]$/g, '');
+  const pinArgs = pin && pin !== host ? ['--resolve', `${host}:${u.port || (u.protocol === 'https:' ? 443 : 80)}:${pin.includes(':') ? `[${pin}]` : pin}`] : [];
   return new Promise((resolve, reject) => {
-    execFile('curl', ['-s', '--proto', '=http,https', '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code} %{redirect_url}', url], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
+    execFile('curl', ['-s', '--proto', '=http,https', ...pinArgs, '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code} %{redirect_url}', url], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
       if (err) return reject(new Error(`curl exit ${err.code ?? '?'}${err.code === 28 ? ' (timeout)' : err.code === 35 ? ' (TLS)' : err.code === 6 ? ' (DNS)' : err.code === 7 ? ' (connect)' : ''}`));
       const i = stdout.lastIndexOf('\n'); const [code, redirect = ''] = stdout.slice(i + 1).trim().split(' ');
       resolve({ code: Number(code), redirect, body: stdout.slice(0, i) });
@@ -43,24 +46,13 @@ function curlOnce(url, ms, ua, signal) {
 const MAX_REDIRECTS = 5;
 async function curlText(url, ms = 25_000, ua = config.userAgent, signal) {
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertPublicUrl(url);
-    const r = await curlOnce(url, ms, ua, signal);
+    const [pin] = await assertPublicUrl(url);
+    const r = await curlOnce(url, ms, ua, signal, pin);
     if (r.code >= 300 && r.code < 400 && r.redirect) { url = r.redirect; continue; }
     if (r.code !== 200) throw new Error(`HTTP ${r.code} (curl)`);
     return r.body;
   }
   throw new Error('Too many redirects (curl)');
-}
-async function fetchFollow(url, init) {
-  for (let hop = 0; ; hop++) {
-    await assertPublicUrl(url);
-    const res = await fetch(url, { ...init, redirect: 'manual' });
-    const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
-    if (!to) return res;
-    await res.body?.cancel().catch(() => {});
-    if (hop >= MAX_REDIRECTS) throw new Error('Too many redirects');
-    url = new URL(to, url).href;
-  }
 }
 
 // Bot shields (Cloudflare & co.) often 403 a plain client UA but let a browser UA through curl.
@@ -74,7 +66,7 @@ async function fetchOnce(url, timeoutMs, signal) {
   await assertPublicUrl(url); // outside the try: a refused address must not fall through to curl
   try {
     signal?.throwIfAborted();
-    const res = await fetchFollow(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
+    const res = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
     if ([401, 403, 406, 429, 503].includes(res.status)) {
       // Probably a bot shield: one more go through curl with a browser UA before giving up.
       await res.body?.cancel().catch(() => {});
@@ -85,6 +77,7 @@ async function fetchOnce(url, timeoutMs, signal) {
   } catch (e) {
     // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
     signal?.throwIfAborted();
+    if (isRefused(e)) throw e; // a refused address must not be retried through curl either
     if (!/fetch failed|ECONNRESET|EPROTO|certificate|TLS|SSL/i.test(String(e.message) + String(e.cause?.message || ''))) throw e;
     return curlText(url, timeoutMs, config.userAgent, signal);
   }
@@ -95,7 +88,7 @@ export async function fetchFeedText(url, { timeoutMs = 20_000, signal } = {}) {
   try { text = await fetchOnce(url, timeoutMs, signal); }
   catch (e) {
     signal?.throwIfAborted();
-    if (!transient(e)) throw e;
+    if (isRefused(e) || !transient(e)) throw e;
     await sleep(1500 + Math.random() * 2000);
     text = await fetchOnce(url, timeoutMs, signal);
   }
@@ -146,7 +139,7 @@ export async function fetchRss(source, { signal } = {}) {
 
 // Public Telegram channels expose their last ~20 posts at https://t.me/s/<handle> as plain HTML.
 export async function fetchTelegram(source, { signal } = {}) {
-  const res = await fetch(source.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NewsMap/0.1)' }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
+  const res = await fetchPublic(source.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NewsMap/0.1)' }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
   if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
   const html = await readText(res);
   const blocks = html.split('<div class="tgme_widget_message_wrap').slice(1);
@@ -170,7 +163,7 @@ export async function fetchTelegram(source, { signal } = {}) {
 }
 
 export async function fetchUsgs(source, { signal } = {}) {
-  const res = await fetch(source.url, { headers: { 'User-Agent': config.userAgent }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
+  const res = await fetchPublic(source.url, { headers: { 'User-Agent': config.userAgent }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
   if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
   const gj = JSON.parse(await readText(res));
   const out = [];

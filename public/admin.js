@@ -69,7 +69,7 @@
     $('#loginOauth').innerHTML = prov.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent('/admin')}">${OAUTH_ICON[p] || ''}<span>Continue with ${p === 'google' ? 'Google' : 'GitHub'}</span></a>`).join('');
     $('#loginForm').classList.toggle('hidden', !auth?.password);
     $('#loginOr').classList.toggle('hidden', !(prov.length && auth?.password));
-    $('#loginIntro').innerHTML = auth?.enabled ? 'NewsMap admin' : 'Nothing is configured yet. Set <code>ADMIN_PASSWORD_HASH</code>, or an OAuth client plus <code>ADMIN_USERS</code>, in <code>.env</code> and restart.';
+    $('#loginIntro').innerHTML = auth?.local === false ? 'Sign-in is only available from the local network.' : auth?.enabled ? 'NewsMap admin' : 'Nothing is configured yet. Set <code>ADMIN_PASSWORD_HASH</code>, or an OAuth client plus <code>ADMIN_USERS</code>, in <code>.env</code> and restart.';
     if (auth?.password) $('#loginPw').focus();
   }
   $('#loginForm').onsubmit = async (e) => {

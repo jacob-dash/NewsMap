@@ -1,6 +1,6 @@
 // Access control for the /admin page and the signed-in add-ons.
 //
-// Three ways in, all configured in .env:
+// Three ways in, all configured in .env (and, unless LOGIN_LOCAL_ONLY=false, only from this PC or the local network):
 //   - ADMIN_PASSWORD        a shared password (quick start)
 //   - ADMIN_PASSWORD_HASH   the same, stored as an scrypt hash made with `node scripts/hash-password.mjs`
 //   - OAUTH_GOOGLE_* / OAUTH_GITHUB_* + ADMIN_USERS   "Continue with Google / GitHub", allowlisted by e-mail or login
@@ -9,6 +9,7 @@
 // until when). The signing secret is SESSION_SECRET or, failing that, derived from the configured credentials, so
 // changing the password or the OAuth secrets signs everyone out. Password attempts are rate-limited per address.
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { promisify } from 'node:util';
 import { config } from './config.js';
 import { persistEnv } from './settings.js';
@@ -46,6 +47,42 @@ function cookies(req) {
 const setCookie = (res, name, value, { maxAge, path = '/' }) => res.append('Set-Cookie', `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${maxAge}`);
 function startSession(res, user, via) { setCookie(res, COOKIE, sign({ u: user, v: via, j: crypto.randomBytes(16).toString('hex'), i: Date.now(), e: Date.now() + config.sessionDays * 86400_000 }), { maxAge: config.sessionDays * 86400 }); }
 
+// ---- Local network only ----
+// With LOGIN_LOCAL_ONLY (the default) a session is honoured, and a login accepted, only for a request from this PC or
+// the local network. A Cloudflare tunnel connects from loopback, so the socket address alone would make every visitor
+// look local: any Cloudflare header, or a forwarding header naming a public address, marks the request as remote.
+// Cloudflare always sets its headers and visitors cannot remove them; a local client faking them only locks itself out.
+// The socket address is used rather than req.ip so TRUST_PROXY cannot widen this.
+const REMOTE_HEADERS = ['cf-connecting-ip', 'cf-connecting-ipv6', 'cf-ray', 'cf-visitor', 'cf-ipcountry', 'cdn-loop', 'true-client-ip'];
+export function isPrivateAddress(addr) {
+  let a = String(addr || '').trim().toLowerCase();
+  const bracket = /^\[([^\]]+)\](?::\d+)?$/.exec(a); if (bracket) a = bracket[1];
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(a)) a = a.replace(/:\d+$/, '');
+  a = a.replace(/%.*$/, '');
+  if (a.startsWith('::ffff:') && net.isIPv4(a.slice(7))) a = a.slice(7);
+  if (net.isIPv4(a)) {
+    const [x, y] = a.split('.').map(Number);
+    return x === 127 || x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 169 && y === 254);
+  }
+  if (net.isIPv6(a)) return a === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(a) || /^fe[89ab][0-9a-f]?:/.test(a);
+  return false;
+}
+export function isLocalRequest(req) {
+  const h = req.headers || {};
+  if (REMOTE_HEADERS.some((k) => h[k] !== undefined)) return false;
+  if (!isPrivateAddress(req.socket?.remoteAddress)) return false;
+  const hops = [];
+  for (const k of ['x-forwarded-for', 'x-real-ip']) if (h[k] !== undefined) hops.push(...String(h[k]).split(','));
+  if (h.forwarded !== undefined) {
+    const fwd = [...String(h.forwarded).matchAll(/for="?([^;,"]*)/gi)].map((m) => m[1]);
+    if (!fwd.length) return false;
+    hops.push(...fwd);
+  }
+  return hops.every((x) => isPrivateAddress(x));
+}
+const localAllowed = (req) => !config.loginLocalOnly || isLocalRequest(req);
+const REMOTE_MSG = 'Sign-in is only available from the local network.';
+
 // ---- Password ----
 // Hash format: scrypt$<salt hex>$<hash hex> (N=16384, r=8, p=1, 32 bytes). See scripts/hash-password.mjs.
 export function hashPassword(pw, salt = crypto.randomBytes(16)) { return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(pw, salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex')}`; }
@@ -68,14 +105,16 @@ export async function migratePassword() {
   delete process.env.ADMIN_PASSWORD;
 }
 
-export function session(req) { if (!authEnabled()) return null; const token = cookies(req)[COOKIE]; if (!token || isRevoked(token)) return null; const s = verify(token); return s && typeof s.u === 'string' && ['password', 'google', 'github'].includes(s.v) ? s : null; }
+export function session(req) { if (!authEnabled() || !localAllowed(req)) return null; const token = cookies(req)[COOKIE]; if (!token || isRevoked(token)) return null; const s = verify(token); return s && typeof s.u === 'string' && ['password', 'google', 'github'].includes(s.v) ? s : null; }
 export function isAuthed(req) { return Boolean(session(req)); }
 export function requireAuth(req, res, next) {
   if (!authEnabled()) return res.status(503).json({ error: 'no login configured: set ADMIN_PASSWORD_HASH or an OAuth client in .env' });
+  if (!localAllowed(req)) return res.status(403).json({ error: REMOTE_MSG });
   if (isAuthed(req)) return next();
   return res.status(401).json({ error: 'login required' });
 }
 export async function login(req, res) {
+  if (!localAllowed(req)) return res.status(403).json({ error: REMOTE_MSG });
   if (!passwordEnabled()) return res.status(503).json({ error: providers().length ? 'password login is off; use the sign-in buttons' : 'ADMIN_PASSWORD_HASH is not set in .env' });
   const ip = req.ip || 'local';
   const a = attempts.get(ip) || { n: 0, t: Date.now() };
@@ -119,7 +158,8 @@ export async function logout(req, res) {
 }
 export function me(req, res) {
   const s = session(req);
-  res.json({ enabled: authEnabled(), authed: Boolean(s), user: s ? { name: s.u, via: s.v } : null, password: passwordEnabled(), providers: providers() });
+  const local = localAllowed(req);
+  res.json({ enabled: authEnabled(), local, authed: Boolean(s), user: s ? { name: s.u, via: s.v } : null, password: local && passwordEnabled(), providers: local ? providers() : [] });
 }
 
 // ---- OAuth2 (authorization code, PKCE for Google) ----
@@ -154,6 +194,7 @@ const page = (res, status, title, body, next) => res.status(status).type('html')
 export function oauthStart(req, res) {
   const p = req.params.provider, cfg = config.oauth[p], def = PROVIDERS[p];
   if (!def || !cfg?.id || !cfg?.secret) return res.status(404).json({ error: `${p} login is not configured` });
+  if (!localAllowed(req)) return page(res, 403, 'Not available', REMOTE_MSG, '/');
   const state = crypto.randomBytes(16).toString('hex'), verifier = b64u(crypto.randomBytes(32));
   setCookie(res, OAUTH_COOKIE, sign({ s: state, v: verifier, n: safeNext(req.query.next), p, e: Date.now() + 10 * 60_000 }), { maxAge: 600, path: '/auth' });
   const q = new URLSearchParams({ client_id: cfg.id, redirect_uri: redirectUri(p), response_type: 'code', scope: def.scope, state });
@@ -163,6 +204,7 @@ export function oauthStart(req, res) {
 export async function oauthCallback(req, res) {
   const p = req.params.provider, cfg = config.oauth[p], def = PROVIDERS[p];
   if (!def || !cfg?.id || !cfg?.secret) return res.status(404).json({ error: `${p} login is not configured` });
+  if (!localAllowed(req)) return page(res, 403, 'Not available', REMOTE_MSG, '/');
   const st = verify(cookies(req)[OAUTH_COOKIE]);
   setCookie(res, OAUTH_COOKIE, '', { maxAge: 0, path: '/auth' });
   const next = safeNext(st?.n);

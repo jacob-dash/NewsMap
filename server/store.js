@@ -38,16 +38,33 @@ function archive(events) {
 
 // Search the archive: free text over headline, summary, place and country; optional day range (inclusive, UTC) and
 // a single event id. Files are read newest first until `limit` hits are found; a month of days is a few MB.
-export function searchArchive({ q = '', from = '', to = '', id = '', limit = 200 } = {}) {
+// A search reads day files from disk. Anyone can ask for one (the map's "older" window, event links), so the reads are
+// asynchronous and only two searches run at a time; a short queue waits behind them and anything beyond it is turned
+// away, so a crowd of requests cannot hold the server up.
+const ARCHIVE_SCANS = 2, ARCHIVE_QUEUE = 20;
+let scans = 0;
+const waiting = [];
+async function scanSlot() {
+  if (scans < ARCHIVE_SCANS) { scans++; return; }
+  if (waiting.length >= ARCHIVE_QUEUE) throw Object.assign(new Error('The archive is busy. Try again in a moment.'), { status: 503 });
+  await new Promise((resolve) => waiting.push(resolve)); // the finishing search hands its slot straight over
+}
+function scanDone() { const next = waiting.shift(); if (next) next(); else scans--; }
+
+export async function searchArchive(query = {}) {
+  await scanSlot();
+  try { return await scanArchive(query); } finally { scanDone(); }
+}
+async function scanArchive({ q = '', from = '', to = '', id = '', limit = 200 }) {
   const out = [];
   let files = [];
-  try { files = fs.readdirSync(ARCHIVE_DIR).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse(); } catch { return out; }
+  try { files = (await fs.promises.readdir(ARCHIVE_DIR)).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse(); } catch { return out; }
   const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
   for (const f of files) {
     const day = f.slice(0, 10);
     if ((from && day < from) || (to && day > to)) continue;
     let text = '';
-    try { text = fs.readFileSync(path.join(ARCHIVE_DIR, f), 'utf8'); } catch { continue; }
+    try { text = await fs.promises.readFile(path.join(ARCHIVE_DIR, f), 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line) continue;
       if (id && !line.includes(`"id":"${id}"`)) continue;

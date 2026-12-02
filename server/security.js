@@ -20,16 +20,31 @@ export function rateLimit(scope, limit = 30, windowMs = 60_000) {
 }
 // The vault's short address: the anime page checks it can reach it before "Open vault" links there.
 const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ? new URL(config.vault.url).origin : ''; } catch { return ''; } })();
-const CSP = "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net https://cdnjs.cloudflare.com; connect-src 'self' https://cdnjs.cloudflare.com http://ipc.localhost" + (vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+// Scripts come from this server only (Leaflet is vendored under public/vendor), so an injected tag cannot pull in a
+// library from a public CDN.
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 export function securityHeaders(req, res, next) {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
-  // Only the hosts the page really uses: Leaflet from cdnjs, map tiles from ArcGIS, cover art from AniList,
+  // Only the hosts the page really uses: map tiles from ArcGIS, cover art from AniList,
   // figure pictures from MyFigureCollection.
   // http://ipc.localhost is the desktop shell's own bridge. A new image or API host must be added here.
   res.set('Content-Security-Policy', CSP);
   if (config.publicUrl.startsWith('https://')) res.set('Strict-Transport-Security', 'max-age=31536000');
   if (/^\/(api|auth|admin)/.test(req.path)) res.set('Cache-Control', 'no-store');
   next();
+}
+// True only for a browser on this PC. Behind the gateway every request arrives from loopback, and so would one relayed by
+// a tunnel or proxy running here (cloudflared, ngrok, a reverse proxy), so the relayed client's own headers are checked
+// too: any forwarded address must be loopback, and the headers tunnels add mark a request as remote.
+const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
+const TUNNEL_HEADERS = ['cf-connecting-ip', 'cf-ray', 'cdn-loop', 'true-client-ip', 'x-client-ip', 'fly-client-ip', 'x-azure-clientip', 'x-original-forwarded-for', 'ngrok-trace-id', 'x-ngrok-trace-id'];
+export function isLocalRequest(req) {
+  if (!LOOPBACK.test(req.socket?.remoteAddress || '') || !LOOPBACK.test(req.ip || '')) return false;
+  if (!/^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(req.hostname || '')) return false;
+  if (TUNNEL_HEADERS.some((h) => req.headers[h] != null)) return false;
+  const addrs = [...String(req.headers['x-forwarded-for'] || '').split(','), String(req.headers['x-real-ip'] || ''),
+    ...[...String(req.headers.forwarded || '').matchAll(/for="?\[?([^\]";,]+)/gi)].map((m) => m[1])].map((s) => s.trim()).filter(Boolean);
+  return addrs.every((a) => LOOPBACK.test(a.replace(/:\d+$/, '')) || a === '::1');
 }
 export function sameOrigin(req, res, next) {
   // Block cross-site writes and DNS-rebinding, including requests with no Origin header.

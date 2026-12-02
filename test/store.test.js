@@ -91,7 +91,7 @@ test('a story is settled a day after it started, and its live follow-up is found
   assert.equal(store.followUpOf('root').id, 'f2');
 });
 
-test('pruned events land in the archive and can be searched by text and id', () => {
+test('pruned events land in the archive and can be searched by text and id', async () => {
   store.events.clear();
   const old = new Date(Date.now() - 100 * 3600_000).toISOString();
   store.upsertEvent(ev('old1', 'Cyclone makes landfall near Beira', { category: 'disaster', firstSeen: old, lastUpdate: old, lastSeen: old, place: 'Beira', country: 'Mozambique', countryCode: 'MZ' }));
@@ -99,12 +99,17 @@ test('pruned events land in the archive and can be searched by text and id', () 
   store.prune();
   assert.equal(store.events.size, 1);
   assert.ok(store.events.has('live1'));
-  const hits = searchArchive({ q: 'cyclone beira' });
+  const hits = await searchArchive({ q: 'cyclone beira' });
   assert.equal(hits.length, 1);
   assert.equal(hits[0].id, 'old1');
   assert.equal(hits[0].archived, true);
-  assert.equal(searchArchive({ id: 'old1' }).length, 1);
-  assert.equal(searchArchive({ q: 'lima' }).length, 0);
+  assert.equal((await searchArchive({ id: 'old1' })).length, 1);
+  assert.equal((await searchArchive({ q: 'lima' })).length, 0);
+  // Many at once: two run, a short queue waits, the rest are turned away rather than piling up.
+  const burst = await Promise.allSettled(Array.from({ length: 40 }, () => searchArchive({ q: 'cyclone' })));
+  assert.ok(burst.filter((r) => r.status === 'fulfilled').length >= 22);
+  assert.ok(burst.some((r) => r.status === 'rejected' && r.reason.status === 503));
+  assert.equal((await searchArchive({ id: 'old1' })).length, 1); // slots were all given back
 });
 
 test('source credit counts items that reached the map', () => {

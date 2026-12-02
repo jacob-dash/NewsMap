@@ -14,7 +14,7 @@ import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
 import { requireAuth, login, logout, me, oauthStart, oauthCallback, migratePassword, changePassword } from './auth.js';
-import { securityHeaders, sameOrigin, rateLimit, captcha } from './security.js';
+import { securityHeaders, sameOrigin, rateLimit, allowAttempt, captcha } from './security.js';
 import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
 import { startWatch } from './watch.js';
@@ -58,9 +58,11 @@ app.get('/admin', (_req, res) => res.sendFile(path.join(here, '..', 'public', 'a
 const indexHtml = fs.readFileSync(path.join(here, '..', 'public', 'index.html'), 'utf8');
 const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // An id that is not live is looked up in the archive, which reads every day file: limited like /api/archive.
-app.get('/e/:id', rateLimit('share', 30), (req, res) => {
+app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   const id = String(req.params.id).slice(0, 40);
-  const ev = store.events.get(id) || searchArchive({ id, limit: 1 })[0];
+  let ev = store.events.get(id);
+  // Only an id that could be one is looked up on disk, and every address together shares one budget for it.
+  if (!ev && /^[\w-]{1,40}$/.test(id) && allowAttempt('archive-global', 120, 60_000)) ev = (await searchArchive({ id, limit: 1 }).catch(() => []))[0];
   const title = ev ? ev.headline : 'News';
   const desc = ev ? `${ev.summary || ''} ${ev.place ? `(${ev.place}${ev.country && ev.country !== ev.place ? `, ${ev.country}` : ''})` : ''}`.trim() : 'Live world news map';
   const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${config.publicUrl}/e/${id}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
@@ -79,10 +81,14 @@ app.get('/api/health', (_req, res) => {
   res.status(problems.length ? 503 : 200).json({ ok: !problems.length, problems, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() });
 });
 // Past events (older than the live window) from data/archive: ?q=words&from=YYYY-MM-DD&to=YYYY-MM-DD&id=ev_x&limit=200
-app.get('/api/archive', (req, res) => {
+app.get('/api/archive', async (req, res) => {
+  if (!allowAttempt('archive-global', 120, 60_000)) return res.set('Retry-After', '60').status(429).json({ error: 'The archive is busy. Try again in a minute.' });
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
   const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
-  res.json({ events: searchArchive({ q: String(req.query.q || '').slice(0, 200), from: day(req.query.from), to: day(req.query.to), id: String(req.query.id || '').slice(0, 40), limit }), now: new Date().toISOString() });
+  try {
+    const events = await searchArchive({ q: String(req.query.q || '').slice(0, 200), from: day(req.query.from), to: day(req.query.to), id: String(req.query.id || '').slice(0, 40), limit });
+    res.json({ events, now: new Date().toISOString() });
+  } catch (e) { res.status(e.status === 503 ? 503 : 500).json({ error: e.status === 503 ? e.message : 'The archive could not be searched' }); }
 });
 app.get('/api/captcha', rateLimit('captcha', 15), captcha);
 app.post('/api/login', rateLimit('login', 10, 10 * 60_000), login);

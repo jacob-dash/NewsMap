@@ -5,7 +5,7 @@
 // A full day is a few thousand short strings, a few cents.
 import fs from 'node:fs';
 import path from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
+import { llmClient } from './llm.js';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config, DATA_DIR } from './config.js';
@@ -43,7 +43,7 @@ const Output = z.object({ items: z.array(z.object({ i: z.number().int(), en: z.s
 const thinking = (m) => (/claude-haiku/.test(m) ? { thinking: { type: 'disabled' } } : /claude-sonnet-5-5/.test(m) ? { thinking: { type: 'between_tools' } } : {});
 
 const queue = new Map(); // text -> callbacks waiting for it
-let timer = null, busy = false, backoffUntil = 0, client = null;
+let timer = null, busy = false, backoffUntil = 0;
 export const translateStatus = () => ({ cached: cache.size, queued: queue.size });
 export function resumeTranslate() { backoffUntil = 0; run(); }
 
@@ -68,7 +68,7 @@ async function run() {
   const entries = [...queue.entries()].slice(0, 60);
   for (const [k] of entries) queue.delete(k);
   try {
-    client ||= new Anthropic({ apiKey: config.apiKey, maxRetries: 2, timeout: 60_000 });
+    const client = llmClient({ maxRetries: 2, timeout: 60_000 });
     const res = await client.messages.parse({
       model: config.stage1Model,
       max_tokens: 6000,

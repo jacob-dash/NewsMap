@@ -2,7 +2,7 @@ import { test } from 'node:test';
 process.env.ALLOW_PRIVATE_FEEDS = 'true'; // the fixtures below are served from localhost
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readText, withPollDeadline, isPrivateAddress, assertPublicUrl } from '../server/ingest/network.js';
+import { readText, readBytes, withPollDeadline, isPrivateAddress, assertPublicUrl, safeFetch, isRefused } from '../server/ingest/network.js';
 import { fetchFeedText } from '../server/ingest/fetchers.js';
 
 test('oversized streamed feeds cancel their response body', async () => {
@@ -46,13 +46,26 @@ test('a stalled HTTP feed is disconnected when its poll deadline expires', async
 });
 
 test('feed URLs may not target private or loopback addresses', async () => {
-  for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.1.10', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1']) assert.equal(isPrivateAddress(ip), true, ip);
-  for (const ip of ['8.8.8.8', '172.32.0.1', '2606:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip);
+  for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.1.10', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1',
+    '::ffff:7f00:1', '0:0:0:0:0:ffff:7f00:0001', '::ffff:a00:1', '::127.0.0.1', '64:ff9b::7f00:1', '64:ff9b::10.0.0.1', '64:ff9b:1::1',
+    '2002:7f00:1::', '2001:0:4136:e378::1', 'fe80::1%eth0', '::', '198.18.0.1', '192.0.0.8', 'not an address']) assert.equal(isPrivateAddress(ip), true, ip);
+  for (const ip of ['8.8.8.8', '172.32.0.1', '2606:4700::1111', '::ffff:8.8.8.8', '64:ff9b::808:808', '2002:808:808::']) assert.equal(isPrivateAddress(ip), false, ip);
   const was = process.env.ALLOW_PRIVATE_FEEDS; delete process.env.ALLOW_PRIVATE_FEEDS;
   try {
     await assert.rejects(assertPublicUrl('http://127.0.0.1:3001/api/status'), /private/);
     await assert.rejects(assertPublicUrl('http://[::1]/x'), /private/);
+    await assert.rejects(assertPublicUrl('http://[::ffff:127.0.0.1]:3001/'), /private/);
+    await assert.rejects(assertPublicUrl('http://[64:ff9b::7f00:1]/'), /private/);
+    await assert.rejects(assertPublicUrl('http://no-such-host.invalid/feed'), /DNS lookup failed/);
+    // The connection itself is checked too: a name that resolves to loopback is refused when the socket connects,
+    // even when the up-front check is skipped (as after a DNS answer that changed in between).
+    await assert.rejects(safeFetch('http://localhost:39417/'), (e) => isRefused(e));
     await assert.rejects(assertPublicUrl('file:///c:/windows/win.ini'), /http/);
     await assertPublicUrl('https://8.8.8.8/feed');
   } finally { if (was != null) process.env.ALLOW_PRIVATE_FEEDS = was; }
+});
+
+test('binary bodies are capped while they stream', async () => {
+  assert.equal((await readBytes(new Response(new Uint8Array(6)), 8)).length, 6);
+  await assert.rejects(readBytes(new Response(new Uint8Array(16)), 8), /size limit/);
 });

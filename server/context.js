@@ -7,6 +7,7 @@ import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { haversineKm, httpUrl } from './util.js';
 import { shipsNear } from './traffic.js';
+import { fetchPublic, readBytes } from './ingest/network.js';
 
 const c = config.context;
 const DIR = path.join(DATA_DIR, 'context');
@@ -267,9 +268,12 @@ export async function cameraImage(id, kind = 'image') {
   const cam = camById.get(String(id)); const url = cam && (kind === 'video' ? cam.video : cam.image);
   if (!url) return null;
   const hit = shots.get(url); if (hit && Date.now() - hit.at < (kind === 'video' ? 60_000 : 2500)) return hit;
-  const r = await fetch(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(15_000) });
-  const type = r.headers.get('content-type') || ''; if (!r.ok || !/^(image\/|video\/mp4)/.test(type)) throw new Error(`camera answered ${r.status} ${type}`);
-  const body = Buffer.from(await r.arrayBuffer()); if (body.length > 12 * 1024 * 1024) throw new Error('camera picture too large');
+  // The catalogue's addresses come from public lists and their servers pick the redirects: every hop must be a public
+  // address, and the body is cut off while it streams rather than after it has all been held in memory.
+  const r = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(15_000) });
+  const type = r.headers.get('content-type') || '';
+  if (!r.ok || !/^(image\/|video\/mp4)/.test(type)) { await r.body?.cancel().catch(() => {}); throw new Error(`camera answered ${r.status} ${type}`); }
+  const body = await readBytes(r, 12 * 1024 * 1024);
   const shot = { at: Date.now(), type: type.split(';')[0], body };
   shots.set(url, shot); if (shots.size > 60) shots.delete(shots.keys().next().value);
   return shot;

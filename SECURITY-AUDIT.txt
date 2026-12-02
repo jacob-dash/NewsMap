@@ -62,3 +62,32 @@ Limits and deployment notes
   Partitioned cookies are disabled for compatibility with local HTTP.
 - Google/GitHub/AniList provider sign-in was reviewed but not performed against
   external accounts. The actual user's password was not changed during testing.
+
+Follow-up review - 2026-12-01
+
+Fixed
+- Feed address filter: IPv4-mapped IPv6 in hex form, NAT64, 6to4, Teredo and the
+  remaining reserved ranges are now refused; names that do not resolve are refused.
+  Feed, Telegram, USGS and camera fetches check the address the socket actually
+  connects to (undici lookup hook), and curl is pinned to the checked address, so
+  DNS rebinding cannot reach this machine or the LAN.
+- Clipboard capture skips copies marked private by password managers
+  (ExcludeClipboardContentFromMonitorProcessing, Clipboard Viewer Ignore,
+  CanIncludeInClipboardHistory=0, CanUploadToCloudClipboard=0).
+- Archive search and event links read asynchronously, with two concurrent scans,
+  a bounded queue and a global per-minute budget. Camera images follow only
+  checked redirects and are capped while streaming.
+- Leaflet is served from public/vendor (npm leaflet@1.9.4); the CSP no longer
+  allows cdnjs for scripts, styles, images or connections.
+- ws updated past GHSA-37g9-w4hg-h9qr; cross-spawn (dev) updated.
+- The MyFigureCollection username is only sent to signed-in pages.
+- The AnimDL "this PC only" check also rejects requests relayed by a local tunnel.
+- Notes are encrypted at rest (AES-256-GCM, key sealed with DPAPI).
+- The desktop shell's bundled page has a content security policy.
+- An orphaned account SID no longer has read access to the NewsMap folder.
+
+Notes
+- Takes effect after a server restart. Older plaintext copies of notes.json may
+  still exist in OneDrive or other backups.
+- The orphaned SID still has an explicit read grant on the Desktop folder itself,
+  which was left unchanged.

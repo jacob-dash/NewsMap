@@ -44,7 +44,7 @@
     const err = $('#loginErr'); if (note) { err.textContent = note; err.classList.remove('hidden'); } else err.classList.add('hidden');
     const prov = auth?.providers || [];
     $('#loginOauth').innerHTML = prov.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent('/admin')}">${OAUTH_ICON[p] || ''}<span>Continue with GitHub</span></a>`).join('');
-    $('#loginIntro').innerHTML = auth?.local === false ? 'Sign-in is only available from the local network.' : auth?.enabled ? 'NewsMap admin' : 'GitHub sign-in is not configured yet. Set <code>OAUTH_GITHUB_CLIENT_ID</code>, its secret and <code>ADMIN_GITHUB_IDS</code> in <code>.env</code> and restart.';
+    $('#loginIntro').innerHTML = auth?.signIn === false ? 'Sign-in is only available from the local network.' : auth?.enabled ? 'NewsMap admin' : 'GitHub sign-in is not configured yet. Set <code>OAUTH_GITHUB_CLIENT_ID</code>, its secret and <code>ADMIN_GITHUB_IDS</code> in <code>.env</code> and restart.';
   }
   $('#logout').onclick = async () => {
     try {

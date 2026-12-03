@@ -237,6 +237,12 @@ export function trafficStatus() {
   let turning = 0; for (const a of traffic.air.values()) if (a.turn) turning++;
   return { enabled: t.enabled, air: { ...st.air, count: traffic.air.size, turning }, mil: { ...st.mil, count: traffic.mil.size }, sea: { ...st.sea, count: traffic.sea.size, classified: shipStatic.size } };
 }
+// What the public map's legend needs: on or off, how many, which feed, when it last worked. Upstream errors (an HTTP
+// status, a rate-limit message), remaining credits and account details stay on the admin page.
+export function publicTrafficStatus(s = trafficStatus()) {
+  const one = (f, extra = {}) => ({ enabled: f.enabled, count: f.count, source: f.source, lastOk: f.lastOk, lastError: f.lastError ? 'The feed is unavailable right now' : null, ...extra });
+  return { enabled: s.enabled, air: one(s.air, { turning: s.air.turning }), mil: one(s.mil), sea: one(s.sea) };
+}
 
 export function startTraffic() {
   if (!t.enabled) { log('disabled (TRAFFIC=false)'); return; }

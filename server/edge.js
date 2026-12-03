@@ -1,0 +1,106 @@
+// The edge: a small reverse proxy on the public port (PUBLIC_URL's, 3000), in front of the Anubis gateway.
+//
+//   browser / cloudflared  ->  edge (3000)  ->  Anubis (ANUBIS_PORT, 3002)  ->  NewsMap (PORT, 3001)
+//
+// It exists because Anubis can take the client's address from one place only. With USE_REMOTE_ADDRESS every visitor
+// of the Cloudflare Tunnel was 127.0.0.1 (cloudflared's own connection), so the browser check and its pass were
+// shared by the whole internet. With CUSTOM_REAL_IP_HEADER=CF-Connecting-IP a browser on this PC, which sends no such
+// header, got Anubis's "misconfigured" error. The edge does what neither setting can:
+//
+//   1. X-Real-IP / X-Forwarded-For: CF-Connecting-IP when the connection comes from loopback (cloudflared; Cloudflare
+//      sets that header itself and replaces any copy a visitor sends), otherwise the socket address. Whatever the
+//      client sent in X-Real-IP, X-Forwarded-For or Forwarded is dropped first.
+//   2. X-NewsMap-Pass-Scope: "<host>|<client>" (an IPv6 client by its /64). Anubis is started with
+//      JWT_RESTRICTION_HEADER pointing at it, so a pass earned on one name (news) is refused on another (vault) and a
+//      cookie copied to another network is refused too.
+//   3. A path with a "." or ".." segment, plain or percent-encoded (/api/health/../events, /api/health%2f..%2f), is
+//      answered 404 here. Anubis 1.28 drops X-Real-IP on such a path and shows its "administrator has misconfigured
+//      Anubis" page (with this PC's gateway address) instead of a challenge. Browsers never send these paths.
+//
+// It has no other policy and keeps no state. Started by scripts/run-server.ps1 when ANUBIS_ENABLED=true:
+//   EDGE_BIND=127.0.0.1:3000 EDGE_TARGET=http://127.0.0.1:3002 node server/edge.js
+import http from 'node:http';
+import net from 'node:net';
+import { pathToFileURL } from 'node:url';
+
+export const SCOPE_HEADER = 'x-newsmap-pass-scope';
+const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
+// Request headers that describe one connection only, or that only the edge may set.
+const DROP = new Set(['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade', 'x-real-ip', 'x-forwarded-for', 'forwarded', SCOPE_HEADER]);
+const DROP_REPLY = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'trailer', 'upgrade']);
+
+// The client's address: see 1. above.
+export function edgeClientIp(socketAddress, headers = {}) {
+  const socket = String(socketAddress || '');
+  if (LOOPBACK.test(socket)) {
+    const cf = String(headers['cf-connecting-ip'] || '').trim();
+    if (net.isIP(cf)) return cf;
+  }
+  return socket.replace(/^::ffff:(?=\d+\.)/i, '');
+}
+
+// One key per client for the pass: an IPv4 address, or an IPv6 /64 (privacy addresses change within one line).
+export function scopeKey(ip) {
+  if (!net.isIPv6(ip)) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const a = head ? head.split(':') : [], b = ip.includes('::') && tail ? tail.split(':') : [];
+  const groups = ip.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
+// True for a request target Anubis cannot handle (see 3. above), or one that is not a plain path.
+export function badPath(url) {
+  const raw = String(url || '');
+  if (!raw.startsWith('/')) return true;
+  const q = raw.indexOf('?'), p = q < 0 ? raw : raw.slice(0, q);
+  let path;
+  try { path = decodeURIComponent(p); } catch { return true; }
+  return path.split(/[\\/]/).some((seg) => seg === '.' || seg === '..');
+}
+
+// The headers sent on to the gateway.
+export function forwardHeaders(req) {
+  const out = {};
+  for (const [k, v] of Object.entries(req.headers)) if (!DROP.has(k)) out[k] = v;
+  const ip = edgeClientIp(req.socket?.remoteAddress, req.headers);
+  out['x-real-ip'] = ip;
+  out['x-forwarded-for'] = ip;
+  out[SCOPE_HEADER] = `${String(req.headers.host || '').toLowerCase()}|${scopeKey(ip)}`;
+  return out;
+}
+
+const plain = (res, status, text) => {
+  if (res.headersSent) { res.destroy(); return; }
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(text) });
+  res.end(text);
+};
+
+export function createEdge({ target }) {
+  const to = new URL(target);
+  if (to.protocol !== 'http:') throw new Error('EDGE_TARGET must be an http:// address');
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 512 });
+  const server = http.createServer((req, res) => {
+    if (badPath(req.url)) return plain(res, 404, 'Not found');
+    const up = http.request({ host: to.hostname, port: to.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req), agent }, (reply) => {
+      const headers = {};
+      for (const [k, v] of Object.entries(reply.headers)) if (!DROP_REPLY.has(k)) headers[k] = v;
+      res.writeHead(reply.statusCode || 502, headers);
+      res.socket?.setNoDelay?.(true); // the live stream (SSE) goes out as it comes
+      reply.pipe(res);
+      reply.on('error', () => res.destroy());
+    });
+    up.on('error', () => plain(res, 502, 'NewsMap is not answering yet. Try again in a moment.'));
+    res.on('close', () => { if (!res.writableFinished) up.destroy(); });
+    req.pipe(up);
+  });
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const bind = process.env.EDGE_BIND || '127.0.0.1:3000', target = process.env.EDGE_TARGET || 'http://127.0.0.1:3002';
+  const i = bind.lastIndexOf(':'), host = bind.slice(0, i), port = Number(bind.slice(i + 1));
+  createEdge({ target }).listen(port, host, () => console.log(`[edge] http://${bind} -> ${target}`));
+}

@@ -2,7 +2,7 @@
    status, and the related headlines currently on the map. */
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
-  const { map, $, esc, ls, ago, events, focusEvent } = NM;
+  const { map, $, esc, safeUrl, ls, ago, events, focusEvent } = NM;
   const STATUS = { voting: ['Voting today', '#d6b74e'], counting: ['Counting', '#e8904a'], results: ['Results', '#74b26f'], upcoming: ['Upcoming', '#6b9ce3'] };
   const NEWS_RE = /election|vote|voting|voter|ballot|\bpolls?\b|midterm|turnout|results?\b|candidate|runoff|referendum|landslide|concede|exit poll|count(ing)?\b/i;
   let list = [], on = ls.get('nm.elections', 'on') !== 'off';
@@ -39,7 +39,7 @@
     return `<div class="pop epop" style="--c:${color}"><h3>${esc(e.label)}</h3>
       <div class="meta"><span class="badge st">${label}</span> ${esc(e.country)}${e.juris && e.juris !== e.country ? ` · ${esc(e.juris)}` : ''} · ${esc(e.type)}</div>
       <div class="meta">${fmtDate(e.date)} · ${when(e)}</div>${rounds}${relHtml}
-      <div class="acts">${e.article ? `<a class="btn sm" href="${esc(e.article)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}<a class="btn sm" href="${esc(e.wikidata)}" target="_blank" rel="noopener">Wikidata ↗</a></div></div>`;
+      <div class="acts">${e.article ? `<a class="btn sm" href="${safeUrl(e.article)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}<a class="btn sm" href="${safeUrl(e.wikidata)}" target="_blank" rel="noopener">Wikidata ↗</a></div></div>`;
   }
   // Delegated, in the capture phase: popup content is re-rendered on zoom and refresh (which would drop per-element
   // handlers), and Leaflet stops click propagation at the popup, so a bubbling listener would never see it.

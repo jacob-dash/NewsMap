@@ -6,7 +6,7 @@
       "name": "verify-browser",
       "path_regex": ".*",
       "action": "CHALLENGE",
-      "challenge": { "algorithm": "fast", "difficulty": 4 }
+      "challenge": { "algorithm": "fast", "difficulty": 5 }
     }
   ],
   "metrics": { "bind": "127.0.0.1:9090", "network": "tcp" }

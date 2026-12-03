@@ -15,6 +15,7 @@ import net from 'node:net';
 import { config } from './config.js';
 import { persistEnv } from './settings.js';
 import { isRevoked, revokeSession } from './session-revocations.js';
+import { allowInlineStyle } from './security.js';
 
 const COOKIE = 'nm_auth', OAUTH_COOKIE = 'nm_oauth';
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
@@ -127,15 +128,25 @@ export async function logout(req, res) {
 }
 export function me(req, res) {
   const s = session(req), here = reachable(req);
-  // "local" tells the page whether sign-in is offered here at all.
-  res.json({ enabled: authEnabled(), local: here, authed: Boolean(s), user: s ? { name: s.u, via: s.v } : null, password: false, providers: here && authEnabled() ? ['github'] : [] });
+  // "signIn": whether sign-in is offered here at all (also on a PUBLIC_HOSTS name with LOGIN_REMOTE=github).
+  // "local": whether this request really comes from this PC or the local network; a tunnel visitor never is.
+  res.json({ enabled: authEnabled(), local: isLocalRequest(req), signIn: here, authed: Boolean(s), user: s ? { name: s.u, via: s.v } : null, password: false, providers: here && authEnabled() ? ['github'] : [] });
 }
 
 // ---- GitHub OAuth2 (authorization code) ----
 const AUTHORIZE = 'https://github.com/login/oauth/authorize', TOKEN = 'https://github.com/login/oauth/access_token';
 const redirectUri = (req) => `${originOf(req)}/auth/github/callback`;
 export const safeNext = (n) => (typeof n === 'string' && /^\/(?!\/)/.test(n) && !/[\\\x00-\x20<>"']/.test(n) ? n : '/');
-const page = (res, status, title, body, next) => res.status(status).type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1a18;color:#ece8e1;font:15px/1.5 system-ui,sans-serif}div{max-width:420px;padding:28px;border:1px solid #3a3834;border-radius:12px;background:#22211e}h1{font-size:17px;margin:0 0 8px}p{margin:0 0 14px;color:#b8b2a8}a{color:#d97757}code{background:#2a2926;padding:1px 5px;border-radius:4px}</style><div><h1>${title}</h1><p>${body}</p><a href="${next}">Back</a></div>`);
+const PAGE_CSS = 'body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1a18;color:#ece8e1;font:15px/1.5 system-ui,sans-serif}div{max-width:420px;padding:28px;border:1px solid #3a3834;border-radius:12px;background:#22211e}h1{font-size:17px;margin:0 0 8px}p{margin:0 0 14px;color:#b8b2a8}a{color:#d97757}code{background:#2a2926;padding:1px 5px;border-radius:4px}';
+// Every title and body passed here is a fixed string of this file: nothing from the request is ever shown.
+const page = (res, status, title, body, next) => { allowInlineStyle(res, PAGE_CSS); return res.status(status).type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${PAGE_CSS}</style><div><h1>${title}</h1><p>${body}</p><a href="${next}">Back</a></div>`); };
+// The error codes GitHub sends back to the callback, each with our own wording. Anything else in ?error= (a link
+// someone crafted) gets the generic line; its text is never echoed.
+const GITHUB_ERRORS = {
+  access_denied: 'The sign-in was cancelled on GitHub.',
+  redirect_uri_mismatch: 'GitHub refused the return address. The GitHub app needs this site\'s callback URL.',
+  application_suspended: 'The GitHub app used for sign-in is suspended.',
+};
 // Only /auth/github exists; any other provider name is not found.
 const known = (req, res) => { if (req.params.provider === 'github' && authEnabled()) return true; res.status(404).json({ error: 'not found' }); return false; };
 
@@ -153,7 +164,7 @@ export async function oauthCallback(req, res) {
   const st = verify(cookies(req)[OAUTH_COOKIE]);
   setCookie(req, res, OAUTH_COOKIE, '', { maxAge: 0, path: '/auth' });
   const next = safeNext(st?.n);
-  if (req.query.error) return page(res, 400, 'Sign-in cancelled', `GitHub said: <code>${String(req.query.error).replace(/[<>&]/g, '')}</code>.`, next);
+  if (req.query.error) return page(res, 400, 'Sign-in cancelled', Object.hasOwn(GITHUB_ERRORS, String(req.query.error)) ? GITHUB_ERRORS[String(req.query.error)] : 'GitHub did not complete the sign-in. Start again.', next);
   if (!st || st.p !== 'github-state' || !req.query.state || !safeEq(st.s, String(req.query.state)) || !req.query.code) return page(res, 400, 'Sign-in expired', 'The login attempt did not match this browser session. Start again.', next);
   try {
     const form = new URLSearchParams({ code: String(req.query.code), client_id: gh(req).id, client_secret: clientSecret(req), redirect_uri: redirectUri(req), grant_type: 'authorization_code' });
@@ -173,6 +184,6 @@ export async function oauthCallback(req, res) {
     res.redirect(next);
   } catch (e) {
     console.log(`[auth] GitHub callback failed: ${e.message}`);
-    page(res, 502, 'Sign-in failed', `GitHub did not complete the login: <code>${String(e.message).replace(/[<>&]/g, '')}</code>.`, next);
+    page(res, 502, 'Sign-in failed', 'GitHub did not complete the login. Start again in a moment.', next);
   }
 }

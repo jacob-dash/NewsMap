@@ -4,14 +4,19 @@
 // A story the whole world reports on collects thousands of sources: over a megabyte as JSON. The page shows the newest
 // few, so only those travel; the story timeline asks for the full event (/api/events/:id) when it is opened.
 const WIRE_SOURCES = 40, WIRE_UPDATES = 20, WIRE_OFFICIAL = 10;
-export function wire(e) {
+function trim(e, maxSources, maxUpdates, maxOfficial) {
   const sources = e.sources || [], updates = e.updates || [];
-  if (sources.length <= WIRE_SOURCES && updates.length <= WIRE_UPDATES) return e;
-  const tail = sources.slice(-WIRE_SOURCES);
+  if (sources.length <= maxSources && updates.length <= maxUpdates) return e;
+  const tail = sources.slice(-maxSources);
   // The "official" badge names government and military sources, so the newest of those ride along too.
-  const official = sources.slice(0, -WIRE_SOURCES).filter((s) => s.kind && s.kind !== 'state-media').slice(-WIRE_OFFICIAL);
-  return { ...e, sources: [...official, ...tail], updates: updates.slice(-WIRE_UPDATES), partial: true };
+  const official = sources.slice(0, -maxSources).filter((s) => s.kind && s.kind !== 'state-media').slice(-maxOfficial);
+  return { ...e, sources: [...official, ...tail], updates: updates.slice(-maxUpdates), partial: true };
 }
+export const wire = (e) => trim(e, WIRE_SOURCES, WIRE_UPDATES, WIRE_OFFICIAL);
+// The full list (/api/events) is thousands of events at once, so each carries what its popup shows: the newest 8
+// sources and 4 updates (plus a few official ones for the badge). The timeline asks for the whole event.
+const LIST_SOURCES = 8, LIST_UPDATES = 4, LIST_OFFICIAL = 4;
+export const listWire = (e) => trim(e, LIST_SOURCES, LIST_UPDATES, LIST_OFFICIAL);
 
 // One slow reader must neither hold an unlimited buffer nor be cut off for a burst. While a client's socket is backed
 // up, messages wait in a small queue where a newer message about the same event replaces the older one; the queue is

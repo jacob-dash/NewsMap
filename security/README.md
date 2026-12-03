@@ -31,16 +31,45 @@ To activate it yourself from the project directory:
 4. Open `http://localhost:3000` in your browser. Complete the Anubis check and
    verify the map, live stream, admin login, and anime calendar.
 
-The supervisor starts Node on loopback port 3001 and Anubis on loopback port 3000.
-It restarts the pair if either process exits. Anubis reads the actual socket IP,
-not a user-supplied IP header. Only the loopback proxy is trusted by Express.
-Metrics bind to loopback port 9090. Do not expose the backend or metrics directly.
+The supervisor starts three processes, all on loopback, and restarts all of them if
+any one exits:
 
-The policy challenges all browser/API paths except `/api/health` and `/robots.txt`.
-It intentionally has no User-Agent or loopback allowlist that would bypass the
-challenge. Existing login requirements still apply after passing Anubis.
+```
+browser / cloudflared -> edge (3000) -> Anubis (ANUBIS_PORT, 3002) -> NewsMap (3001)
+```
 
-Local HTTP uses first-party HttpOnly cookies with SameSite=Lax. Partitioned
+The edge (`server/edge.js`) exists because Anubis can take the client address from
+only one place. `USE_REMOTE_ADDRESS` made every tunnel visitor `127.0.0.1`
+(cloudflared's own connection), so the whole internet shared one browser check and
+one pass. `CUSTOM_REAL_IP_HEADER=CF-Connecting-IP` breaks a browser on this PC,
+which sends no such header. The edge:
+
+- sets `X-Real-IP` / `X-Forwarded-For` to `CF-Connecting-IP` when the connection
+  comes from loopback (Cloudflare sets that header itself and replaces any copy a
+  visitor sends), otherwise to the socket address. Client-sent `X-Real-IP`,
+  `X-Forwarded-For` and `Forwarded` headers are dropped first.
+- sets `X-NewsMap-Pass-Scope: <host>|<client>`. Anubis checks its pass against this
+  header (`JWT_RESTRICTION_HEADER`), so a pass earned on the news name is refused on
+  the vault name, and a copied cookie is refused from another network.
+- answers `404` to paths with a `.` or `..` segment, plain or percent-encoded.
+  Anubis 1.28 drops `X-Real-IP` on such paths and shows its "administrator has
+  misconfigured Anubis" page. Browsers never send these paths.
+
+Express does the same itself (`clientIp` in `server/security.js`): it believes
+`CF-Connecting-IP` from a loopback connection and never reads `X-Forwarded-For` or
+`X-Real-IP`. Rate limits, open live streams and the "local" checks all use that
+address. Metrics bind to loopback port 9090. Do not expose the backend, the Anubis
+port or metrics directly.
+
+The policy challenges all browser/API paths except `/api/health` and `/robots.txt`,
+at difficulty 5. It intentionally has no User-Agent or loopback allowlist that would
+bypass the challenge. Existing login requirements still apply after passing Anubis.
+`/api/health` tells the internet only `{ "ok": true|false }`. This PC and signed-in
+users get the details.
+
+Anubis cookies are first-party, HttpOnly and SameSite=Lax (`COOKIE_SAME_SITE`; an
+earlier `COOKIE_SAME_SITE_MODE` was not a setting Anubis reads, so they used to be
+SameSite=None). Partitioned
 cookies are explicitly disabled because browsers require Secure for that flag.
 The cookie prefix is specific to NewsMap, and redirects are restricted to its host.
 HTTP cookies are allowed only for this local HTTP setup. For Internet deployment,
@@ -51,8 +80,10 @@ described below.
 ## Public hostname (Cloudflare Tunnel)
 
 This installation is also published at `https://news.spherein.space`. The tunnel
-rule points at the gateway, `http://localhost:3000`, never at the backend port, so
-every visitor gets the Anubis check. `.env` names the host:
+rule points at the edge in front of the gateway, `http://localhost:3000`, never at
+the Anubis or backend port, so every visitor gets the Anubis check. The `PUBLIC_HOSTS`
+names (and `VAULT_HOST`) get `Strict-Transport-Security: max-age=31536000;
+includeSubDomains`. `.env` names the host:
 
 ```dotenv
 PUBLIC_HOSTS=news.spherein.space

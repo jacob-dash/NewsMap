@@ -3,6 +3,7 @@
   const btn = document.getElementById('scheduleBtn'), modal = document.getElementById('scheduleModal'), card = document.getElementById('scheduleCard');
   if (!btn || !modal || !card) return;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const safeUrl = (s) => { try { const u = new URL(String(s ?? ''), location.href); return /^https?:$/.test(u.protocol) ? esc(u.href) : '#'; } catch { return '#'; } };
   const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const fromKey = (s) => new Date(`${s}T12:00:00`);
   const add = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12);
@@ -10,7 +11,7 @@
   let timer;
   function header() {
     return `<header class="sc-head"><div><h2 id="scheduleTitle">My schedule</h2><p>Calendar, Nova &amp; Discord reminders</p></div><button class="btn" data-sc="close" aria-label="Close schedule">Close</button></header>
-      <div class="sc-toolbar"><nav aria-label="Schedule view">${['today', 'week', 'month'].map((v) => `<button class="btn ${view === v ? 'sc-active' : ''}" data-sc="${v}" aria-pressed="${view === v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</nav><div><button class="btn" data-sc="refresh" ${loading ? 'disabled' : ''}>${loading ? 'Loading…' : 'Refresh'}</button>${data?.briefUrl ? `<a class="sc-brief" href="${esc(data.briefUrl)}" target="_blank" rel="noopener">Full brief</a>` : ''}</div></div>`;
+      <div class="sc-toolbar"><nav aria-label="Schedule view">${['today', 'week', 'month'].map((v) => `<button class="btn ${view === v ? 'sc-active' : ''}" data-sc="${v}" aria-pressed="${view === v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</nav><div><button class="btn" data-sc="refresh" ${loading ? 'disabled' : ''}>${loading ? 'Loading…' : 'Refresh'}</button>${data?.briefUrl ? `<a class="sc-brief" href="${safeUrl(data.briefUrl)}" target="_blank" rel="noopener">Full brief</a>` : ''}</div></div>`;
   }
   function calendar() {
     const first = new Date(month.getFullYear(), month.getMonth(), 1, 12), begin = add(first, -((first.getDay() + 6) % 7));

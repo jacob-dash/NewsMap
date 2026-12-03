@@ -12,4 +12,8 @@ const redirectDomains = [...new Set([url.host, ...local, ...config.publicHosts])
 // http://127.0.0.1, so local use keeps working.
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 const secure = url.protocol === 'https:' || (loopback && config.publicHosts.length > 0);
-console.log(JSON.stringify({ port: config.port, host: config.bindHost, publicPort, publicHost: url.host, redirectDomains, secure, anubis: config.anubisEnabled }));
+// With the gateway on, the public port belongs to the edge (server/edge.js), which hands requests to Anubis on its own
+// loopback port (ANUBIS_PORT, default 3002).
+const anubisPort = Number(process.env.ANUBIS_PORT) || 3002;
+if ([publicPort, config.port].includes(anubisPort)) throw new Error('ANUBIS_PORT must differ from PORT and the PUBLIC_URL port');
+console.log(JSON.stringify({ port: config.port, host: config.bindHost, publicPort, anubisPort, publicHost: url.host, redirectDomains, secure, anubis: config.anubisEnabled }));

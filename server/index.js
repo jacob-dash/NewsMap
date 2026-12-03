@@ -16,7 +16,8 @@ import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
 import { requireAuth, logout, me, oauthStart, oauthCallback, prepareAuth } from './auth.js';
 import { ensureNotesKey } from './notes-key.js';
-import { securityHeaders, sameOrigin, rateLimit, allowAttempt } from './security.js';
+import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound } from './security.js';
+import { healthRoute, eventListRoute, streamSlots } from './public-feeds.js';
 import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
 import { startWatch } from './watch.js';
@@ -41,7 +42,7 @@ import { startActivity } from './activity.js';
 import { startClipboard } from './clipboard.js';
 import { startTunnel, tunnelStatus } from './tunnel.js';
 import { clipboardRoutes } from './routes/clipboard.js';
-import { clients, broadcast, openStream, pingAll, wire } from './stream.js';
+import { clients, broadcast, openStream, pingAll } from './stream.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -77,8 +78,8 @@ app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   const head = `<title>${escHtml(title)}</title>${meta}`;
   res.type('html').send(indexHtml.replace('<title>News</title>', () => head).replace(/(href|src)="([^"/:#][^":]*)"/g, '$1="/$2"'));
 });
-// Liveness for an uptime probe: 200 while sources are being polled and triage is keeping up, 503 otherwise.
-app.get('/api/health', (_req, res) => {
+// Liveness for an uptime probe (public answer only { ok }: public-feeds.js).
+healthRoute(app, () => {
   const t = triageStatus();
   const lastPoll = sourceSummary().lastPollAt;
   const stale = (iso, mins) => !iso || Date.now() - Date.parse(iso) > mins * 60_000;
@@ -88,7 +89,7 @@ app.get('/api/health', (_req, res) => {
   if (t.mode === 'heuristic' && config.apiKey) problems.push(t.reason);
   // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
   const tunnel = tunnelStatus().state;
-  res.status(problems.length ? 503 : 200).json({ ok: !problems.length, problems, tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() });
+  return { problems, details: { tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
 });
 // Past events (older than the live window) from data/archive: ?q=words&from=YYYY-MM-DD&to=YYYY-MM-DD&id=ev_x&limit=200
 app.get('/api/archive', async (req, res) => {
@@ -114,7 +115,6 @@ app.get('/auth/:provider/callback', rateLimit('oauth-callback', 20), oauthCallba
 
 // ---- SSE ----
 // Who is listening and what happens when a listener cannot keep up: stream.js.
-const streamCounts = new Map();
 store.on('event.new', (e) => broadcast('event.new', e));
 // One event is often updated several times in a row (a batch of translated source titles, a source attached and
 // then a severity change). Each update carries the whole event, so only its final state is sent, once per turn of
@@ -147,10 +147,12 @@ function buildId() {
   return buildHash;
 }
 
-// What the public map needs to know: whether triage is healthy. Everything else is admin-only.
+// What the public map needs to know: whether triage is healthy (the mode and its short label, not the reason, which
+// can carry an upstream error), and the page fingerprint so an open page reloads itself after a deploy (it is a hash
+// of the public files anyone can download). Whether a key is configured, and everything else, is admin-only.
 function publicStatus() {
   const t = triageStatus();
-  return { now: new Date().toISOString(), triage: { mode: t.mode, reason: t.reason }, hasKey: Boolean(config.apiKey), events: store.events.size, build: buildId() };
+  return { now: new Date().toISOString(), triage: { mode: t.mode, ...(t.label ? { label: String(t.label).slice(0, 40) } : {}) }, events: store.events.size, build: buildId() };
 }
 setInterval(pingAll, 20000).unref();
 
@@ -163,21 +165,17 @@ function statusPayload() {
   };
 }
 
-app.get('/api/stream', (req, res) => {
-  // Every window on this PC arrives through the gateway from the same address, and a page that reopens its stream can
-  // overlap its old one for a moment, so the per-address limit leaves room for that.
-  const ip = req.ip;
-  if (clients.size >= 200 || (streamCounts.get(ip) || 0) >= 12) return res.status(429).json({ error: 'Too many open streams' });
-  streamCounts.set(ip, (streamCounts.get(ip) || 0) + 1);
-  openStream(req, res, publicStatus(), () => { const n = (streamCounts.get(ip) || 1) - 1; if (n) streamCounts.set(ip, n); else streamCounts.delete(ip); });
+// Open streams: a few per internet visitor, more for this PC (public-feeds.js).
+const streamSlot = streamSlots({ open: () => clients.size });
+app.get('/api/stream', rateLimit('stream-open', 30), (req, res) => {
+  const release = streamSlot(req);
+  if (!release) return res.set('Retry-After', '30').status(429).json({ error: 'Too many open streams' });
+  openStream(req, res, publicStatus(), release);
 });
 
-app.get('/api/events', (req, res) => {
-  const hours = Math.min(config.maxAgeHours, Math.max(1, Number(req.query.hours) || 24));
-  res.json({ events: store.listEvents(hours).map(wire), categories: CATEGORIES, now: new Date().toISOString() });
-});
+eventListRoute(app, { list: (hours) => store.listEvents(hours), categories: () => CATEGORIES, maxAgeHours: config.maxAgeHours });
 // One event in full, every source and update, for the story timeline.
-app.get('/api/events/:id', (req, res) => {
+app.get('/api/events/:id', rateLimit('events-one', 60), (req, res) => {
   const event = store.events.get(req.params.id);
   if (!event) return res.status(404).json({ error: 'Not found' });
   res.json({ event });
@@ -199,6 +197,7 @@ app.delete('/api/events/:id', requireAuth, (req, res) => {
   res.json({ ok });
 });
 
+app.use(notFound);
 app.use((err, _req, res, _next) => {
   console.error('[http]', err.type || err.code || 'Request failed');
   if (!res.headersSent) res.status(err.status >= 400 && err.status < 500 ? err.status : 500).json({ error: err.status === 400 ? 'Invalid request' : 'Request failed' });

@@ -35,6 +35,7 @@ test('GitHub-only sign-in, allowlisted by account id', async () => {
     app.post('/api/logout', auth.logout);
     app.get('/auth/:provider', auth.oauthStart);
     app.get('/auth/:provider/callback', auth.oauthCallback);
+    app.use(security.notFound);
     server = app.listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
     const port = server.address().port;
@@ -50,10 +51,38 @@ test('GitHub-only sign-in, allowlisted by account id', async () => {
 
     for (const h of [LOCAL, TUNNEL]) {
       const me = JSON.parse((await get('/api/me', h)).body);
-      assert.deepEqual([me.enabled, me.local, me.password, me.providers], [true, true, false, ['github']], 'only GitHub is offered');
+      assert.deepEqual([me.enabled, me.signIn, me.password, me.providers], [true, true, false, ['github']], 'only GitHub is offered');
+      assert.equal(me.local, h === LOCAL, 'an internet visitor of the tunnel is never reported as local');
       assert.equal((await get('/private', h)).status, 401);
       assert.equal((await get('/auth/google', h)).status, 404, 'Google sign-in does not exist');
     }
+    // Forged forwarding headers do not make a tunnel visitor local, and do not make this PC remote.
+    assert.equal(JSON.parse((await get('/api/me', { ...TUNNEL, 'x-forwarded-for': '127.0.0.1', 'x-real-ip': '127.0.0.1' })).body).local, false);
+    assert.equal(JSON.parse((await get('/api/me', { ...LOCAL, 'x-real-ip': '127.0.0.1' })).body).local, true);
+
+    // HSTS on the tunnel's https name only; never for http://localhost.
+    assert.equal((await get('/api/me', TUNNEL)).headers['strict-transport-security'], 'max-age=31536000; includeSubDomains');
+    assert.equal((await get('/api/me', LOCAL)).headers['strict-transport-security'], undefined);
+    // A path nothing serves: plain JSON, not Express's "Cannot GET" page.
+    const missing = await get('/no/such/page', TUNNEL);
+    assert.equal(missing.status, 404); assert.deepEqual(JSON.parse(missing.body), { error: 'Not found' });
+    assert.doesNotMatch(missing.body, /Cannot GET/);
+
+    // The callback's ?error= is never echoed: a known GitHub code gets our own sentence, anything else a generic one.
+    const spoofStart = await get('/auth/github?next=/admin', TUNNEL);
+    const spoofCookie = cookieOf(spoofStart, 'nm_oauth').split(';')[0];
+    const spoof = await get(`/auth/github/callback?error=${encodeURIComponent('<b>Your account is locked</b> call +1-555-0100 or visit evil.example')}`, { ...TUNNEL, Cookie: spoofCookie });
+    assert.equal(spoof.status, 400);
+    assert.doesNotMatch(spoof.body, /locked|555|evil\.example/);
+    assert.match(spoof.body, /GitHub did not complete the sign-in/);
+    const denied = await get('/auth/github/callback?error=access_denied', TUNNEL);
+    assert.match(denied.body, /The sign-in was cancelled on GitHub\./);
+    assert.doesNotMatch(denied.body, /access_denied/);
+    // The page's own <style> block is allowed by hash, not by 'unsafe-inline'.
+    const csp = denied.headers['content-security-policy'];
+    const css = denied.body.match(/<style>([^<]*)<\/style>/)[1];
+    assert.ok(csp.includes(`'sha256-${crypto.createHash('sha256').update(css).digest('base64')}'`), 'the error page style is allowed by its hash');
+    assert.doesNotMatch(csp.split(';').find((d) => d.trim().startsWith('style-src-elem')), /unsafe-inline/);
     assert.equal((await get('/private', { ...TUNNEL, Host: `127.0.0.1:${port}` })).status, 403, 'a tunnel request to any other name is refused');
 
     // Sessions forged the old ways do not work: a password session signed with the old key layout, and one with the
@@ -114,6 +143,13 @@ test('GitHub-only sign-in, allowlisted by account id', async () => {
     assert.equal((await get(`/auth/github/callback?code=c&state=${new URL(start.headers.location).searchParams.get('state')}`, TUNNEL)).status, 400);
     // The state cookie is signed with the same key but is never a session.
     assert.equal((await get('/private', { ...LOCAL, Cookie: cookieOf(start, 'nm_oauth').split(';')[0].replace('nm_oauth=', 'nm_auth=') })).status, 401);
+
+    // After a successful sign-in, `next` only ever leads to a path on this site.
+    for (const [next, want] of [['//evil.example', '/'], ['/\\evil.example', '/'], ['https://evil.example/', '/'], ['/%09/evil.example', '/%09/evil.example'], ['/vault?x=1', '/vault?x=1']]) {
+      const s = await get(`/auth/github?next=${encodeURIComponent(next)}`, TUNNEL);
+      const back = await get(`/auth/github/callback?code=c&state=${new URL(s.headers.location).searchParams.get('state')}`, { ...TUNNEL, Cookie: cookieOf(s, 'nm_oauth').split(';')[0] });
+      assert.equal(back.status, 302); assert.equal(back.headers.location, want, next);
+    }
 
     // Locally the redirect goes back to PUBLIC_URL.
     const local = await signIn(LOCAL);

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import net from 'node:net';
 import { config } from './config.js';
 import { ipv6Groups } from './ingest/network.js';
@@ -28,26 +29,61 @@ export function clientKey(ip) {
   const g = ipv6Groups(s);
   return g ? `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64` : s;
 }
+// The address a request really comes from. Every request reaches Express from loopback: the Anubis gateway (and the
+// edge in front of it, server/edge.js) or cloudflared run on this PC. A request carried by the Cloudflare Tunnel holds
+// CF-Connecting-IP, which Cloudflare sets itself and visitors cannot forge (it replaces any copy they send); that
+// header is believed only when the connection comes from loopback. X-Forwarded-For and X-Real-IP are never read here:
+// a visitor can put anything in them. Without a tunnel header the socket address is the client (this PC, or a LAN
+// browser when BIND_HOST opens the port). A local program that fakes CF-Connecting-IP only makes itself look remote.
+const LOOPBACK_SOCKET = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
+export function clientIp(req) {
+  const socket = String(req.socket?.remoteAddress || '');
+  if (LOOPBACK_SOCKET.test(socket)) {
+    const cf = String(req.headers?.['cf-connecting-ip'] || '').trim();
+    if (net.isIP(cf)) return cf;
+  }
+  return socket.replace(/^::ffff:(?=\d+\.)/i, '') || 'unknown';
+}
 export function rateLimit(scope, limit = 30, windowMs = 60_000) {
   return (req, res, next) => {
-    if (!allowAttempt(`${scope}:${clientKey(req.ip)}`, limit, windowMs)) return res.set('Retry-After', String(Math.ceil(windowMs / 1000))).status(429).json({ error: 'Too many requests. Try again later.' });
+    if (!allowAttempt(`${scope}:${clientKey(clientIp(req))}`, limit, windowMs)) return res.set('Retry-After', String(Math.ceil(windowMs / 1000))).status(429).json({ error: 'Too many requests. Try again later.' });
     next();
   };
 }
 // The vault's short address: the anime page checks it can reach it before "Open vault" links there.
 const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ? new URL(config.vault.url).origin : ''; } catch { return ''; } })();
 // Scripts come from this server only (Leaflet is vendored under public/vendor), so an injected tag cannot pull in a
-// library from a public CDN.
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+// library from a public CDN. Only the hosts the page really uses: map tiles from ArcGIS, cover art from AniList, figure
+// pictures from MyFigureCollection. http://ipc.localhost is the desktop shell's own bridge. A new image or API host must
+// be added here.
+// Styles: NewsMap's pages take style sheets from this server only (style-src-elem), so injected markup cannot add a
+// <style> block; style="" attributes stay allowed (style-src-attr) because the map's templates colour pins and cards
+// with them. A server-rendered page with its own <style> block allows exactly that block by hash (allowInlineStyle).
+// The vault's own name (VAULT_HOST) serves the vault program's pages, which use inline styles, so it keeps
+// 'unsafe-inline' for styles.
+const CSP_BASE = "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const CSP = `${CSP_BASE}; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'`;
+const VAULT_CSP = `${CSP_BASE}; style-src 'self' 'unsafe-inline'`;
+const onVaultHost = (req) => Boolean(config.vault.dir && config.vault.host && String(req.headers?.host || '').toLowerCase() === config.vault.host);
+// Names only ever reached over HTTPS: an https PUBLIC_URL, and the PUBLIC_HOSTS names (VAULT_HOST is one of them),
+// which arrive through the Cloudflare Tunnel. Not sent for http://localhost, where a browser would ignore it anyway.
+const httpsOnly = (req) => config.publicUrl.startsWith('https://') || config.publicHosts.includes(String(req.headers?.host || '').toLowerCase());
 export function securityHeaders(req, res, next) {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
-  // Only the hosts the page really uses: map tiles from ArcGIS, cover art from AniList,
-  // figure pictures from MyFigureCollection.
-  // http://ipc.localhost is the desktop shell's own bridge. A new image or API host must be added here.
-  res.set('Content-Security-Policy', CSP);
-  if (config.publicUrl.startsWith('https://')) res.set('Strict-Transport-Security', 'max-age=31536000');
+  res.set('Content-Security-Policy', onVaultHost(req) ? VAULT_CSP : CSP);
+  if (httpsOnly(req)) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (/^\/(api|auth|admin)/.test(req.path)) res.set('Cache-Control', 'no-store');
   next();
+}
+// A server-rendered page with one fixed <style> block: lets exactly that block through this response's policy.
+export function allowInlineStyle(res, css) {
+  const hash = `'sha256-${crypto.createHash('sha256').update(css).digest('base64')}'`;
+  const csp = String(res.get('Content-Security-Policy') || '');
+  if (csp.includes("style-src-elem 'self';")) res.set('Content-Security-Policy', csp.replace("style-src 'self';", `style-src 'self' ${hash};`).replace("style-src-elem 'self';", `style-src-elem 'self' ${hash};`));
+}
+// The answer for any path nothing else claimed: plain JSON, not Express's "Cannot GET /x" page.
+export function notFound(_req, res) {
+  if (!res.headersSent) res.status(404).json({ error: 'Not found' });
 }
 // True only for a browser on this PC. Behind the gateway every request arrives from loopback, and so would one relayed by
 // a tunnel or proxy running here (cloudflared, ngrok, a reverse proxy), so the relayed client's own headers are checked
@@ -55,7 +91,7 @@ export function securityHeaders(req, res, next) {
 const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
 const TUNNEL_HEADERS = ['cf-connecting-ip', 'cf-ray', 'cdn-loop', 'true-client-ip', 'x-client-ip', 'fly-client-ip', 'x-azure-clientip', 'x-original-forwarded-for', 'ngrok-trace-id', 'x-ngrok-trace-id'];
 export function isLocalRequest(req) {
-  if (!LOOPBACK.test(req.socket?.remoteAddress || '') || !LOOPBACK.test(req.ip || '')) return false;
+  if (!LOOPBACK.test(req.socket?.remoteAddress || '') || !LOOPBACK.test(clientIp(req)) || !LOOPBACK.test(req.ip || req.socket?.remoteAddress || '')) return false;
   // The Host header itself, not req.hostname: with TRUST_PROXY set, Express would take a client-supplied
   // X-Forwarded-Host instead, and the gateway passes that header through untouched.
   let hostname = req.hostname || '';

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { watchStatus } from './watch.js';
 import { readSecret, writeSecret } from './secret-store.js';
+import { allowInlineStyle } from './security.js';
 
 const API = 'https://graphql.anilist.co';
 const AUTHORIZE = 'https://anilist.co/api/v2/oauth/authorize';
@@ -266,7 +267,8 @@ const verify = (tok) => { const i = String(tok || '').lastIndexOf('.'); if (i < 
 const cookieOf = (req, name) => { for (const part of String(req.headers.cookie || '').split(';')) { const i = part.indexOf('='); if (i > 0 && part.slice(0, i).trim() === name) { try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return ''; } } } return ''; };
 const secure = config.publicUrl.startsWith('https://');
 const setCookie = (res, value, maxAge) => res.append('Set-Cookie', `${STATE_COOKIE}=${value}; Path=/auth; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${maxAge}`);
-const page = (res, status, title, body) => res.status(status).type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1a18;color:#ece8e1;font:15px/1.5 system-ui,sans-serif}div{max-width:420px;padding:28px;border:1px solid #3a3834;border-radius:12px;background:#22211e}h1{font-size:17px;margin:0 0 8px}p{margin:0 0 14px;color:#b8b2a8}a{color:#d97757}code{background:#2a2926;padding:1px 5px;border-radius:4px}</style><div><h1>${title}</h1><p>${body}</p><a href="/#anime">Back to the calendar</a></div>`);
+const PAGE_CSS = 'body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1a18;color:#ece8e1;font:15px/1.5 system-ui,sans-serif}div{max-width:420px;padding:28px;border:1px solid #3a3834;border-radius:12px;background:#22211e}h1{font-size:17px;margin:0 0 8px}p{margin:0 0 14px;color:#b8b2a8}a{color:#d97757}code{background:#2a2926;padding:1px 5px;border-radius:4px}';
+const page = (res, status, title, body) => { allowInlineStyle(res, PAGE_CSS); return res.status(status).type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${PAGE_CSS}</style><div><h1>${title}</h1><p>${body}</p><a href="/#anime">Back to the calendar</a></div>`); };
 
 export function connectStart(req, res) {
   if (!animeConfigured()) return page(res, 503, 'AniList is not configured', 'Set <code>ANILIST_CLIENT_ID</code> and <code>ANILIST_CLIENT_SECRET</code> in <code>.env</code> and restart.');

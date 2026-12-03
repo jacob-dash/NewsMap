@@ -21,7 +21,6 @@
     <span class="admin-user dim small hidden" id="adminUser"></span>
     <a class="btn sm" href="/">← Map</a>
     <a class="btn sm hidden" id="vaultLink" href="/vault/">Vault</a>
-    <button class="btn sm hidden" id="securityLink" type="button">Change password</button>
     <button class="btn sm hidden" id="logout">Sign out</button>
   </header>
 
@@ -29,11 +28,6 @@
     <div class="login-head"><span class="badge-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
       <div><h2>Sign in</h2><p class="dim" id="loginIntro">NewsMap admin</p></div></div>
     <div class="oauth-row" id="loginOauth"></div>
-    <div class="gate-or hidden" id="loginOr"><span>or</span></div>
-    <form id="loginForm" autocomplete="off">
-      <input type="password" id="loginPw" placeholder="Password" autocomplete="current-password" required />
-      <button type="submit" class="btn primary">Sign in</button>
-    </form>
     <div class="err hidden" id="loginErr"></div>
   </section>
 
@@ -55,26 +49,13 @@
       <div id="adminMetrics" class="admin-metrics"></div>
       <main id="adminBody"></main>
       <section id="securityOverview" class="card hidden">
-        <h4>Account security</h4><div class="security-setting"><div><h3>Administrator password</h3><p>Update your password and sign out other sessions.</p></div><button class="btn" id="openPassword" type="button">Change password</button></div>
+        <h4>Account security</h4><div class="security-setting"><div><h3>GitHub sign-in</h3><p>The only way in: the GitHub accounts listed by id in <code>ADMIN_GITHUB_IDS</code>. There is no password.</p></div><span class="security-badge">Enabled</span></div>
         <div class="security-setting"><div><h3>Browser verification</h3><p id="anubisDescription">Checking the Anubis gateway configuration.</p></div><span class="security-badge" id="anubisState">Checking</span></div>
-        <div class="security-setting"><div><h3>Sign-in protection</h3><p>Image verification and rate limits protect password sign-in.</p></div><span class="security-badge">Enabled</span></div>
-        <div class="security-setting"><div><h3>Session protection</h3><p>Signed, expiring cookies. Signing out revokes that session; password changes revoke older sessions.</p></div><span class="security-badge">Enabled</span></div>
+        <div class="security-setting"><div><h3>Session protection</h3><p>Signed, expiring cookies. Signing out revokes that session; removing an id from the allowlist locks that account out at once.</p></div><span class="security-badge">Enabled</span></div>
       </section>
     </div>
   </div>
-  <dialog id="adminSecurity" class="password-dialog" aria-labelledby="passwordTitle" aria-describedby="passwordHelp">
-    <div class="dialog-heading"><div><p class="eyebrow">ACCOUNT SECURITY</p><h2 id="passwordTitle">Change password</h2></div><button id="closePassword" class="btn sm" type="button" aria-label="Close change password"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
-    <p id="passwordHelp">Choose a password with at least 14 characters. Other sessions will be signed out.</p>
-    <form id="passwordForm" class="password-form">
-      <label>Current password<input id="currentPassword" type="password" autocomplete="current-password" maxlength="1024"></label>
-      <label>New password<input id="newPassword" type="password" autocomplete="new-password" minlength="14" maxlength="1024" required></label>
-      <label>Confirm new password<input id="confirmPassword" type="password" autocomplete="new-password" minlength="14" maxlength="1024" required></label>
-      <div class="dialog-actions"><button class="btn" type="button" id="cancelPassword">Cancel</button><button class="btn primary" type="submit">Update password</button></div>
-    </form>
-    <p id="passwordResult" class="sys-note" role="status"></p>
-  </dialog>
 </div>
-<script src="captcha.js"></script>
 <script src="admin.js"></script>
 </body>
 </html>

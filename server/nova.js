@@ -1,11 +1,13 @@
 // Nova, the AI companion, is a separate program (Python, in NOVA_DIR) with its own page on loopback. NewsMap only
-// keeps it running: started with no window, output in data/logs/nova-<day>.log, and stopped again when NewsMap
-// quits (here on a normal exit; scripts/stop-services.ps1 and the scheduled task's own stop cover a forced one).
+// keeps it running: started with no window and detached, output in data/logs/nova-<day>.log. She outlives NewsMap:
+// a restart of NewsMap (after a code or .env change) leaves her running and the new NewsMap adopts her through
+// data/nova.pid, so the Market Wall and her other pages do not lose her each time. scripts/stop-nova.ps1 stops
+// her (NewsMap starts her again within 15 seconds); uninstall-task.ps1 stops her for good.
 // NOVA_AUTOSTART=false, or an empty NOVA_DIR, leaves it alone. No Claude tokens here.
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn, spawnSync, execFile } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import dotenv from 'dotenv';
 import { config, DATA_DIR, ROOT } from './config.js';
 import { logDir } from './log.js';
@@ -69,16 +71,21 @@ async function launch() {
     return again(15_000);
   }
   adopted = 0; noted = false;
-  const python = config.nova.python || path.join(process.env.LOCALAPPDATA || '', 'waifu', 'venv', 'Scripts', 'python.exe');
+  // pythonw: no console at all. With python.exe, "detached" gives her a console of her own, and on Windows 11 that
+  // console opens in Windows Terminal, which ignores windowsHide: a window that ends her when it is closed.
+  const venv = path.join(process.env.LOCALAPPDATA || '', 'waifu', 'venv', 'Scripts');
+  const python = config.nova.python || [path.join(venv, 'pythonw.exe'), path.join(venv, 'python.exe')].find((p) => fs.existsSync(p)) || path.join(venv, 'python.exe');
   const problem = !fs.existsSync(path.join(config.nova.dir, 'app', 'server.py')) ? 'NOVA_DIR has no app/server.py'
     : path.isAbsolute(python) && !fs.existsSync(python) ? `${python} is missing; run Nova's run.bat once to install her` : '';
   if (problem) { if (problem !== lastError) console.warn(`[nova] ${problem}`); lastError = problem; return again(60_000); }
   let fd;
   try { fd = openLog(); } catch (e) { lastError = `cannot open the log: ${e.message}`; console.warn(`[nova] ${lastError}`); return again(60_000); }
   // windowsHide gives her a console of her own that is never shown, so she needs no window and is not tied to
-  // the one NewsMap may have been started from. Her output goes straight to the file, not through this process,
-  // so she keeps running (and logging) if only the server process is replaced.
-  const c = spawn(python, ['-m', 'app.server', ...(config.nova.show ? [] : ['--no-browser'])], { cwd: config.nova.dir, env: childEnv(), windowsHide: true, stdio: ['ignore', fd, fd] });
+  // the one NewsMap may have been started from. detached puts her in a process group of her own, so ending
+  // NewsMap's process tree does not end her. Her output goes straight to the file, not through this process,
+  // so she keeps running (and logging) when NewsMap is replaced.
+  const c = spawn(python, ['-m', 'app.server', ...(config.nova.show ? [] : ['--no-browser'])], { cwd: config.nova.dir, env: childEnv(), windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
+  c.unref();
   fs.closeSync(fd);
   child = c; startedAt = new Date().toISOString(); lastError = '';
   c.once('error', (e) => { lastError = `cannot start ${python}: ${e.code || e.message}`; console.warn(`[nova] ${lastError}`); if (child === c) { child = null; dropPid(); again(60_000); } });
@@ -89,21 +96,9 @@ async function launch() {
   }
 }
 
-// Ends the copy NewsMap started, with everything it started in turn. A copy started by hand is not touched.
-function stop() {
-  const pid = child?.pid || adopted;
-  child = null; adopted = 0;
-  if (!pid) return;
-  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 10_000 });
-  else { try { process.kill(pid); } catch { /* already gone */ } }
-  dropPid();
-}
-
+// NewsMap does not stop her when it exits (see the top of this file): data/nova.pid is left for the next NewsMap.
 export function startNova() {
   if (!config.nova.enabled) return;
-  process.once('exit', stop);
-  // Closing the console NewsMap runs in arrives as SIGHUP; turn it into an ordinary exit so the line above runs.
-  process.once('SIGHUP', () => process.exit(129));
   launch();
 }
 export const novaStatus = () => ({ enabled: config.nova.enabled, running: Boolean(child || adopted), managed: Boolean(child), pid: child?.pid || adopted || null, startedAt, log: logFile || null, lastError });

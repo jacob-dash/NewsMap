@@ -169,7 +169,7 @@ async function fetchWikidata() {
     if (!start) continue;
     // Multi-day things must still be running (or end unknown and started within the last 10 days).
     if (end ? Date.parse(end) < now - 86400_000 : Date.parse(start) < now - 10 * 86400_000) continue;
-    const e = byId.get(id) || { id: `wd:${id}`, name: label, types: new Set(), venue: '', city: v(row, 'cityLabel') || '', cc: v(row, 'iso') || '', lat: Number(m[2]), lon: Number(m[1]), start, end, url: v(row, 'article') || `https://www.wikidata.org/wiki/${id}`, src: 'wd', price: '' };
+    const e = byId.get(id) || { id: `wd:${id}`, name: label, types: new Set(), venue: '', city: v(row, 'cityLabel') || '', cc: v(row, 'iso') || '', lat: Number(m[2]), lon: Number(m[1]), start, end, url: httpUrl(v(row, 'article')) || `https://www.wikidata.org/wiki/${encodeURIComponent(id)}`, src: 'wd', price: '' };
     if (v(row, 'typeLabel')) e.types.add(v(row, 'typeLabel'));
     byId.set(id, e);
   }

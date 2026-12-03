@@ -3,6 +3,7 @@ import { queryTraffic, trafficNear, trafficTrack } from '../traffic.js';
 import { listElections, electionsStatus } from '../elections.js';
 import { queryHappenings, cityHappenings } from '../happenings.js';
 import { contextOverview, contextFires, contextCables, contextBases, contextCameras, contextNear, cameraImage } from '../context.js';
+import { rateLimit } from '../security.js';
 
 export function layerRoutes(app) {
   // Live traffic for the current viewport: ?bbox=west,south,east,north&kinds=air,mil,sea&limit=5000
@@ -41,7 +42,7 @@ export function layerRoutes(app) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return res.status(400).json({ error: 'lat and lon required' });
     res.json(contextNear(lat, lon));
   });
-  app.get('/api/context/camera', async (req, res) => {
+  app.get('/api/context/camera', rateLimit('camera', 60), async (req, res) => {
     try {
       const shot = await cameraImage(String(req.query.id || '').slice(0, 80), req.query.kind === 'video' ? 'video' : 'image');
       if (!shot) return res.status(404).json({ error: 'unknown camera' });

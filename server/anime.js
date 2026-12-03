@@ -86,6 +86,10 @@ export function cleanDescription(s) {
   return String(s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&#039;|&#39;/g, "'").replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s*\((Source|Written by)[^)]*\)\s*$/i, '').replace(/\n{3,}/g, '\n\n').trim();
 }
+// AniList's values end up in style attributes and links on the page: a colour must be a plain hex colour and an
+// address must be https, whatever the API returns.
+const hexColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : '');
+const httpsUrl = (u, fallback = '') => { try { return new URL(u).protocol === 'https:' ? String(u) : fallback; } catch { return fallback; } };
 export function shapeMedia(m, { full = false } = {}) {
   if (!m) return null;
   const desc = cleanDescription(m.description);
@@ -94,10 +98,10 @@ export function shapeMedia(m, { full = false } = {}) {
     title: m.title?.english || m.title?.romaji || m.title?.native || `#${m.id}`, romaji: m.title?.romaji || '', native: m.title?.native || '',
     format: m.format || '', episodes: m.episodes || null, duration: m.duration || null, mediaStatus: m.status || '', season: m.season && m.seasonYear ? `${m.season[0]}${m.season.slice(1).toLowerCase()} ${m.seasonYear}` : '',
     popularity: m.popularity || 0, score: m.averageScore || null, genres: m.genres || [], origin: m.countryOfOrigin || '',
-    cover: m.coverImage?.large || '', coverLarge: m.coverImage?.extraLarge || m.coverImage?.large || '', color: m.coverImage?.color || '', banner: m.bannerImage || '',
+    cover: m.coverImage?.large || '', coverLarge: m.coverImage?.extraLarge || m.coverImage?.large || '', color: hexColor(m.coverImage?.color), banner: m.bannerImage || '',
     studio: m.studios?.nodes?.map((n) => n.name).filter(Boolean).join(', ') || '',
     description: full ? desc : desc.slice(0, 700) + (desc.length > 700 ? '…' : ''),
-    url: m.siteUrl || `https://anilist.co/anime/${m.id}`,
+    url: httpsUrl(m.siteUrl, `https://anilist.co/anime/${Number(m.id) || ''}`),
     ...(m.synonyms ? { synonyms: m.synonyms.filter(Boolean) } : {}),
     next: m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, at: m.nextAiringEpisode.airingAt } : null,
     relations: full ? (m.relations?.edges || []).filter((e) => ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'ALTERNATIVE'].includes(e.relationType) && e.node?.format !== 'MANGA' && e.node?.format !== 'NOVEL' && e.node?.format !== 'ONE_SHOT')
@@ -281,7 +285,7 @@ export async function connectCallback(req, res) {
     const tok = await r.json().catch(() => ({}));
     if (!r.ok || !tok.access_token) throw new Error(tok.hint || tok.message || tok.error || `token HTTP ${r.status}`);
     const v = await gql(VIEWER_QUERY, {}, tok.access_token);
-    account = { accessToken: tok.access_token, expiresAt: tok.expires_in ? new Date(Date.now() + tok.expires_in * 1000).toISOString() : null, user: { id: v.Viewer.id, name: v.Viewer.name, avatar: v.Viewer.avatar?.medium || '', url: v.Viewer.siteUrl || '' } };
+    account = { accessToken: tok.access_token, expiresAt: tok.expires_in ? new Date(Date.now() + tok.expires_in * 1000).toISOString() : null, user: { id: v.Viewer.id, name: v.Viewer.name, avatar: v.Viewer.avatar?.medium || '', url: httpsUrl(v.Viewer.siteUrl) } };
     listCache = null;
     writeSecret(TOKEN_FILE, account);
     console.log(`[anime] AniList connected: ${account.user.name}`);

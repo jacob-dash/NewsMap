@@ -36,7 +36,9 @@ while ($true) {
       }
       $env:BIND = "127.0.0.1:$($newsConfig.publicPort)"
       $env:TARGET = "http://127.0.0.1:$($newsConfig.port)"
-      $env:TARGET_HOST = $newsConfig.publicHost
+      # No TARGET_HOST: the browser's own Host reaches the backend, which accepts only this site's names. Rewriting it
+      # to one fixed name would let a DNS-rebinding page through the backend's host check.
+      Remove-Item Env:TARGET_HOST -ErrorAction SilentlyContinue
       $env:USE_REMOTE_ADDRESS = 'true'
       $env:COOKIE_SECURE = "$($newsConfig.secure)".ToLowerInvariant()
       $env:COOKIE_HTTP_ONLY = 'true'
@@ -44,7 +46,8 @@ while ($true) {
       $env:COOKIE_PARTITIONED = 'false'
       $env:COOKIE_SAME_SITE_MODE = 'Lax'
       $env:COOKIE_PREFIX = 'newsmap-anubis'
-      $env:REDIRECT_DOMAINS = $newsConfig.publicHost
+      # Hosts the browser check may return to: PUBLIC_URL, its loopback twin, and PUBLIC_HOSTS (a tunnel name).
+      $env:REDIRECT_DOMAINS = $newsConfig.redirectDomains
       $env:POLICY_FNAME = Join-Path $newsRoot 'security/anubis-policy.json'
       $env:SERVE_ROBOTS_TXT = 'true'
       # Sign the browser check with a key that survives restarts. With a new key every start, each restart made every

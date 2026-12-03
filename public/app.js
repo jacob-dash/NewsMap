@@ -46,25 +46,131 @@
   map.whenReady(fitMinZoom);
   map.on('resize', fitMinZoom);
 
-  // ---- Phone layout: the feed is a bottom sheet (peek / full / min) ----
-  const mq = matchMedia('(max-width: 900px)');
+  // ---- Phone layout: the feed is a bottom sheet (min / peek / full) ----
+  // Portrait phones and tablets, and any very narrow window. A phone held sideways keeps the side panel: a sheet would
+  // leave the map a strip. Keep in step with the matching @media rule in style.css.
+  const mq = matchMedia('(max-width: 900px) and (orientation: portrait), (max-width: 560px)');
+  const feedEl = $('#feed'), mapEl = $('#map');
   const sheet = { mode: ls.get('nm.sheet', 'peek') };
+  const MODES = ['min', 'peek', 'full'];
+  if (!MODES.includes(sheet.mode)) sheet.mode = 'peek';
+  let sheetTimer = 0;
   function applySheet() {
     document.body.classList.toggle('sheet-full', mq.matches && sheet.mode === 'full');
     document.body.classList.toggle('sheet-min', mq.matches && sheet.mode === 'min');
-    setTimeout(() => { map.invalidateSize(); fitMinZoom(); }, 330);
+    clearTimeout(sheetTimer);
+    sheetTimer = setTimeout(() => { map.invalidateSize(); fitMinZoom(); }, 330);
   }
   function setSheet(mode) { sheet.mode = mode; ls.set('nm.sheet', mode); applySheet(); }
+  // List-only mode (phones, off by default): the feed fills the screen, the map is hidden, and picking a headline opens
+  // its summary in place instead of flying the map there. The toggle sits just left of the schedule button, which
+  // schedule.js adds later, so it is placed once every script has run.
+  const listOnly = { on: ls.get('nm.listOnly', 'off') === 'on' };
+  const listBtn = document.createElement('button');
+  listBtn.id = 'listOnlyBtn'; listBtn.type = 'button'; listBtn.className = 'icon xs list-toggle';
+  listBtn.title = 'List only: show just the live feed, full screen'; listBtn.setAttribute('aria-label', 'List only');
+  listBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/></svg>';
+  const isListOnly = () => listOnly.on && mq.matches;
+  function applyListOnly() {
+    document.body.classList.toggle('list-only', isListOnly());
+    listBtn.classList.toggle('on', listOnly.on); listBtn.setAttribute('aria-pressed', String(listOnly.on));
+    if (!isListOnly()) { clearTimeout(sheetTimer); sheetTimer = setTimeout(() => { map.invalidateSize(); fitMinZoom(); }, 60); }
+  }
+  listBtn.addEventListener('click', () => { listOnly.on = !listOnly.on; ls.set('nm.listOnly', listOnly.on ? 'on' : 'off'); applyListOnly(); });
+  addEventListener('DOMContentLoaded', () => { const acts = $('.feed-acts'), sched = $('#mapScheduleBtn'); if (sched) sched.before(listBtn); else acts?.prepend(listBtn); });
+  mq.addEventListener('change', applyListOnly);
+  applyListOnly();
+  // Snap heights in px, read from the CSS so the two never drift apart.
+  function sheetHeights() {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;width:0';
+    document.body.appendChild(probe);
+    const out = {};
+    for (const m of MODES) { probe.style.height = `var(--sheet-h-${m})`; out[m] = probe.offsetHeight; }
+    probe.remove();
+    return out;
+  }
+  // Drag the sheet by its handle or its header rows: it follows the finger, then settles on the nearest height, or on
+  // the next one in the direction of a quick flick. A tap on the handle steps through the heights.
   const handle = $('#sheetHandle');
+  const DRAG_ZONES = '#sheetHandle, .panel-tools, .feed-head';
+  const INTERACTIVE = 'input, select, textarea, button:not(#sheetHandle), a, label, .place-menu';
   let drag = null;
-  handle.addEventListener('pointerdown', (e) => { drag = { y: e.clientY, moved: false }; try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic events */ } });
-  handle.addEventListener('pointermove', (e) => { if (drag && Math.abs(e.clientY - drag.y) > 24) drag.moved = true; });
-  handle.addEventListener('pointerup', (e) => {
-    if (!drag) return;
-    const dy = e.clientY - drag.y; drag = null;
-    if (Math.abs(dy) > 24) setSheet(dy < 0 ? (sheet.mode === 'min' ? 'peek' : 'full') : (sheet.mode === 'full' ? 'peek' : 'min')); // swipe
-    else setSheet(sheet.mode === 'peek' ? 'full' : sheet.mode === 'full' ? 'min' : 'peek'); // tap cycles
-  });
+  function dragStart(e, fromList) {
+    if (!mq.matches || isListOnly() || drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const h = sheetHeights();
+    drag = { id: e.pointerId, el: e.target, y0: e.clientY, h0: feedEl.offsetHeight, h, live: false, fromList, samples: [{ y: e.clientY, t: e.timeStamp }] };
+  }
+  function dragMove(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = e.clientY - drag.y0;
+    if (!drag.live) {
+      if (Math.abs(dy) < 6) return;
+      drag.live = true;
+      document.body.classList.add('sheet-dragging');
+      mapEl.style.bottom = `${drag.h0}px`; // hold the map still underneath; it resizes once, when the sheet settles
+      try { drag.el?.setPointerCapture?.(e.pointerId); } catch { /* synthetic events */ }
+    }
+    const lo = drag.h.min, hi = drag.h.full;
+    let hpx = drag.h0 - dy;
+    if (hpx > hi) hpx = hi + (hpx - hi) * 0.25; else if (hpx < lo) hpx = lo - (lo - hpx) * 0.25; // rubber band
+    document.body.style.setProperty('--sheet-h', `${Math.round(hpx)}px`);
+    drag.samples.push({ y: e.clientY, t: e.timeStamp });
+    if (drag.samples.length > 5) drag.samples.shift();
+  }
+  function dragEnd(e, cancelled) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null;
+    if (!d.live) { if (!cancelled && !d.fromList && e.target.closest?.('#sheetHandle')) setSheet(sheet.mode === 'min' ? 'peek' : sheet.mode === 'peek' ? 'full' : 'peek'); return; }
+    const first = d.samples[0], last = d.samples[d.samples.length - 1];
+    const v = (last.y - first.y) / Math.max(1, last.t - first.t); // px per ms, positive = downwards
+    const hNow = d.h0 - (e.clientY - d.y0);
+    let target;
+    if (Math.abs(v) > 0.45) {
+      const idx = MODES.indexOf(sheet.mode);
+      const byH = MODES.reduce((best, m) => (Math.abs(d.h[m] - hNow) < Math.abs(d.h[best] - hNow) ? m : best), 'peek');
+      const from = Math.abs(d.h[byH] - hNow) < 40 ? MODES.indexOf(byH) : idx;
+      target = MODES[Math.min(2, Math.max(0, from + (v < 0 ? 1 : -1)))];
+    } else {
+      target = MODES.reduce((best, m) => (Math.abs(d.h[m] - hNow) < Math.abs(d.h[best] - hNow) ? m : best), 'peek');
+    }
+    document.body.classList.remove('sheet-dragging');
+    document.body.style.removeProperty('--sheet-h');
+    mapEl.style.removeProperty('bottom');
+    setSheet(target);
+  }
+  feedEl.addEventListener('pointerdown', (e) => { const z = e.target.closest(DRAG_ZONES); if (z && (z === handle || !e.target.closest(INTERACTIVE))) dragStart(e, false); });
+  window.addEventListener('pointermove', dragMove, { passive: true });
+  window.addEventListener('pointerup', (e) => dragEnd(e, false));
+  window.addEventListener('pointercancel', (e) => dragEnd(e, true));
+  // Pulling down on the list once it is scrolled to the top lowers the sheet, as native sheets do.
+  const feedListEl = $('#feedList');
+  let pull = null;
+  feedListEl.addEventListener('touchstart', (e) => { if (mq.matches && !isListOnly() && e.touches.length === 1 && feedListEl.scrollTop <= 0) pull = { y: e.touches[0].clientY, id: e.touches[0].identifier, on: false }; else pull = null; }, { passive: true });
+  feedListEl.addEventListener('touchmove', (e) => {
+    if (!pull) return;
+    const t = [...e.touches].find((x) => x.identifier === pull.id); if (!t) return;
+    const dy = t.clientY - pull.y;
+    if (!pull.on) {
+      if (dy < -4 || feedListEl.scrollTop > 0) { pull = null; return; } // scrolling the list up: leave it alone
+      if (dy < 8) return;
+      pull.on = true;
+      dragStart({ pointerId: 'pull', clientY: pull.y, timeStamp: e.timeStamp, pointerType: 'touch', button: 0 }, true);
+    }
+    e.preventDefault();
+    dragMove({ pointerId: 'pull', clientY: t.clientY, timeStamp: e.timeStamp, target: feedListEl });
+  }, { passive: false });
+  const endPull = (e, cancelled) => {
+    if (!pull) return;
+    const on = pull.on, id = pull.id; pull = null;
+    if (!on) return;
+    const t = [...e.changedTouches].find((x) => x.identifier === id);
+    dragEnd({ pointerId: 'pull', clientY: t ? t.clientY : 0, timeStamp: e.timeStamp, target: feedListEl }, cancelled);
+  };
+  feedListEl.addEventListener('touchend', (e) => endPull(e, false));
+  feedListEl.addEventListener('touchcancel', (e) => endPull(e, true));
+  // Typing in the search box needs the list in view.
+  $('#search').addEventListener('focus', () => { if (mq.matches && sheet.mode === 'min') setSheet('peek'); });
   mq.addEventListener('change', applySheet);
   applySheet();
 
@@ -323,6 +429,8 @@
 
   function focusEvent(id) {
     const ev = state.events.get(id); if (!ev) return;
+    // List only: open (or, tapped again, close) the summary in the list; the map stays hidden.
+    if (isListOnly()) { setActive(state.activeId === id ? null : id, { scroll: true }); return; }
     setActive(id);
     if (mq.matches && sheet.mode === 'full') setSheet('peek'); // show the map when picking from the sheet on a phone
     if (ev.lat != null) {
@@ -365,7 +473,7 @@
   map.on('popupopen', (e) => setTimeout(() => clearLegend(e.popup), 320));
   map.on('zoomend', () => setTimeout(() => clearLegend(map._popup), 450));
   const legend = $('#legend');
-  legend.classList.toggle('collapsed', ls.get('nm.legend') === 'collapsed' || (ls.get('nm.legend') == null && mq.matches)); // phones start collapsed
+  legend.classList.toggle('collapsed', ls.get('nm.legend') === 'collapsed' || (ls.get('nm.legend') == null && (mq.matches || matchMedia('(max-height: 520px)').matches))); // phones (either way up) start collapsed
   $('#legendToggle').onclick = () => { legend.classList.toggle('collapsed'); ls.set('nm.legend', legend.classList.contains('collapsed') ? 'collapsed' : 'open'); };
 
   // ---- Toasts / title ----

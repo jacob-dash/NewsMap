@@ -5,6 +5,16 @@ import { SeenSet, readSeen, writeSeen, compactSeenFile, seenLine } from './seen.
 import { DATA_DIR, config } from './config.js';
 import { tokens, tokensOf, jaccard, hoursAgo, haversineKm } from './util.js';
 import { translate } from './translate.js';
+import { countryAnchor } from './gazetteer.js';
+
+// A pin at country level sits at the country's capital (see gazetteer CAPITALS), whichever pass set it.
+function anchorCountryPin(e) {
+  if (e.precision !== 'country' || !e.countryCode || e.lat == null) return false;
+  const a = countryAnchor(e.countryCode);
+  if (!a || (e.lat === a.lat && e.lon === a.lon)) return false;
+  e.lat = a.lat; e.lon = a.lon;
+  return true;
+}
 
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const ARCHIVE_DIR = path.join(DATA_DIR, 'archive');
@@ -122,6 +132,7 @@ class Store extends EventEmitter {
           e.lastUpdate = new Date(Math.max(Date.parse(e.firstSeen), ...upd)).toISOString();
           this.dirty = true;
         }
+        if (anchorCountryPin(e)) this.dirty = true;
         this.events.set(e.id, e);
       }
       // Ids from the seen file; a state file from before that file existed still carries them.
@@ -319,6 +330,7 @@ class Store extends EventEmitter {
   }
 
   upsertEvent(event) {
+    anchorCountryPin(event);
     const isNew = !this.events.has(event.id);
     this.events.set(event.id, event);
     this.dirty = true;

@@ -91,3 +91,32 @@ Notes
   still exist in OneDrive or other backups.
 - The orphaned SID still has an explicit read grant on the Desktop folder itself,
   which was left unchanged.
+
+Follow-up review - 2026-12-02
+
+Fixed
+- Feed fetches through curl: curl now gets Node's normalised URL (--url, --globoff), and URLs with credentials or
+  backslashes are refused. Before, "http://example.com\@127.0.0.1/" passed the public-address check (Node saw
+  example.com) while curl connected to 127.0.0.1; "[1-1000]" in a URL also made curl send many requests.
+- Rate limits: a full table now evicts the oldest client instead of refusing every new one (which let a flood
+  from many addresses lock everyone out); IPv6 clients are counted per /64; global budgets have their own table.
+  The sign-in attempt table had the same refuse-when-full behaviour and was fixed the same way.
+- DNS rebinding of port 3000: Anubis no longer rewrites Host (TARGET_HOST removed), and the backend accepts only
+  PUBLIC_URL's host, its 127.0.0.1/localhost twin and PUBLIC_HOSTS. The "this PC only" check reads the Host
+  header rather than a client-supplied X-Forwarded-Host.
+- Anubis redirect allowlist: "127.0.0.1*3000" (which could match 127.0.0.1.evil.example:3000) is now
+  "127.0.0.1?3000". The Anubis cookie is Secure when PUBLIC_HOSTS (a tunnel) serves the site over HTTPS.
+- Camera proxy: per-client limit (60/min), 4 MB image cap, a shared upstream budget (300 fetches/min), one fetch
+  at a time per camera, and a 48 MB cache cap.
+- Share pages: a headline containing "$'" or "$&" no longer splices page markup into the meta tags.
+- Post-login "next": parsed as a URL, so "/vault/../x" can no longer send a fresh session elsewhere.
+- AniList colours must be hex colours and AniList/Wikidata links must be http(s).
+- Clipboard capture skips copies shaped like credentials (API keys, tokens, private keys, generated passwords).
+- NetGuard: install-netguard-task.ps1 now copies netguard.exe and its launcher to C:\Program Files\NewsMap NetGuard
+  and its settings/data to C:\ProgramData\NewsMap NetGuard (admin-only write), so the elevated task no longer runs
+  files a normal account can replace. Its values are no longer spliced into the elevated command line.
+- hash-password.mjs no longer accepts the password as an argument; .gitignore ignores data/ except the curated lists.
+
+Notes
+- The NetGuard change takes effect only after running scripts\install-netguard-task.ps1 once (UAC prompt).
+- Cloudflare tunnel task now also re-checks every 5 minutes, so a stopped cloudflared comes back on its own.

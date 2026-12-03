@@ -2,12 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
 <title>News</title>
 <meta name="theme-color" content="#1b1a18" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<!-- A solid status bar, not "black-translucent": with the translucent one (map behind the clock), iOS 26 home-screen
+     apps get a web view 47pt short of the screen and a bare strip under it the page cannot draw in. The solid bar avoids
+     that bug entirely; the ios-short-view code in mobile.js and style.css only runs if this is switched back. -->
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
 <meta name="apple-mobile-web-app-title" content="News" />
 <link rel="icon" href="favicon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -154,6 +157,7 @@
 <script src="schedule.js"></script>
 <script src="vaultadd.js"></script>
 <script src="clipboard.js"></script>
+<script src="mobile.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

@@ -31,6 +31,9 @@ export const config = {
   loginLocalOnly: process.env.LOGIN_LOCAL_ONLY !== 'false',
   // Where the app is reachable from a browser; OAuth redirect URIs are built from it.
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, ''),
+  // Other hostnames the Anubis gateway is also reached under, such as a Cloudflare Tunnel name (comma-separated,
+  // host[:port] only). The gateway lets its browser check return to them; sign-in stays tied to PUBLIC_URL.
+  publicHosts: (process.env.PUBLIC_HOSTS || '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(s)),
   oauth: {
     google: { id: (process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GOOGLE_CLIENT_SECRET || '').trim() },
     github: { id: (process.env.OAUTH_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GITHUB_CLIENT_SECRET || '').trim() },
@@ -176,6 +179,15 @@ export const config = {
     page: /^https?:\/\/[^\s"'<>]+$/.test((process.env.NETGUARD_PAGE || '').trim()) ? process.env.NETGUARD_PAGE.trim() : 'https://firewall/',
     task: (process.env.NETGUARD_TASK || 'NewsMap NetGuard').trim().replace(/[^\w .-]/g, ''),
     autostart: (process.env.NETGUARD_AUTOSTART ?? 'true') !== 'false',
+  },
+  // Cloudflare Tunnel watch (see tunnel.js). TUNNEL_TASK is the scheduled task that runs cloudflared; empty turns the
+  // watch off. TUNNEL_METRICS_URL is cloudflared's loopback metrics server, which NewsMap only reads.
+  tunnel: {
+    enabled: (process.env.TUNNEL ?? 'true') !== 'false' && Boolean((process.env.TUNNEL_TASK || '').trim()),
+    task: (process.env.TUNNEL_TASK || '').trim().replace(/[^\w .-]/g, ''),
+    metricsUrl: (process.env.TUNNEL_METRICS_URL || 'http://127.0.0.1:20241').trim(),
+    host: (process.env.TUNNEL_HOST || '').trim().replace(/[^\w.-]/g, '').slice(0, 253),
+    autostart: (process.env.TUNNEL_AUTOSTART ?? 'true') !== 'false',
   },
   // Nova, the AI companion (a separate program, see nova.js). NOVA_DIR is her folder (the one holding app/server.py
   // and run.bat); empty, or NOVA_AUTOSTART=false, and NewsMap leaves her alone. NOVA_PYTHON defaults to the

@@ -2,16 +2,19 @@
 //   Stage 1 "screen" (cheap model, thinking off, tiny schema): every headline → keep / drop + rough score. ~80 tokens per item.
 //   Stage 2 "desk"   (main model, full schema): only the shortlist → final verdict, severity, headline, geocoding, clustering.
 // Direct items (USGS/GDACS) and near-duplicate headlines never reach a model at all.
+import fs from 'node:fs';
+import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { config } from './config.js';
+import { config, DATA_DIR } from './config.js';
 import { llmClient, llmName } from './llm.js';
 import { store, isWideItem } from './store.js';
 import { heuristicTriage, looksLikeJunk } from './heuristic.js';
-import { sanitize, refine } from './geocode.js';
-import { countryName, findPlaceInText } from './gazetteer.js';
-import { sha1, tokens } from './util.js';
+import { sanitize, refine, placeInText, multiPlace } from './geocode.js';
+import { countryName, countryCentroid, findPlaceInText } from './gazetteer.js';
+import { sha1, tokens, haversineKm } from './util.js';
+import { geoCheckOn } from './geocheck.js';
 import { record as recordLedger } from './usage.js';
 
 export const CATEGORIES = ['conflict', 'terror', 'disaster', 'accident', 'unrest', 'politics', 'security', 'crime', 'health', 'economy', 'other'];
@@ -28,9 +31,11 @@ const ScreenOutput = z.object({ items: z.array(ScreenItem) });
 
 const SCREEN_SYSTEM = `You screen headlines for a live world-news map (like Liveuamap, global). Decide for each item whether it is an actual event worth a pin on that map right now.
 
-keep=true ONLY for real, current events: armed conflict (strikes, attacks, offensives, ceasefires, shootdowns), terrorism and mass-casualty violence, assassinations, significant disasters (M5.5+ quakes, storms at landfall, major floods/fires/eruptions), major accidents (air/rail crashes, big explosions, collapses), large protests/riots/coups/crackdowns, high politics with real-world effect (leaders resigning or dying, election results, sanctions, declarations of war or emergency, missile/nuclear tests, diplomatic ruptures), public-health emergencies, major infrastructure failures or cyberattacks, and economic shocks (crashes, defaults, currency collapses).
+keep=true ONLY for real, current events: armed conflict (strikes, attacks, offensives, ceasefires, shootdowns), terrorism and mass-casualty violence, assassinations, significant disasters (M5.5+ quakes, storms at landfall, major floods/fires/eruptions), major accidents (air/rail crashes, big explosions, collapses), large protests/riots/coups/crackdowns, high politics with real-world effect (leaders resigning or dying, election results, a prime minister elected or ousted, a government formed, a cabinet named or reshuffled, a party entering or leaving government, a coalition broken, a senior minister resigning, sanctions, declarations of war or emergency, missile/nuclear tests, diplomatic ruptures), public-health emergencies, major infrastructure failures or cyberattacks, and economic shocks (crashes, defaults, currency collapses).
 keep=false for everything else: opinion, analysis, explainers, interviews, profiles, features, culture, sport, entertainment, lifestyle, business-as-usual, routine politics and statements, minor or local crime, promotional content, anniversaries, polls, roundups, speculation, and anything that is not a concrete event.
-Never keep: match results, line-ups, transfers, awards and player news of any sport; product launches, reviews and company news; films, music, television, celebrities; weather forecasts (a flood or storm that has hit is an event, a forecast is not); court cases and local crime without mass casualties; "X says/warns/urges" without a concrete action.
+Never keep: match results, line-ups, transfers, awards and player news of any sport; product launches, reviews and company news; films, music, television, celebrities; weather forecasts (a flood or storm that has hit is an event, a forecast is not); court cases and local crime without mass casualties, EXCEPT a crime that is a major national story where it happened (see below); "X says/warns/urges" without a concrete action.
+Notable national crime is an event: a murder or attack that a national public broadcaster or major paper treats as a big story (a killing of a politician, journalist or other public figure, a murder that leads the national news, a double or multiple killing, a high-profile murder case reaching an arrest, charge or verdict, threats or attacks on politicians). Keep those (score 60-70), whatever the country: a famous murder case in Sweden or Norway matters to that country like a terror attack does elsewhere. A routine stabbing, robbery or assault is still local crime.
+Titles come in any language and are often terse ("Kristerssons ministerbesked" = the Swedish PM names his new cabinet): judge what they mean, not how dramatic they sound. A national public broadcaster (trust 3) does not need the higher bar.
 Be strict: when in doubt, drop. Tabloid or state-media items (trust 1) need a higher bar.
 Items may carry kind=government|military|state-media (official channels: presidencies, ministries, armed forces, state agencies). Keep official items when they announce or claim a concrete action or event (strikes, mobilisation, sanctions, arrests, test launches, border closures, ultimatums, declarations), including claims that may be propaganda: the map wants to see what each state is saying happened. Drop routine protocol: meetings, congratulations, ceremonies, speeches without a concrete action. Drop live tracking and alert chatter: "missiles/drones heading toward X", air-raid sirens, "threat of ballistic missiles", "all clear". A strike that actually hit something is an event; the tracking of it is not.
 score: 90-100 world-changing or mass casualty; 75-89 major; 60-74 clearly map-worthy; 40-59 marginal; <40 not for the map.
@@ -74,8 +79,9 @@ SHOW (score 60-100): things happening in the physical world that a globally-mind
 - Public-health emergencies, major outbreaks. Major infrastructure failures (grid, internet, ports), large cyberattacks.
 - Economy only when it is an event: market crashes, currency collapses, defaults, major strikes halting a sector.
 SCORE: 90-100 = world-changing or mass casualty; 75-89 = major, most outlets will lead with it; 60-74 = clearly worth a pin on the map; 40-59 = marginal (regional interest only); <40 = not for this map.
-DROP (newsworthy=false): opinion, analysis, explainers, interviews, profiles, culture, sport, entertainment, lifestyle, business-as-usual, minor crime, local-interest stories with no wider significance, promotional content, anniversaries, polls, roundups, speculation, and anything that is not an actual event. The screen is permissive; reject freely.
-The test for a borderline item: would a map of what is happening in the world right now be wrong without this pin? A football line-up, a player award, a phone launch, a telescope milestone, a box-office figure, a weather forecast, a court hearing, a minister's warning with no action behind it: no. Reject those even when the screen scored them well.
+Notable national crime counts: a murder or attack that a national public broadcaster or major paper treats as a big story (a killing of a public figure, a murder that leads the national news, a double or multiple killing, an arrest, charge or verdict in a high-profile murder case, threats or attacks on politicians). Score 60-70, severity 2-3; place it where the crime happened. A murder case the country is following closely stays on the map: new evidence, a police reveal or testimony at the trial of a case the national press keeps leading with (several outlets covering it the same day) is a development; attach it to the case's event when one is active, otherwise create one. Government formation counts as high politics: a prime minister elected or ousted, a government formed, a cabinet named or reshuffled ("Kristerssons ministerbesked" = the Swedish PM names his new ministers), a party entering or leaving government, a coalition broken. Titles come in any language and are often terse: judge what they mean, not how dramatic they sound.
+DROP (newsworthy=false): opinion, analysis, explainers, interviews, profiles, culture, sport, entertainment, lifestyle, business-as-usual, minor crime (a routine stabbing, robbery or assault), local-interest stories with no wider significance, promotional content, anniversaries, polls, roundups, speculation, and anything that is not an actual event. The screen is permissive; reject freely.
+The test for a borderline item: would a map of what is happening in the world right now be wrong without this pin? A football line-up, a player award, a phone launch, a telescope milestone, a box-office figure, a weather forecast, a routine court hearing, a minister's warning with no action behind it: no. Reject those even when the screen scored them well.
 Tabloid or state-media sources (trust 1) need a higher bar: a sensational claim from one trust-1 source alone should score lower than the same claim from a wire service. Do not drop legitimate reports just because the source is partisan; reflect uncertainty in the score instead.
 
 ## Official and state sources
@@ -152,6 +158,7 @@ export function startTriage() {
   setTimeout(() => mergeCheck(), 20_000).unref();
   setInterval(() => mergeCheck(), 60_000).unref();
   setTimeout(() => locatePass(), 30_000).unref();
+  setTimeout(() => recheckPlacements(), 10_000).unref();
   setInterval(() => locatePass(), 2 * 60_000).unref();
 }
 
@@ -343,23 +350,28 @@ async function locatePass() {
   const c = getClient();
   if (!c || authFailed || Date.now() < backoffUntil) return;
   const now = Date.now();
-  const todo = store.recentEvents(24, 600).filter((e) => e.lat == null && e.precision !== 'global' && !(e.locateTried && now - e.locateTried < 6 * 3600_000));
+  // Unmapped events, plus country-level pins that recheckPlacements() queued for one more try at a specific place.
+  const todo = store.recentEvents(24 * 14, 50000).filter((e) => !e.geoFixed && (e.relocate || (e.lat == null && e.precision !== 'global' && Date.now() - Date.parse(e.firstSeen) < 24 * 3600_000 && !(e.locateTried && now - e.locateTried < 6 * 3600_000))));
   if (!todo.length) return;
   const apply = (e, loc) => {
     const mapped = Number.isFinite(loc.lat) && Number.isFinite(loc.lon) && !['global', 'none'].includes(loc.precision);
-    Object.assign(e, { lat: mapped ? loc.lat : null, lon: mapped ? loc.lon : null, place: loc.name || '', country: loc.country || '', countryCode: loc.countryCode || '', precision: loc.precision });
+    Object.assign(e, { lat: mapped ? loc.lat : null, lon: mapped ? loc.lon : null, place: loc.name || '', country: loc.country || '', countryCode: loc.countryCode || '', precision: loc.precision, approx: loc.approx || undefined });
     store.upsertEvent(e);
-    if (mapped) refine(e).then((hit) => { if (hit) { e.lat = hit.lat; e.lon = hit.lon; e.refined = true; store.upsertEvent(e); } }).catch(() => {});
+    if (mapped) refineEvent(e);
   };
   let local = 0, model = 0;
   const rest = [];
+  const specificOnly = new Set(); // relocated pins only move for a city or region
   for (const e of todo) {
-    e.locateTried = now;
-    const hit = findPlaceInText(`${e.headline} ${e.summary || ''}`);
-    if (hit) { apply(e, sanitize({ name: hit.name, country: hit.country, lat: hit.lat, lon: hit.lon, precision: hit.precision })); local++; }
+    if (e.relocate) { specificOnly.add(e.id); e.relocateTried = now; } else e.locateTried = now;
+    // Suspected mix-ups go to the model only: the gazetteer picks any city the text mentions ("asks Moscow about its
+    // plans" would move a Yerevan story to Moscow).
+    const hit = e.relocate || e.locateModelOnly ? null : findPlaceInText(`${e.headline} ${e.summary || ''}`);
+    if (hit) { delete e.relocate; apply(e, sanitize({ name: hit.name, country: hit.country, lat: hit.lat, lon: hit.lon, precision: hit.precision }, { exact: true })); local++; }
     else rest.push(e);
   }
   const batch = rest.slice(0, 40);
+  for (const e of batch) if (e.relocate || e.locateModelOnly) { delete e.relocate; delete e.locateModelOnly; store.upsertEvent(e); }
   if (batch.length) {
     const input = batch.map((e) => { const s = e.sources[0] || {}; return { id: e.id, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }; });
     try {
@@ -375,9 +387,12 @@ async function locatePass() {
       recordUsage(config.stage1Model, out.res, batch.length, 'locate');
       for (const r of out.items) {
         const e = store.events.get(r.id);
-        if (!e || e.lat != null) continue;
+        if (!e || (e.lat != null && !specificOnly.has(e.id))) continue;
         const loc = sanitize({ name: r.place, country: r.country, lat: r.lat, lon: r.lon, precision: pick(r.precision, PRECISIONS, 'none') });
         if (loc.precision === 'none') continue;
+        // A second try only counts when it is more specific and still in the same country: "Bahrain" must not become
+        // "Middle East", nor "Peru" become "Peru and Ecuador".
+        if (specificOnly.has(e.id) && (!['city', 'region'].includes(loc.precision) || multiPlace(loc.name) || (e.countryCode && loc.countryCode !== e.countryCode))) continue;
         apply(e, loc); model++;
       }
     } catch (e) { recordError(e); }
@@ -504,6 +519,73 @@ async function claudeTriage(batch, model) {
   } catch (e) { recordError(e); return null; }
 }
 
+// Look the place up on Nominatim and move the pin if geocode.refine() accepts the hit (or settle an unusable guess at
+// country precision).
+function refineEvent(e) {
+  refine(e).then((patch) => {
+    if (!patch || !store.events.has(e.id)) return;
+    Object.assign(e, patch);
+    for (const k of Object.keys(patch)) if (patch[k] === undefined) delete e[k];
+    store.upsertEvent(e);
+  }).catch(() => {});
+}
+
+// One pass at start-up over the last two days of pins that were never snapped to a geocoder hit: older builds parked
+// correct western-Russia (or Alaska, Réunion) coordinates at the country centroid and refused geocoder hits far from a
+// wrong guess. Lookups are cached, so a restart costs little; new place names queue at Nominatim's 1 request/second.
+// data/geo-repair.json, if present: [{ id, lat, lon, place?, countryCode?, precision? }] hand corrections, applied once at
+// start-up and then renamed to geo-repair.applied.json.
+function applyGeoRepairs() {
+  const file = path.join(DATA_DIR, 'geo-repair.json');
+  let list;
+  try { list = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return; }
+  let n = 0;
+  for (const r of Array.isArray(list) ? list : []) {
+    const e = store.events.get(r.id);
+    if (!e || !Number.isFinite(r.lat) || !Number.isFinite(r.lon)) continue;
+    Object.assign(e, { lat: r.lat, lon: r.lon, refined: true, geoFixed: true }, r.place != null ? { place: r.place } : {}, r.countryCode != null ? { countryCode: r.countryCode, country: r.countryCode } : {}, r.precision ? { precision: r.precision } : {});
+    delete e.approx; delete e.relocate;
+    store.upsertEvent(e); n++;
+  }
+  try { fs.renameSync(file, path.join(DATA_DIR, 'geo-repair.applied.json')); } catch { /* applied again next start: harmless */ }
+  console.log(`[triage] applied ${n} of ${list.length} hand location fix(es) from geo-repair.json`);
+}
+
+function recheckPlacements() {
+  applyGeoRepairs();
+  let n = 0, again = 0;
+  const now = Date.now();
+  for (const e of store.recentEvents(24 * 14, 50000)) {
+    if (e.lat == null || e.direct || e.geoFixed) continue; // geoFixed: placed by the geo check (geocheck.js)
+    const own = `${e.headline} ${e.summary || ''}`;
+    if (['city', 'region'].includes(e.precision) && e.place && !e.relocateTried && !placeInText(e.place, own) && conflictingCity(e.place, e.lat, e.lon, e.countryCode, own)) {
+      // A pin at a place the story never names while it does name a city far away: the old batch mix-up.
+      e.relocate = true; again++; continue;
+    }
+    if (e.refined) continue;
+    const c = countryCentroid(e.countryCode);
+    // Within half a degree: the model's own idea of a country's middle (61.52, 105.32) is not the gazetteer's exact one.
+    const parked = e.precision === 'country' && c && Math.abs(e.lat - c.lat) < 0.5 && Math.abs(e.lon - c.lon) < 0.5;
+    const countryOnly = !e.place || normPlace(e.place) === normPlace(countryName(e.countryCode));
+    if (parked && !countryOnly) {
+      // Parked at the centroid with a real place name. If the event's own text names it, look it up. If not, it may
+      // be another story's place (the desk's batch mix-up) or a correct place the text only implies (Pulkovo airport
+      // -> St Petersburg): the label goes, and the locate pass asks again with this event's text alone.
+      const text = `${e.headline} ${e.summary || ''}`; // not source titles: a mis-clustered event carries other stories'
+      if (!placeInText(e.place, text)) { e.place = countryName(e.countryCode); e.relocate = true; store.upsertEvent(e); again++; continue; }
+      e.precision = e.place.includes(',') || /oblast|region|province|krai/i.test(e.place) ? 'region' : 'city';
+      e.approx = true;
+    } else if (parked && countryOnly) {
+      // A country-level pin from the last two days gets one more try at a specific place.
+      if (!e.relocateTried && now - Date.parse(e.firstSeen) < 48 * 3600_000) { e.relocate = true; again++; }
+      continue;
+    } else if (!['city', 'region'].includes(e.precision)) continue;
+    refineEvent(e); n++;
+  }
+  if (n || again) console.log(`[triage] rechecking ${n} pin(s) against the geocoder, ${again} country-level pin(s) queued for the locate pass`);
+}
+const normPlace = (s) => String(s || '').trim().toLowerCase();
+
 // ---------- Applying results ----------
 function newEventId(item) { return 'ev_' + sha1(`${item.id}|${Date.now()}`).slice(0, 12); }
 
@@ -516,13 +598,41 @@ function applyDirect(item) {
   store.upsertEvent(ev);
 }
 
-function makeEvent(item, r, by = store.stats.mode) {
-  const loc = sanitize({ name: r.location?.name, country: r.location?.country, lat: r.location?.lat, lon: r.location?.lon, precision: r.location?.precision || 'none' });
+// The desk answers a whole batch at once and now and then hands one item's location to its neighbour ("Kotovsk, Tambov
+// Oblast" on a story about the port of Azov). A place the item's own text never names is often a fair inference (the
+// capital for a government decision, London for UK sanctions), so it is only distrusted when it looks like a mix-up:
+// another item in the batch names it, or the text names a different city far from it. Then the locate pass asks
+// again with this item's text alone.
+function conflictingCity(place, lat, lon, cc, text) {
+  const g = findPlaceInText(text);
+  if (!g || g.precision !== 'city' || placeInText(g.name, place)) return null;
+  if (Number.isFinite(lat) && Number.isFinite(lon)) return haversineKm(lat, lon, g.lat, g.lon) > 150 ? g : null;
+  return cc && g.country !== String(cc).toUpperCase() ? g : null;
+}
+function deskLocation(item, r, neighbours = []) {
+  const l = r.location || {};
+  // With the geo check on (geocheck.js), a strong model reviews every pin a minute later: keep the desk's answer. The
+  // guard below threw away right answers ("Russia summons envoys" at Moscow, because the text names Benghazi).
+  if (!l.name || !['city', 'region'].includes(l.precision) || item.direct || geoCheckOn()) return l;
+  const text = `${r.headline || ''} ${r.summary || ''}`;
+  if (placeInText(l.name, `${text} ${item.title || ''}`)) return l;
+  const why = neighbours.some((n) => placeInText(l.name, n) && coreWordsHit(l.name, n)) ? 'another item in the batch names it'
+    : conflictingCity(l.name, l.lat, l.lon, l.country, text) ? `the text names ${findPlaceInText(text).name}` : null;
+  if (!why) return l;
+  console.log(`[triage] desk placed "${(r.headline || item.title).slice(0, 70)}" at "${l.name}": ${why}; left for the locate pass`);
+  return { name: null, country: l.country, lat: null, lon: null, precision: 'none', modelOnly: true };
+}
+// placeInText() says yes to an empty name; here an actual word must match.
+const coreWordsHit = (place, text) => String(place).split(',').some((p) => p.trim().length >= 4 && placeInText(p, text));
+
+function makeEvent(item, r, by = store.stats.mode, neighbours = []) {
+  const l = deskLocation(item, r, neighbours);
+  const loc = sanitize({ name: l.name, country: l.country, lat: l.lat, lon: l.lon, precision: l.precision || 'none' }, { exact: by === 'direct' });
   const mapped = Number.isFinite(loc.lat) && Number.isFinite(loc.lon) && !['global', 'none'].includes(loc.precision);
   return {
     id: newEventId(item), headline: r.headline || item.title, summary: r.summary || '', category: r.category, severity: r.severity, score: r.score,
-    lat: mapped ? loc.lat : null, lon: mapped ? loc.lon : null, place: loc.name || '', country: loc.country || '', countryCode: loc.countryCode || '', precision: loc.precision,
-    firstSeen: item.ts, lastUpdate: item.ts, lastSeen: item.ts, status: 'new', maxTrust: item.trust, sourceCount: 1, direct: by === 'direct', triagedBy: by,
+    lat: mapped ? loc.lat : null, lon: mapped ? loc.lon : null, place: loc.name || '', country: loc.country || '', countryCode: loc.countryCode || '', precision: loc.precision, approx: (mapped && loc.approx) || undefined, locateModelOnly: l.modelOnly || undefined,
+    createdAt: Date.now(), firstSeen: item.ts, lastUpdate: item.ts, lastSeen: item.ts, status: 'new', maxTrust: item.trust, sourceCount: 1, direct: by === 'direct', triagedBy: by,
     sources: [{ sourceId: item.sourceId, name: item.source, title: item.title, url: item.url, ts: item.ts, trust: item.trust, kind: item.kind, country: item.sourceCountry, lang: item.lang || '' }],
     updates: [],
   };
@@ -559,11 +669,12 @@ function applyResults(batch, results) {
       createdFor.set(item.id, existing);
       continue;
     }
-    const ev = makeEvent(item, r);
+    const neighbours = batch.filter((o) => o !== item).map((o) => { const x = byId.get(o.id); return `${o.title} ${x?.headline || ''} ${x?.summary || ''}`; });
+    const ev = makeEvent(item, r, store.stats.mode, neighbours);
     if (root) { ev.followsUp = root; store.stats.followUps = (store.stats.followUps || 0) + 1; }
     createdFor.set(item.id, ev);
     store.upsertEvent(ev);
     store.creditSource(item.sourceId);
-    if (ev.lat != null) refine(ev).then((hit) => { if (hit) { ev.lat = hit.lat; ev.lon = hit.lon; ev.refined = true; store.upsertEvent(ev); } }).catch(() => {});
+    if (ev.lat != null) refineEvent(ev);
   }
 }

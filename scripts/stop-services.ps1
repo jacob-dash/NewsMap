@@ -1,5 +1,7 @@
 # Stop only the expected NewsMap processes listening on its documented local ports.
-# The copies of Nova and of her Discord bridge that NewsMap started (data\nova.pid, data\discord.pid) stop with it.
+# The copy of her Discord bridge that NewsMap started (data\discord.pid) stops with it. Nova does not: she keeps
+# running through a NewsMap restart and the new NewsMap adopts her (server/nova.js). -WithNova stops her too.
+param([switch]$WithNova)
 $newsRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $newsAnubisRoot = Join-Path $newsRoot 'data\tools\anubis\'
 $newsPids = @(Get-NetTCPConnection -LocalPort 3000,3001 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
@@ -15,4 +17,4 @@ foreach ($newsId in $newsPids) {
   if ($newsIsNode -or $newsIsGateway) { Stop-Process -Id $newsId -Force -ErrorAction SilentlyContinue }
 }
 if ((Test-Path -LiteralPath (Join-Path $newsRoot 'data\discord.pid'))) { & (Join-Path $PSScriptRoot 'stop-discord.ps1') }
-if ((Test-Path -LiteralPath (Join-Path $newsRoot 'data\nova.pid'))) { & (Join-Path $PSScriptRoot 'stop-nova.ps1') }
+if ($WithNova -and (Test-Path -LiteralPath (Join-Path $newsRoot 'data\nova.pid'))) { & (Join-Path $PSScriptRoot 'stop-nova.ps1') }

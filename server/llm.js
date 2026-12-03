@@ -1,7 +1,7 @@
-// One place where model clients are made. By default calls go straight to Anthropic with ANTHROPIC_API_KEY. With
-// OMNIROUTE_API_KEY set they go to a local OmniRoute gateway instead (its Anthropic-compatible /v1/messages), which
-// routes each model name (a combo such as `newsmap-screen`, or `provider/model`) to whatever providers are configured
-// there. ANTHROPIC_API_KEY can stay in .env for other apps; NewsMap does not use it while the gateway is on.
+// One place where model clients are made. With OMNIROUTE_API_KEY set calls go to a local OmniRoute gateway (its
+// Anthropic-compatible /v1/messages), which routes each model name (a combo such as `newsmap-screen`, or
+// `provider/model`) to whatever providers are configured there. Straight to Anthropic with ANTHROPIC_API_KEY only when
+// NEWSMAP_ANTHROPIC_API=true (config.js): that bills the API, not the Claude plan.
 //
 // OmniRoute forwards `output_config.format` to Anthropic but drops it when it translates for OpenAI-style providers,
 // so through the gateway the JSON Schema is also written into the system prompt, and `messages.parse` reads the

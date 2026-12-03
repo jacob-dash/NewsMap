@@ -5,23 +5,20 @@
 // with their headline, summary and current pin. The model answers only for pins that are wrong or could be more
 // specific, so a correct batch costs a few output tokens.
 //
-// Calls go straight to Anthropic with ANTHROPIC_API_KEY, also while the rest of NewsMap runs on the OmniRoute gateway.
+// Calls go through the Claude Code CLI (claudecli.js), so they run on the Claude plan and never on an API key.
 // GEO_CHECK=false turns it off; GEO_CHECK_MAX_PER_DAY caps the events sent per day (default 1500).
 import fs from 'node:fs';
 import path from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { store } from './store.js';
 import { DATA_DIR } from './config.js';
 import { countryCode as codeOf, countryAnchor } from './gazetteer.js';
 import { haversineKm } from './util.js';
 import { placeInText } from './geocode.js';
-import { record as recordUsage } from './usage.js';
+import { askClaude, findClaude } from './claudecli.js';
 
-const MODEL = (process.env.GEO_CHECK_MODEL || 'claude-opus-5-5').trim();
-const KEY = (process.env.ANTHROPIC_API_KEY || '').trim();
-const ENABLED = KEY && !/^(0|false|off|no)$/i.test(process.env.GEO_CHECK || '');
+const MODEL = (process.env.GEO_CHECK_MODEL || 'claude-sonnet-5-5').trim();
+const ENABLED = !/^(0|false|off|no)$/i.test(process.env.GEO_CHECK || '') && Boolean(findClaude());
 const MAX_PER_DAY = Number(process.env.GEO_CHECK_MAX_PER_DAY) || 1500;
 const BATCH = 40, BATCHES_PER_TICK = 5, TICK_MS = 90_000;
 const SETTLE_MS = 60_000;       // let the gazetteer and geocoder go first
@@ -36,6 +33,7 @@ const Fix = z.object({
   precision: z.enum(['city', 'region', 'country', 'global']),
 });
 const Output = z.object({ fixes: z.array(Fix) });
+const SCHEMA = z.toJSONSchema(Output);
 
 const SYSTEM = `You check the map pins of a live news map. Each event has a headline, a summary and its current pin (place name, country code, precision, lat/lon). Pins were set by a weak model that often names the right place in the text but pins the story somewhere else: at the country's geographic middle, at a wrong town with a similar name, at another story's location, or at the wrong country.
 
@@ -50,14 +48,13 @@ A government's own act (a decision, summons, protest note, sanctions, a statemen
 
 Return a fix ONLY for events whose pin is wrong: off by more than ~30 km, in the wrong country, at a different place than the text names, less specific than the text allows (country pin while the text names a region or city; region pin while it names a city), or more specific than justified. Leave correct pins out. Coordinates from your own knowledge, decimal degrees. If no event needs a fix, return an empty list.`;
 
-let client = null, running = false, day = '', sentToday = 0, stats = { checked: 0, fixed: 0, lastRun: null, error: null };
+let running = false, day = '', sentToday = 0, stats = { checked: 0, fixed: 0, lastRun: null, error: null };
 export const geoCheckOn = () => Boolean(ENABLED);
 export function geoCheckStatus() { return { enabled: Boolean(ENABLED), model: MODEL, ...stats, sentToday }; }
 
 export function startGeoCheck() {
-  if (!ENABLED) { console.log('[geocheck] off (no ANTHROPIC_API_KEY or GEO_CHECK=false)'); return; }
-  client = new Anthropic({ apiKey: KEY, maxRetries: 2, timeout: 180_000 });
-  console.log(`[geocheck] on: ${MODEL} reviews new pins every ${TICK_MS / 1000} s (up to ${MAX_PER_DAY}/day)`);
+  if (!ENABLED) { console.log('[geocheck] off (no Claude CLI or GEO_CHECK=false)'); return; }
+  console.log(`[geocheck] on: ${MODEL} on the Claude plan (CLI) reviews new pins every ${TICK_MS / 1000} s (up to ${MAX_PER_DAY}/day)`);
   // data/geo-recheck.json: [event ids] to review again (after a prompt change), read once and renamed.
   const file = path.join(DATA_DIR, 'geo-recheck.json');
   try {
@@ -101,20 +98,13 @@ async function checkBatch(batch) {
     id: e.id, headline: e.headline, summary: String(e.summary || '').slice(0, 300), titles: titlesOf(e),
     pin: { place: e.place || null, country: e.countryCode || null, precision: e.precision, lat: r2(e.lat), lon: r2(e.lon) },
   }));
-  const res = await client.messages.create({
-    model: MODEL,
-    max_tokens: 6000,
-    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
-    messages: [{ role: 'user', content: JSON.stringify(input) }],
-    output_config: { effort: 'low', format: zodOutputFormat(Output) },
-  });
-  recordUsage(MODEL, 'geocheck', res.usage, batch.length);
-  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  // Plan calls are not priced, so they stay out of the usage ledger (usage.js), which estimates API spend.
+  const res = await askClaude({ model: MODEL, system: SYSTEM, schema: SCHEMA, effort: 'low', prompt: JSON.stringify(input), timeoutMs: 300_000 });
   // Checked once either way: a batch the model could not answer is not sent again and again.
   const now = Date.now();
   for (const e of batch) { e.geoChecked = now; store.dirty = true; }
   let fixes = [];
-  try { fixes = Output.parse(JSON.parse(text)).fixes; } catch (e) { throw new Error(`unparsable answer (stop_reason=${res.stop_reason}): ${String(e.message).slice(0, 120)}`); }
+  try { fixes = Output.parse(res.data ?? JSON.parse(res.text)).fixes; } catch (e) { throw new Error(`unparsable answer: ${String(e.message).slice(0, 120)}`); }
   stats.checked += batch.length;
   const ids = new Set(batch.map((e) => e.id));
   let moved = 0;

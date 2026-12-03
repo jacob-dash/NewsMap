@@ -1,5 +1,6 @@
 // Configuration comes from .env; password and adult-anime preferences can be updated from the UI.
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 export const ROOT = path.resolve(process.cwd());
@@ -7,38 +8,52 @@ export const DATA_DIR = path.join(ROOT, 'data');
 
 const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v != null ? n : d; };
 
+function modelKey() {
+  const gateway = (process.env.OMNIROUTE_API_KEY || '').trim();
+  if (gateway) return gateway;
+  return /^(1|true|yes|on)$/i.test(process.env.NEWSMAP_ANTHROPIC_API || '') ? (process.env.ANTHROPIC_API_KEY || '').trim() : '';
+}
+
 export const config = {
   port: num(process.env.PORT, 3000),
   bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
   anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
-  // The key model calls use: the OmniRoute key when the gateway is on (see llm.js), otherwise ANTHROPIC_API_KEY.
-  apiKey: ((process.env.OMNIROUTE_API_KEY || '').trim() || (process.env.ANTHROPIC_API_KEY || '').trim()),
+  // The key model calls use: the OmniRoute key (see llm.js). ANTHROPIC_API_KEY bills the API, so NewsMap only
+  // falls back to it with NEWSMAP_ANTHROPIC_API=true; without either, triage runs on heuristics. Claude work that should
+  // run on the Claude plan goes through the CLI instead (claudecli.js).
+  apiKey: modelKey(),
   llm: {
     gateway: Boolean((process.env.OMNIROUTE_API_KEY || '').trim()),
-    key: ((process.env.OMNIROUTE_API_KEY || '').trim() || (process.env.ANTHROPIC_API_KEY || '').trim()),
+    key: modelKey(),
     // The SDK appends /v1/messages, so a trailing /v1 is dropped.
     baseURL: (process.env.OMNIROUTE_BASE_URL || 'http://127.0.0.1:20128').trim().replace(/\/+$/, '').replace(/\/v1$/, ''),
   },
-  // Protects the /admin page (pipeline, models, sources) and the signed-in add-ons. Either a plain password, a scrypt
-  // hash made with `node scripts/hash-password.mjs` (so the secret is not in .env), or OAuth2 (Google / GitHub) with an
-  // allowlist of accounts. Nothing configured = /admin disabled.
-  adminPassword: (process.env.ADMIN_PASSWORD || '').trim(),
-  adminPasswordHash: (process.env.ADMIN_PASSWORD_HASH || '').trim(),
+  // Protects the /admin page (pipeline, models, sources) and the signed-in add-ons: GitHub sign-in only, for the accounts
+  // in ADMIN_GITHUB_IDS (see auth.js). Nothing configured = /admin disabled.
   sessionSecret: (process.env.SESSION_SECRET || '').trim(),
   sessionDays: num(process.env.SESSION_DAYS, 30),
+  // Nova's notes key (see notes-key.js): lets her list and add notes from this PC without a sign-in. NOVA_NOTES=false
+  // turns it off; deleting data/notes-api.key revokes it at once (a new one is made at the next start).
+  notesKey: { enabled: process.env.NOVA_NOTES !== 'false', file: path.join(DATA_DIR, 'notes-api.key') },
   // Sign-in (and every signed-in feature) only from this PC or the local network. Requests that arrive through
   // Cloudflare or another forwarding proxy count as remote. LOGIN_LOCAL_ONLY=false lifts it.
   loginLocalOnly: process.env.LOGIN_LOCAL_ONLY !== 'false',
+  // LOGIN_REMOTE=github is the one exception: on a PUBLIC_HOSTS name (the Cloudflare Tunnel) "Continue with GitHub"
+  // works and a GitHub session is honoured. The password and Google stay local.
+  loginRemoteGithub: (process.env.LOGIN_REMOTE || '').trim().toLowerCase() === 'github',
   // Where the app is reachable from a browser; OAuth redirect URIs are built from it.
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, ''),
   // Other hostnames the Anubis gateway is also reached under, such as a Cloudflare Tunnel name (comma-separated,
   // host[:port] only). The gateway lets its browser check return to them; sign-in stays tied to PUBLIC_URL.
-  publicHosts: (process.env.PUBLIC_HOSTS || '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(s)),
+  // VAULT_HOST (below) is added to these too.
+  publicHosts: [...(process.env.PUBLIC_HOSTS || '').split(','), process.env.VAULT_DIR ? process.env.VAULT_HOST || '' : ''].map((s) => s.trim().toLowerCase()).filter((s, i, all) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(s) && all.indexOf(s) === i),
   oauth: {
-    google: { id: (process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GOOGLE_CLIENT_SECRET || '').trim() },
-    github: { id: (process.env.OAUTH_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GITHUB_CLIENT_SECRET || '').trim() },
-    // Google e-mail addresses and/or GitHub logins allowed in (comma-separated, case-insensitive). Empty = nobody.
-    users: (process.env.ADMIN_USERS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    // The GitHub secret may live in a file outside the project instead (OAUTH_GITHUB_CLIENT_SECRET_FILE, read at each
+    // sign-in), such as the key file Nova keeps for the same GitHub app.
+    github: { id: (process.env.OAUTH_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GITHUB_CLIENT_SECRET || '').trim(), secretFile: (process.env.OAUTH_GITHUB_CLIENT_SECRET_FILE || '').trim() },
+    // Numeric GitHub account ids allowed in (comma-separated). Empty = nobody. Unlike a login, an id survives a rename and cannot be taken over by
+    // whoever registers the old name.
+    githubIds: (process.env.ADMIN_GITHUB_IDS || '').split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
   },
   model: (process.env.TRIAGE_MODEL || 'claude-opus-5-5').trim(),
   // Two-stage triage. Stage 1 screens every headline on a cheap model (thinking off, tiny schema); only the shortlist
@@ -155,7 +170,19 @@ export const config = {
     port: num(process.env.VAULT_PORT, 8765),
     python: (process.env.VAULT_PYTHON || 'python').trim(),
     // The vault's own short address on this PC ("Open vault" goes there when this browser can reach it, else /vault/).
-    url: (process.env.VAULT_URL ?? 'https://vault/').trim(),
+    url: (process.env.VAULT_URL || (process.env.VAULT_HOST ? `https://${process.env.VAULT_HOST.trim().toLowerCase()}/` : 'https://vault/')).trim(),
+    // The vault's own public name (a Cloudflare Tunnel hostname, e.g. vault.example.com). There the vault is the
+    // whole site, open only to a GitHub sign-in on the allowlist, and a fresh sign-in unlocks it. Needs
+    // LOGIN_REMOTE=github and the GitHub OAuth client. Empty: the vault stays at /vault only.
+    host: (process.env.VAULT_HOST || '').trim().toLowerCase().replace(/[^a-z0-9.-]/g, ''),
+    // Shared with the vault process so only NewsMap can ask it to unlock (derived, nothing extra to configure).
+    // The only GitHub accounts (numeric ids) the vault opens for, whatever else ADMIN_GITHUB_IDS lets into
+    // NewsMap. Defaults to ADMIN_GITHUB_IDS; empty means nobody.
+    githubIds: (process.env.VAULT_GITHUB_IDS ?? process.env.ADMIN_GITHUB_IDS ?? '').split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
+    // The vault name's own GitHub app (callback https://<VAULT_HOST>/auth/github/callback). Empty: NewsMap's app.
+    // The secret is best kept in a file outside the project (VAULT_GITHUB_CLIENT_SECRET_FILE), read at each sign-in.
+    github: { id: (process.env.VAULT_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.VAULT_GITHUB_CLIENT_SECRET || '').trim(), secretFile: (process.env.VAULT_GITHUB_CLIENT_SECRET_FILE || '').trim() },
+    gateSecret: process.env.SESSION_SECRET ? crypto.createHmac('sha256', process.env.SESSION_SECRET.trim()).update('doujinvault-gate').digest('hex') : '',
   },
   // Desktop panel: DESKTOP_DIR is a separate folder of desktop helpers listed in its desktop-tools.json (see
   // desktop.js); empty turns the panel off. DESKTOP_PYTHON runs its scripts (pythonw shows no console window).
@@ -191,7 +218,7 @@ export const config = {
   },
   // Nova, the AI companion (a separate program, see nova.js). NOVA_DIR is her folder (the one holding app/server.py
   // and run.bat); empty, or NOVA_AUTOSTART=false, and NewsMap leaves her alone. NOVA_PYTHON defaults to the
-  // environment her run.bat installs. She stops when NewsMap stops. NOVA_SHOW=false starts her without opening her
+  // environment her run.bat installs. She keeps running through a NewsMap restart (nova.js). NOVA_SHOW=false starts her without opening her
   // page (in the Market Wall window, or else a browser tab).
   nova: {
     enabled: (process.env.NOVA_AUTOSTART ?? 'true') !== 'false' && Boolean((process.env.NOVA_DIR || '').trim()),

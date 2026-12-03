@@ -29,12 +29,17 @@ async function launch() {
   if (!fs.existsSync(script)) { lastError = 'VAULT_DIR has no server/vault.py'; console.warn(`[vault] ${lastError}`); return; }
   // The engine gets its own small environment: none of NewsMap's keys or secrets are passed on.
   const env = { VAULT_PORT: String(config.vault.port), PYTHONIOENCODING: 'utf-8' };
+  // The one exception: the gate secret that lets NewsMap, and nothing else, ask for a GitHub unlock (see vault.py).
+  if (config.vault.host && config.vault.gateSecret) env.VAULT_GATE_SECRET = config.vault.gateSecret;
+  // With a public name it is the only way in: no short local name, and direct visits on this PC are sent there.
+  if (config.vault.host) Object.assign(env, { VAULT_ALIAS: '', VAULT_PUBLIC_URL: `https://${config.vault.host}` });
   for (const k of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'VAULT_DATA', 'VAULT_VIDEO_SITES']) if (process.env[k]) env[k] = process.env[k];
   child = spawn(config.vault.python, [script], { cwd: config.vault.dir, env, windowsHide: true, stdio: 'ignore' });
   startedAt = new Date().toISOString();
   console.log(`[vault] engine started (PID ${child.pid}) on 127.0.0.1:${config.vault.port}`);
   child.once('error', (e) => { lastError = `cannot start ${config.vault.python}: ${e.code || e.message}`; console.warn(`[vault] ${lastError}`); child = null; again(60_000); });
-  child.once('exit', (code) => { if (child) { lastError = `engine exited (${code})`; console.warn(`[vault] ${lastError}`); child = null; again(15_000); } });
+  // 75 is a Lock (by hand or the idle lock): back at once, locked, so the next click can open it again.
+  child.once('exit', (code) => { if (!child) return; child = null; if (code === 75) { console.log('[vault] locked; engine restarting'); return again(500); } lastError = `engine exited (${code})`; console.warn(`[vault] ${lastError}`); again(15_000); });
 }
 
 export function startVault() {
@@ -51,7 +56,9 @@ const notice = (res, status, text) => res.status(status).set('Cache-Control', 'n
 // Forwards one request to the engine. The caller has already checked the session. Only what the engine needs is
 // passed along: no cookies, no client address, no Origin. The marker header is what the engine accepts from its
 // own addon; a browser page cannot set it across sites.
-export function proxyVault(req, res) {
+export const proxyVault = (req, res) => proxyVaultAt(req, res, PREFIX);
+// prefix '' when the vault is the whole site (its own public name): its pages then need no rewriting.
+export function proxyVaultAt(req, res, prefix) {
   if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
   const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1' };
   for (const h of ['range', 'if-range']) if (req.headers[h]) headers[h] = req.headers[h];
@@ -69,7 +76,8 @@ export function proxyVault(req, res) {
       let size = 0;
       r.on('data', (c) => { size += c.length; if (size > 512 * 1024) { up.destroy(); return; } parts.push(c); });
       r.on('end', () => {
-        const html = Buffer.concat(parts).toString('utf8').replace(/\b(href|src)="\/(?!\/)/g, `$1="${PREFIX}/`).replace('<html lang="en">', `<html lang="en" data-base="${PREFIX}">`);
+        const page = Buffer.concat(parts).toString('utf8');
+        const html = !prefix ? page : page.replace(/\b(href|src)="\/(?!\/)/g, `$1="${prefix}/`).replace('<html lang="en">', `<html lang="en" data-base="${prefix}">`);
         res.status(r.statusCode).set('Cache-Control', 'no-store').type('html').send(html);
       });
       return;
@@ -90,13 +98,13 @@ export function proxyVault(req, res) {
 }
 
 // ---- the plus button: what is open in the browsers on this PC now that the vault does not have yet ----
-const engine = (method, pathname, body) => new Promise((resolve, reject) => {
+const engine = (method, pathname, body, extra = {}) => new Promise((resolve, reject) => {
   const data = body ? Buffer.from(JSON.stringify(body)) : null;
-  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1' };
+  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1', ...extra };
   if (data) { headers['content-type'] = 'application/json'; headers['content-length'] = data.length; }
   const req = http.request({ host: '127.0.0.1', port: config.vault.port, method, path: pathname, headers, timeout: 20_000 }, (r) => {
     const parts = []; r.on('data', (c) => parts.push(c));
-    r.on('end', () => { try { const j = JSON.parse(Buffer.concat(parts).toString('utf8')); if (r.statusCode === 200) resolve(j); else reject(Object.assign(new Error(j.error || `vault answered ${r.statusCode}`), { locked: r.statusCode === 423 && Boolean(j.locked) })); } catch { reject(new Error('The vault gave an unreadable answer')); } });
+    r.on('end', () => { try { const j = JSON.parse(Buffer.concat(parts).toString('utf8')); if (r.statusCode === 200) resolve(j); else reject(Object.assign(new Error(j.error || `vault answered ${r.statusCode}`), { status: r.statusCode, locked: r.statusCode === 423 && Boolean(j.locked) })); } catch { reject(new Error('The vault gave an unreadable answer')); } });
   });
   req.on('timeout', () => req.destroy(new Error('The vault did not answer')));
   req.on('error', () => reject(new Error('The vault is not running')));
@@ -133,4 +141,28 @@ export async function addBrowserFinds() {
   }
   console.log(`[vault] ${locked ? 'sealed' : 'queued'} ${queued} link(s) from open browser tabs (${fresh.galleries.length} galleries, ${fresh.videos.length} videos)`);
   return { queued, locked, galleries: fresh.galleries.length, videos: fresh.videos.length };
+}
+
+// ---- GitHub unlock: any request from the vault's own GitHub account (VAULT_GITHUB_IDS) opens a locked vault ----
+// The engine's state is asked at most every few seconds, and parallel requests share one unlock.
+let known = null, knownAt = 0, opening = null;
+async function lockState() {
+  if (known && Date.now() - knownAt < 4000) return known;
+  known = await engine('GET', '/api/vault/state'); knownAt = Date.now();
+  return known;
+}
+// The vault's owner: a GitHub session carrying one of the allowed numeric account ids (a login name is not trusted).
+export const isVaultOwner = (s) => s?.v === 'github' && typeof s.g === 'string' && config.vault.githubIds.includes(s.g);
+// 'open' (go ahead) or 'locked' (not the owner, or GitHub unlock not set up yet: the vault shows its passphrase
+// screen). The request itself also counts as use in the vault, which keeps the idle lock away.
+export async function openForGithub(session) {
+  let st;
+  try { st = await lockState(); } catch { return 'open'; }     // not running: the proxy says so
+  if (st.mode !== 'locked') return 'open';
+  if (!isVaultOwner(session) || !st.github_unlock || !config.vault.gateSecret) return 'locked';
+  opening ||= engine('POST', '/api/vault/github-unlock', {}, { 'x-vault-gate': config.vault.gateSecret })
+    .then(() => { console.log(`[vault] unlocked for ${session.u} (GitHub)`); return 'open'; })
+    .catch((e) => { console.warn(`[vault] GitHub unlock failed: ${e.message}`); return 'locked'; })
+    .finally(() => { opening = null; known = null; });
+  return opening;
 }

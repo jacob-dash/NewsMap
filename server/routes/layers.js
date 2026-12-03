@@ -1,16 +1,20 @@
 // Map layer routes: live traffic, elections and happenings. Public, read-only, and off the Claude token path.
-import { queryTraffic, trafficNear, trafficTrack } from '../traffic.js';
+import { queryTraffic, trafficNear, trafficTrack, publicTrafficStatus } from '../traffic.js';
 import { listElections, electionsStatus } from '../elections.js';
 import { queryHappenings, cityHappenings } from '../happenings.js';
 import { contextOverview, contextFires, contextCables, contextBases, contextCameras, contextNear, cameraImage } from '../context.js';
 import { rateLimit } from '../security.js';
+import { isAuthed } from '../auth.js';
 
 export function layerRoutes(app) {
   // Live traffic for the current viewport: ?bbox=west,south,east,north&kinds=air,mil,sea&limit=5000
-  app.get('/api/traffic', (req, res) => {
+  // A big answer (hundreds of kB for the whole world), so it has its own per-client budget; feed errors and credits
+  // only for signed-in users.
+  app.get('/api/traffic', rateLimit('traffic', 90), (req, res) => {
     const bbox = String(req.query.bbox || '').split(',').map(Number);
     const kinds = String(req.query.kinds || '').split(',').filter((k) => ['air', 'mil', 'sea'].includes(k));
-    res.json(queryTraffic({ bbox: bbox.length === 4 ? bbox : null, kinds, limit: req.query.limit, zoom: req.query.z === undefined ? null : Number(req.query.z) }));
+    const out = queryTraffic({ bbox: bbox.length === 4 ? bbox : null, kinds, limit: req.query.limit, zoom: req.query.z === undefined ? null : Number(req.query.z) });
+    res.json(isAuthed(req) ? out : { ...out, status: publicTrafficStatus(out.status) });
   });
   app.get('/api/elections', (_req, res) => res.json({ elections: listElections(), status: electionsStatus(), now: new Date().toISOString() }));
   app.get('/api/traffic/track', (req, res) => {

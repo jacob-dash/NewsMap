@@ -4,7 +4,7 @@
    event's own popup gets a line saying what is nearby. Everything comes from /api/context*, with no Claude tokens. */
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
-  const { map, $, esc, ls, ago, fmt, events, focusEvent } = NM;
+  const { map, $, esc, safeUrl, ls, ago, fmt, events, focusEvent } = NM;
   const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
   const ICON = {
     fires: NM.glyphSvg('flame'), storms: NM.glyphSvg('storm'),
@@ -52,7 +52,7 @@
     const relHtml = at ? `<div class="rel"><div class="rel-h">On the map nearby</div>${rel.length ? rel.map((ev) => `<a href="#" data-ev="${esc(ev.id)}"><span class="t">${ago(ev.lastUpdate)}</span>${esc(ev.headline)}</a>`).join('') : '<div class="none">No headlines around it right now.</div>'}</div>` : '';
     return `<div class="pop epop cpop" style="--c:${color}"><h3>${esc(title)}</h3>${badge ? `<div class="meta"><span class="badge st">${esc(badge)}</span></div>` : ''}
       ${lines.filter(Boolean).map((l) => `<div class="meta">${l}</div>`).join('')}${relHtml}
-      <div class="acts">${links.filter((l) => l[1]).map(([t, u]) => `<a class="btn sm" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t)} ↗</a>`).join('')}</div></div>`;
+      <div class="acts">${links.filter((l) => l[1]).map(([t, u]) => `<a class="btn sm" href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">${esc(t)} ↗</a>`).join('')}</div></div>`;
   }
   document.addEventListener('click', (x) => {
     const link = x.target.closest('.cpop [data-ev]'), cam = x.target.closest('[data-cam]');

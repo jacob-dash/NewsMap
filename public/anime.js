@@ -3,7 +3,7 @@
    news map keeps running underneath. Data from /api/anime/*, no Claude tokens. */
 (() => {
   const NM = window.NewsMap; if (!NM) return;
-  const { $, esc, ls } = NM;
+  const { $, esc, safeUrl, ls } = NM;
   const root = $('#anime'); if (!root) return;
   const STATUS = { CURRENT: ['Watching', '#7fbf8f'], REPEATING: ['Rewatching', '#7fbf8f'], PLANNING: ['Planning', '#6b9ce3'], COMPLETED: ['Completed', '#9a8ad8'], PAUSED: ['Paused', '#d9a657'], DROPPED: ['Dropped', '#e06c6c'] };
   const LIST_ORDER = ['CURRENT', 'PLANNING', 'COMPLETED', 'PAUSED', 'DROPPED', 'REPEATING'];
@@ -145,7 +145,7 @@
       const from = hhmm(first.airingAt), to = hhmm(last.airingAt);
       return `
       <div class="an-ep${over(last) ? ' aired' : ''}${state.mine.has(it.id) ? ' mine' : ''}" data-id="${it.id}" data-sid="${it.scheduleId}" style="--c:${esc(col(it.id) || it.color || '')}">
-        <img src="${esc(it.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(it.title)}</div><div class="m"><b>${eps}</b><span>${from === to ? from : `${from}–${to}`}</span><span class="cd">${countdown(it.airingAt, it.duration)}</span>${tag(it.id)}</div></div></div>`;
+        <img src="${safeUrl(it.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(it.title)}</div><div class="m"><b>${eps}</b><span>${from === to ? from : `${from}–${to}`}</span><span class="cd">${countdown(it.airingAt, it.duration)}</span>${tag(it.id)}</div></div></div>`;
     };
     cal.innerHTML = days.map((day) => { const runs = epRuns(day.items); return `<div class="an-day${day.i === 0 ? ' today' : ''}"><div class="an-dayh">${dayLabel(day.d, day.i)} <span class="d">${monthDay(day.d)}</span><span class="n">${runs.length || ''}</span></div><div class="an-dayl">${runs.length ? runs.map(row).join('')
       : `<div class="an-empty">${state.q || state.onlyMine ? 'Nothing matches' : 'Nothing scheduled'}</div>`}</div></div>`; }).join('');
@@ -170,7 +170,7 @@
       <div class="an-grid">${entries.length ? entries.map((e) => {
         const pct = e.episodes ? Math.min(100, Math.round(100 * e.progress / e.episodes)) : 0;
         const next = e.next ? `<span class="cd">${epLabel(e.next.episode, e.episodes)} ${countdown(e.next.at)}</span>` : '';
-        return `<div class="an-card-s" data-id="${e.id}" style="--c:${esc(STATUS[e.status]?.[1] || e.color || '')}"><img src="${esc(e.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(e.title)}</div>${next ? `<div class="m">${next}</div>` : ''}<div class="m"><span>${e.format ? esc(e.format.replace('_', ' ')) : ''}${e.score ? ` · ★ ${e.score}` : ''}</span>${stepper(e)}</div>${e.episodes ? `<div class="an-bar"><i style="width:${pct}%"></i></div>` : ''}</div></div>`;
+        return `<div class="an-card-s" data-id="${e.id}" style="--c:${esc(STATUS[e.status]?.[1] || e.color || '')}"><img src="${safeUrl(e.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(e.title)}</div>${next ? `<div class="m">${next}</div>` : ''}<div class="m"><span>${e.format ? esc(e.format.replace('_', ' ')) : ''}${e.score ? ` · ★ ${e.score}` : ''}</span>${stepper(e)}</div>${e.episodes ? `<div class="an-bar"><i style="width:${pct}%"></i></div>` : ''}</div></div>`;
       }).join('') : `<div class="an-empty">${state.q ? 'Nothing matches.' : 'This list is empty.'}</div>`}</div>`;
   }
   function stepper(e) {
@@ -181,7 +181,7 @@
   function renderAcct() { mineBtn.classList.toggle('hidden', !state.account?.connected); }
   function renderFoot() {
     const s = state.sched, a = state.account;
-    const who = a?.connected && a.user ? `<span class="acct"><a href="${esc(a.user.url || '#')}" target="_blank" rel="noopener" title="Open your AniList profile">${esc(a.user.name)}</a> · <button class="link" id="animeDisconnect">disconnect</button></span>` : a?.configured ? '<span class="acct"><a href="/auth/anilist">connect AniList</a></span>' : '';
+    const who = a?.connected && a.user ? `<span class="acct"><a href="${safeUrl(a.user.url)}" target="_blank" rel="noopener" title="Open your AniList profile">${esc(a.user.name)}</a> · <button class="link" id="animeDisconnect">disconnect</button></span>` : a?.configured ? '<span class="acct"><a href="/auth/anilist">connect AniList</a></span>' : '';
     foot.innerHTML = foot.dataset.note ? `<span class="err">${esc(foot.dataset.note)}</span>${who}` : s ? `<span>${s.items.length} episodes this week · times are local</span><span>schedule from AniList${s.fetchedAt ? `, ${NM.ago(s.fetchedAt)}` : ''}${s.stale ? ' · <span class="warn">stale</span>' : ''}</span>${who}` : who;
     const d = $('#animeDisconnect'); if (d) d.onclick = async () => { await fetch('/api/anime/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); state.lists = null; state.mine = new Map(); await loadSchedule(); state.lists = []; render(); };
   }
@@ -209,7 +209,7 @@
     put(views.season, `<div class="an-snav">${arrow(-1, 'M15 6l-6 6 6 6')}<b>${label}</b>${arrow(1, 'M9 6l6 6-6 6')}<span class="n">${d.items ? `${items.length} title${items.length === 1 ? '' : 's'}${seasonOff === 0 ? ' · this season' : seasonOff === 1 ? ' · next season' : ''}` : ''}</span></div>
       <div class="an-grid">${d.loading ? '<div class="an-empty">Loading the lineup…</div>' : d.error ? `<div class="an-empty">AniList could not be reached: ${esc(d.error)}</div>` : items.length ? items.map((m) => {
         const facts = [m.format?.replace('_', ' '), m.episodes ? `${m.episodes} ep` : '', m.score ? `★ ${m.score}%` : '', m.studio].filter(Boolean).join(' · ');
-        return `<div class="an-card-s" data-id="${m.id}" style="--c:${esc(col(m.id) || m.color || '')}"><img src="${esc(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m"><span>${esc(facts)}</span></div><div class="m g">${esc((m.genres || []).slice(0, 3).join(', '))}</div><div class="m">${m.next ? `<span class="cd">${epLabel(m.next.episode, m.episodes)} ${countdown(m.next.at)}</span>` : '<span></span>'}${tag(m.id) || (connected ? `<button class="btn sm" type="button" data-plan="${m.id}" ${state.busy.has(m.id) ? 'disabled' : ''}>+ Plan</button>` : '')}</div></div></div>`;
+        return `<div class="an-card-s" data-id="${m.id}" style="--c:${esc(col(m.id) || m.color || '')}"><img src="${safeUrl(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m"><span>${esc(facts)}</span></div><div class="m g">${esc((m.genres || []).slice(0, 3).join(', '))}</div><div class="m">${m.next ? `<span class="cd">${epLabel(m.next.episode, m.episodes)} ${countdown(m.next.at)}</span>` : '<span></span>'}${tag(m.id) || (connected ? `<button class="btn sm" type="button" data-plan="${m.id}" ${state.busy.has(m.id) ? 'disabled' : ''}>+ Plan</button>` : '')}</div></div></div>`;
       }).join('') : `<div class="an-empty">${state.q || state.onlyMine ? 'Nothing matches.' : 'Nothing announced for this season yet.'}</div>`}</div>`);
   }
 
@@ -243,7 +243,7 @@
     const wkSpan = (ms) => { const e = new Date(ms); e.setDate(e.getDate() + 6); return `${wk(ms)} to ${wk(e.getTime())}`; };
     put(el, `<div class="an-tiles">${tile(cur.episodes, `episodes this week (${cur.start ? wkName(cur.start) : 'no data'}) · ${hours(cur.minutes)} h`)}${tile(Math.round(total12 / weeks.length * 10) / 10, 'episodes a week, 12-week average')}${tile(NM.fmt(t.episodes), 'episodes in total')}${tile(`${(t.minutes / 1440).toFixed(1)} d`, 'time watched')}${tile(t.titles, 'titles')}${t.meanScore ? tile(t.meanScore, 'mean score') : ''}</div>
       <div class="an-sec"><h4>Episodes per week <small>ISO weeks, Monday to Sunday</small></h4><div class="an-bars">${weeks.map((w, i) => `<div class="b${i === weeks.length - 1 ? ' now' : ''}" title="${esc(wkName(w.start))} (${esc(wkSpan(w.start))}): ${w.episodes} episode${w.episodes === 1 ? '' : 's'}, ${hours(w.minutes)} h"><em>${w.episodes || ''}</em><i style="height:${Math.round(100 * w.episodes / max)}%"></i><span><b>${iso(w.start).year} <br><u>Week&nbsp;</u>${iso(w.start).week}</b><small>${esc(wk(w.start))}</small></span></div>`).join('')}</div></div>
-      <div class="an-sec"><h4>Recent</h4><div class="an-acts">${stats.recent.length ? stats.recent.map((a) => `<div class="an-act" data-id="${a.id}"><img src="${esc(a.cover)}" alt="" loading="lazy" /><div><b>${esc(a.title)}</b><span>${esc(a.status)}${a.progress ? ` ${esc(a.progress)}` : ''} · ${NM.ago(new Date(a.at).toISOString())}</span></div></div>`).join('') : '<div class="an-empty">No activity on AniList yet.</div>'}</div></div>`);
+      <div class="an-sec"><h4>Recent</h4><div class="an-acts">${stats.recent.length ? stats.recent.map((a) => `<div class="an-act" data-id="${a.id}"><img src="${safeUrl(a.cover)}" alt="" loading="lazy" /><div><b>${esc(a.title)}</b><span>${esc(a.status)}${a.progress ? ` ${esc(a.progress)}` : ''} · ${NM.ago(new Date(a.at).toISOString())}</span></div></div>`).join('') : '<div class="an-empty">No activity on AniList yet.</div>'}</div></div>`);
   }
 
   // ---- Figures: the collection read from a MyFigureCollection profile (the username is set on the admin page) ----
@@ -291,7 +291,7 @@
     const cardOf = (f) => {
       const p = figParts(f.title), sub = [p.series, p.version].filter(Boolean).join(' · '), meta = [f.scale, p.maker, f.release ? when(f.release) : ''].filter(Boolean).join(' · ');
       const price = f.retail ? `<span class="p" title="Retail price of the ${f.releases > 1 ? `latest of ${f.releases} releases` : 'release'}${f.retail.kind ? ` (${esc(f.retail.kind)})` : ''}">${esc(priced(f.retail))}${f.resale ? `<i class="${f.resale.stock ? '' : 'gone'}" title="Pre-owned: ${esc(f.resale.shops.map((s) => `${s.shop} ${cash(s.amount, f.resale.currency)}${s.stock ? '' : ' (sold out)'}`).join(', '))}${f.resale.buy ? `. AmiAmi buys it back for ${esc(priced({ amount: f.resale.buy, currency: f.resale.currency }))}` : ''}">Pre-owned ${esc(cash(conv(f.resale) ?? f.resale.amount, conv(f.resale) != null ? cur : f.resale.currency))}</i>` : f.offer ? `<i title="Current price at ${esc(f.offer.shop)}${f.offer.state ? `, ${esc(f.offer.state)}` : ''}">${esc(f.offer.shop)} ${esc(priced(f.offer))}</i>` : ''}</span>` : '';
-      return `<a class="an-fig" href="https://myfigurecollection.net/item/${esc(f.id)}" target="_blank" rel="noopener" title="${esc(f.title)}">${f.image ? `<img src="${esc(f.image)}" alt="" loading="lazy" />` : '<span class="ph"></span>'}<span class="t">${esc(p.name)}</span><span class="s">${esc(sub)}</span><span class="m">${esc(meta)}</span>${price}</a>`;
+      return `<a class="an-fig" href="https://myfigurecollection.net/item/${esc(f.id)}" target="_blank" rel="noopener" title="${esc(f.title)}">${f.image ? `<img src="${safeUrl(f.image)}" alt="" loading="lazy" />` : '<span class="ph"></span>'}<span class="t">${esc(p.name)}</span><span class="s">${esc(sub)}</span><span class="m">${esc(meta)}</span>${price}</a>`;
     };
     const sum = (list, key = 'retail') => { let total = 0, n = 0; for (const f of list) { const m = f[key], v = m ? (m.currency === cur ? m.amount : conv(m)) : null; if (v != null) { total += v; n++; } } return n ? { total, n } : null; };
     const section = (label, list, cls = '') => { const t = sum(list); return `<h4 class="an-fhead ${cls}">${esc(label)}<span class="n">${list.length}</span>${t ? `<span class="v">${esc(cash(t.total, cur))}</span>` : ''}</h4>${list.map(cardOf).join('')}`; };
@@ -368,7 +368,7 @@
     const kv = [['Format', m.format?.replace('_', ' ')], ['Episodes', m.episodes ? `${m.episodes}${m.duration ? ` × ${m.duration} min` : ''}` : m.duration ? `${m.duration} min` : ''], ['Season', m.season], ['Studio', m.studio], ['Score', m.score ? `${m.score}%` : ''], ['Status', m.mediaStatus?.replace('_', ' ').toLowerCase()], ['Original title', m.native && m.native !== m.title ? m.native : m.romaji !== m.title ? m.romaji : '']].filter(([, v]) => v);
     const rel = (m.relations || []).slice(0, 6);
     card.innerHTML = `<button class="icon close" id="animeDetailClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
-      <div class="hd"><img src="${esc(m.coverLarge || m.cover)}" alt="" /><div class="i"><h3>${esc(m.title)}</h3><div class="sub">${airing}</div>
+      <div class="hd"><img src="${safeUrl(m.coverLarge || m.cover)}" alt="" /><div class="i"><h3>${esc(m.title)}</h3><div class="sub">${airing}</div>
         <div class="tags">${(m.genres || []).map((g) => `<span>${esc(g)}</span>`).join('')}</div></div></div>
       <div class="bd">
         <div class="kv">${kv.map(([k, v]) => `<b>${k}</b><span>${esc(v)}</span>`).join('')}</div>
@@ -379,7 +379,7 @@
             ${mine ? stepper({ ...m, progress: mine.progress }) : ''}
             ${it.airingAt && it.airingAt < Date.now() / 1000 && (!mine || mine.progress < it.episode) ? `<button class="btn sm" id="animeWatched" ${state.busy.has(m.id) ? 'disabled' : ''}>Watched ep ${it.episode}</button>` : ''}` : state.account?.configured ? `<a class="btn sm" href="/auth/anilist">Connect AniList to track this</a>` : ''}
           <button class="btn sm" id="animeAnimdl" style="margin-left:auto" title="Watch episode ${mine?.progress > 0 && (!m.episodes || mine.progress < m.episodes) ? mine.progress + 1 : 1} with AnimDL">Watch · AnimDL ↗</button>
-          <a class="btn sm" href="${esc(m.url)}" target="_blank" rel="noopener">AniList ↗</a>${m.mal ? `<a class="btn sm" href="https://myanimelist.net/anime/${m.mal}" target="_blank" rel="noopener">MAL ↗</a>` : ''}
+          <a class="btn sm" href="${safeUrl(m.url)}" target="_blank" rel="noopener">AniList ↗</a>${m.mal ? `<a class="btn sm" href="https://myanimelist.net/anime/${m.mal}" target="_blank" rel="noopener">MAL ↗</a>` : ''}
         </div>
       </div>`;
     $('#animeDetailClose').onclick = closeDetail;
@@ -440,7 +440,7 @@
       if (seq !== dropSeq) return;
       dropResults = j.results || [];
       if (j.error) { drop.innerHTML = `<div class="an-drop-note">${esc(j.error)}</div>`; return; }
-      drop.innerHTML = dropResults.length ? dropResults.map((m) => { const e = state.mine.get(m.id); return `<div class="an-hit" data-id="${m.id}" style="--c:${esc(e && STATUS[e.status] ? STATUS[e.status][1] : '')}"><img src="${esc(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m">${[m.format?.replace('_', ' '), m.season, m.episodes ? `${m.episodes} ep` : '', m.score ? `★ ${m.score}` : ''].filter(Boolean).map(esc).join(' · ')}${e && STATUS[e.status] ? `<span class="st">${STATUS[e.status][0]}</span>` : ''}</div></div></div>`; }).join('')
+      drop.innerHTML = dropResults.length ? dropResults.map((m) => { const e = state.mine.get(m.id); return `<div class="an-hit" data-id="${m.id}" style="--c:${esc(e && STATUS[e.status] ? STATUS[e.status][1] : '')}"><img src="${safeUrl(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m">${[m.format?.replace('_', ' '), m.season, m.episodes ? `${m.episodes} ep` : '', m.score ? `★ ${m.score}` : ''].filter(Boolean).map(esc).join(' · ')}${e && STATUS[e.status] ? `<span class="st">${STATUS[e.status][0]}</span>` : ''}</div></div></div>`; }).join('')
         : '<div class="an-drop-note">No anime by that name.</div>';
     } catch (err) { if (seq === dropSeq) drop.innerHTML = `<div class="an-drop-note">Search failed: ${esc(err.message)}</div>`; }
   }

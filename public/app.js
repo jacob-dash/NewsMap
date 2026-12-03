@@ -320,11 +320,11 @@
 
   function popupHtml(ev) {
     const srcs = ev.sources.slice().sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 8)
-      .map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener"${s.titleEn ? ` title="${esc(s.title)}"` : ''}>${s.kind ? `<i class="src-kind ${s.kind}">${s.kind === 'state-media' ? 'state' : s.kind}</i> ` : ''}${esc(s.name)} · ${esc(s.titleEn || s.title)}</a>`).join('');
+      .map((s) => `<a href="${safeUrl(s.url)}" target="_blank" rel="noopener"${s.titleEn ? ` title="${esc(s.title)}"` : ''}>${s.kind ? `<i class="src-kind ${s.kind}">${s.kind === 'state-media' ? 'state' : s.kind}</i> ` : ''}${esc(s.name)} · ${esc(s.titleEn || s.title)}</a>`).join('');
     const upds = ev.updates.slice(-4).reverse().map((u) => `<div class="upd"><span class="t">${ago(u.ts)} · ${esc(u.source)}</span><br>${esc(u.headline)}</div>`).join('');
     // Live traffic near the event (traffic.js fills this in asynchronously and re-renders the popup when ready).
     const tnow = ev.precision !== 'global' && window.NewsMap?.trafficNow ? window.NewsMap.trafficNow(ev.lat, ev.lon, () => { const m = state.markers.get(ev.id); if (m?.isPopupOpen()) m.setPopupContent(popupHtml(state.events.get(ev.id) || ev)); }) : '';
-    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div>${ev.followsUp ? `<div class="meta">Follow-up to: ${esc(ev.followsUp.headline || 'an earlier story')}</div>` : ''}<p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
+    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.partial || ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div>${ev.followsUp ? `<div class="meta">Follow-up to: ${esc(ev.followsUp.headline || 'an earlier story')}</div>` : ''}<p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
   }
   // Shareable link: /e/<id> opens the map on that event (served with title tags for link previews).
   const shareUrl = (id) => `${location.origin}/e/${encodeURIComponent(id)}`;
@@ -388,7 +388,7 @@
     const n = ev.sourceCount || 1;
     const kinds = new Set(ev.sources.map((s) => s.kind).filter(Boolean));
     const official = kinds.has('government') || kinds.has('military') ? `<span class="badge official" title="${esc([...new Set(ev.sources.filter((s) => s.kind && s.kind !== 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">official</span>` : kinds.has('state-media') ? `<span class="badge state" title="${esc([...new Set(ev.sources.filter((s) => s.kind === 'state-media').map((s) => `${s.name} (${s.country || ''})`))].join(', '))}">state media</span>` : '';
-    return `<div class="h">${esc(ev.headline)}</div><div class="m"><span class="cat"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category] || ev.category)}</span><span class="sevpips">${pips}</span><span>${ago(ev.lastUpdate)}</span><span class="dotsep">·</span><span>${esc(placeStr(ev))}</span><span class="dotsep">·</span><span>${n} source${n === 1 ? '' : 's'}</span>${badge}${official}${nopin}${archived}</div><div class="s">${esc(ev.summary || '')}${ev.sources[0] ? ` <a href="${esc(ev.sources[0].url)}" target="_blank" rel="noopener">${esc(ev.sources[0].name)} ↗</a>` : ''}</div>`;
+    return `<div class="h">${esc(ev.headline)}</div><div class="m"><span class="cat"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category] || ev.category)}</span><span class="sevpips">${pips}</span><span>${ago(ev.lastUpdate)}</span><span class="dotsep">·</span><span>${esc(placeStr(ev))}</span><span class="dotsep">·</span><span>${n} source${n === 1 ? '' : 's'}</span>${badge}${official}${nopin}${archived}</div><div class="s">${esc(ev.summary || '')}${ev.sources[0] ? ` <a href="${safeUrl(ev.sources[0].url)}" target="_blank" rel="noopener">${esc(ev.sources[0].name)} ↗</a>` : ''}</div>`;
   }
 
   // While the user is scrolled down, brand-new events are held back (counted in the "N new" pill) so the list
@@ -514,10 +514,11 @@
   let gatewayCheck = 0;
   async function gatewayBlocked() {
     if (Date.now() - gatewayCheck < 15_000) return; gatewayCheck = Date.now();
-    try { const r = await fetch('/api/health', { cache: 'no-store' }); const j = await r.json(); if (typeof j.uptimeSec === 'number') reloadOnce(); } catch { /* server down: keep retrying quietly */ }
+    try { const r = await fetch('/api/health', { cache: 'no-store' }); const j = await r.json(); if (typeof j.ok === 'boolean') reloadOnce(); } catch { /* server down: keep retrying quietly */ }
   }
   async function getJSON(url) {
-    const r = await fetch(url, { cache: 'no-store' });
+    // no-cache, not no-store: the browser revalidates, so an unchanged event list comes back as a 304 with no body.
+    const r = await fetch(url, { cache: 'no-cache' });
     if (/text\/html/i.test(r.headers.get('content-type') || '')) { gatewayBlocked(); throw new Error('not JSON'); }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
@@ -614,8 +615,8 @@
     // The top bar only speaks up when triage is degraded; normal operation is silent.
     const warn = $('#aiWarn');
     if (s.triage.mode === 'claude') warn.classList.add('hidden');
-    else if (s.triage.mode === 'backoff') { warn.textContent = `AI paused · ${s.triage.label || 'API error'}`; warn.title = `${s.triage.reason}. Pins are placed by keywords meanwhile.`; warn.classList.remove('hidden'); }
-    else { warn.textContent = s.hasKey ? 'AI key rejected' : 'AI off · keyword mode'; warn.title = `${s.triage.reason}. Set OMNIROUTE_API_KEY in .env and restart.`; warn.classList.remove('hidden'); }
+    else if (s.triage.mode === 'backoff') { warn.textContent = `AI paused · ${s.triage.label || 'API error'}`; warn.title = 'Pins are placed by keywords meanwhile.'; warn.classList.remove('hidden'); }
+    else { warn.textContent = 'AI off · keyword mode'; warn.title = 'Pins are placed by keywords until the AI service is back. The admin page says why.'; warn.classList.remove('hidden'); }
   }
 
   // ---- Controls ----
@@ -653,6 +654,9 @@
 
   // ---- Helpers ----
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  // For an href or src filled from third-party data (feeds, AniList, Wikidata): only http(s) addresses, escaped for an
+  // attribute. Anything else (javascript:, data:, vbscript:) becomes "#", even where the CSP would block it.
+  function safeUrl(s) { try { const u = new URL(String(s ?? ''), location.href); return /^https?:$/.test(u.protocol) ? esc(u.href) : '#'; } catch { return '#'; } }
   function ago(iso) { const d = (Date.now() - Date.parse(iso)) / 1000; if (d < 60) return 'just now'; if (d < 3600) return `${Math.floor(d / 60)}m ago`; if (d < 86400) return `${Math.floor(d / 3600)}h ago`; return `${Math.floor(d / 86400)}d ago`; }
   function fmt(n) { n = Number(n || 0); return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n); }
   function placeStr(ev) { const parts = [ev.place, ev.country && ev.country !== ev.place ? ev.country : '']; const s = parts.filter(Boolean).join(', '); return s || (ev.precision === 'global' ? 'Global' : 'Location unknown'); }
@@ -748,7 +752,7 @@
       const time = `<time title="${esc(when(r.ts))}">${esc(new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</time>`;
       if (r.upd) return `${head}<div class="tl-row upd">${time}<div><b>${esc(r.upd.headline)}</b>${r.upd.summary ? `<p>${esc(r.upd.summary)}</p>` : ''}<span class="by">update · ${esc(r.upd.source || '')}</span></div></div>`;
       const title = esc(r.src.titleEn || r.src.title || r.src.name);
-      return `${head}<div class="tl-row">${time}<div>${r.src.url ? `<a href="${esc(r.src.url)}" target="_blank" rel="noopener">${title}</a>` : `<span>${title}</span>`}<span class="by">${r.src.kind ? `${esc(r.src.kind === 'state-media' ? 'state media' : r.src.kind)} · ` : ''}${esc(r.src.name)}</span></div></div>`;
+      return `${head}<div class="tl-row">${time}<div>${r.src.url ? `<a href="${safeUrl(r.src.url)}" target="_blank" rel="noopener">${title}</a>` : `<span>${title}</span>`}<span class="by">${r.src.kind ? `${esc(r.src.kind === 'state-media' ? 'state media' : r.src.kind)} · ` : ''}${esc(r.src.name)}</span></div></div>`;
     }).join('');
     storyCard.style.setProperty('--c', color(ev.category));
     storyCard.innerHTML = `<button class="icon close" id="storyClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
@@ -763,5 +767,5 @@
 
   loadEvents().catch((e) => { console.error(e); resync(); }).then(connect).then(openLinked);
   // Small surface for add-on modules (traffic.js).
-  window.NewsMap = { map, $, esc, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
+  window.NewsMap = { map, $, esc, safeUrl, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
 })();

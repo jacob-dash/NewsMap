@@ -7,6 +7,7 @@ Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Sup
 while ($true) {
   $newsChild = $null
   $newsGateway = $null
+  $newsEdge = $null
   try {
     $newsConfig = (& $NodePath scripts/runtime-config.mjs | ConvertFrom-Json)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot load runtime configuration.' }
@@ -21,7 +22,7 @@ while ($true) {
     $newsAnubis = Join-Path $newsRoot 'data/tools/anubis/v1.28.2/anubis-1.28.2-windows-amd64/bin/anubis.exe'
     if ($newsConfig.anubis -and !(Test-Path -LiteralPath $newsAnubis)) { throw 'Anubis is required but missing. Run scripts/install-anubis.ps1.' }
     # Every run writes new log files; keep the last 14 days and never more than the newest 40.
-    $newsLogs = @(Get-ChildItem -LiteralPath 'data' -File | Where-Object { $_.Name -match '^(server|anubis)-\d{8}-\d{6}-[0-9a-f]{8}(-error)?\.log$' } | Sort-Object LastWriteTime -Descending)
+    $newsLogs = @(Get-ChildItem -LiteralPath 'data' -File | Where-Object { $_.Name -match '^(server|anubis|edge)-\d{8}-\d{6}-[0-9a-f]{8}(-error)?\.log$' } | Sort-Object LastWriteTime -Descending)
     $newsCut = (Get-Date).AddDays(-14)
     for ($i = 0; $i -lt $newsLogs.Count; $i++) { if ($i -ge 40 -or $newsLogs[$i].LastWriteTime -lt $newsCut) { Remove-Item -LiteralPath $newsLogs[$i].FullName -Force -ErrorAction SilentlyContinue } }
     # Use a new filename per run: legacy launchers/OneDrive can hold server.log open.
@@ -34,17 +35,25 @@ while ($true) {
         if ($newsChild.HasExited -or (Get-Date) -gt $newsReadyUntil) { throw 'Backend did not start in time.' }
         Start-Sleep -Seconds 1
       }
-      $env:BIND = "127.0.0.1:$($newsConfig.publicPort)"
+      # Anubis listens on its own loopback port; the public port belongs to the edge (server/edge.js, started below),
+      # which hands every request to Anubis with the real client address in X-Real-IP.
+      $env:BIND = "127.0.0.1:$($newsConfig.anubisPort)"
       $env:TARGET = "http://127.0.0.1:$($newsConfig.port)"
       # No TARGET_HOST: the browser's own Host reaches the backend, which accepts only this site's names. Rewriting it
       # to one fixed name would let a DNS-rebinding page through the backend's host check.
       Remove-Item Env:TARGET_HOST -ErrorAction SilentlyContinue
-      $env:USE_REMOTE_ADDRESS = 'true'
+      # The client address comes from the edge's X-Real-IP. USE_REMOTE_ADDRESS would replace it with 127.0.0.1 (the
+      # edge's own connection), and CUSTOM_REAL_IP_HEADER would leave it empty for a browser on this PC.
+      Remove-Item Env:USE_REMOTE_ADDRESS, Env:CUSTOM_REAL_IP_HEADER -ErrorAction SilentlyContinue
+      # A pass is valid only for the name and the client it was earned on (the edge sets this header to "host|client").
+      $env:JWT_RESTRICTION_HEADER = 'X-NewsMap-Pass-Scope'
       $env:COOKIE_SECURE = "$($newsConfig.secure)".ToLowerInvariant()
       $env:COOKIE_HTTP_ONLY = 'true'
       # Partitioned cookies require Secure, which is incompatible with local HTTP.
       $env:COOKIE_PARTITIONED = 'false'
-      $env:COOKIE_SAME_SITE_MODE = 'Lax'
+      # COOKIE_SAME_SITE is the name Anubis reads (an earlier COOKIE_SAME_SITE_MODE was ignored, leaving SameSite=None).
+      Remove-Item Env:COOKIE_SAME_SITE_MODE -ErrorAction SilentlyContinue
+      $env:COOKIE_SAME_SITE = 'Lax'
       $env:COOKIE_PREFIX = 'newsmap-anubis'
       # Hosts the browser check may return to: PUBLIC_URL, its loopback twin, and PUBLIC_HOSTS (a tunnel name).
       $env:REDIRECT_DOMAINS = $newsConfig.redirectDomains
@@ -62,11 +71,15 @@ while ($true) {
       $env:METRICS_BIND = '127.0.0.1:9090'
       $newsGateway = Start-Process -FilePath $newsAnubis -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/anubis-$newsRun.log" -RedirectStandardError "data/anubis-$newsRun-error.log" -PassThru
       Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started Anubis PID $($newsGateway.Id)."
-      while (!$newsChild.HasExited -and !$newsGateway.HasExited) { Start-Sleep -Seconds 2 }
+      $env:EDGE_BIND = "127.0.0.1:$($newsConfig.publicPort)"
+      $env:EDGE_TARGET = "http://127.0.0.1:$($newsConfig.anubisPort)"
+      $newsEdge = Start-Process -FilePath $NodePath -ArgumentList 'server/edge.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/edge-$newsRun.log" -RedirectStandardError "data/edge-$newsRun-error.log" -PassThru
+      Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started edge PID $($newsEdge.Id)."
+      while (!$newsChild.HasExited -and !$newsGateway.HasExited -and !$newsEdge.HasExited) { Start-Sleep -Seconds 2 }
     } else { $newsChild.WaitForExit() }
   } catch { Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Launch failed: $($_.Exception.Message)" }
   finally {
-    foreach ($newsManaged in @($newsGateway, $newsChild)) {
+    foreach ($newsManaged in @($newsEdge, $newsGateway, $newsChild)) {
       if ($null -ne $newsManaged) {
         if (!$newsManaged.HasExited) { Stop-Process -Id $newsManaged.Id -Force -ErrorAction SilentlyContinue }
         $newsManaged.Dispose()

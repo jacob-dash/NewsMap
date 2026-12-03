@@ -4,11 +4,11 @@
 param([switch]$WithNova)
 $newsRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $newsAnubisRoot = Join-Path $newsRoot 'data\tools\anubis\'
-$newsPids = @(Get-NetTCPConnection -LocalPort 3000,3001 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+$newsPids = @(Get-NetTCPConnection -LocalPort 3000,3001,3002 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
 foreach ($newsId in $newsPids) {
   $newsProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$newsId" -ErrorAction SilentlyContinue
   if (!$newsProcess) { continue }
-  $newsIsNode = $newsProcess.Name -eq 'node.exe' -and $newsProcess.CommandLine -match 'server[\\/]index\.js(?:\s|$)'
+  $newsIsNode = $newsProcess.Name -eq 'node.exe' -and $newsProcess.CommandLine -match 'server[\\/](?:index|edge)\.js(?:\s|$)'
   # The same folder can be reached by more than one path (for example through a directory junction), so the
   # gateway counts when the part of its path from data\tools\anubis\ on names a file in this copy's anubis folder.
   $newsExe = "$($newsProcess.ExecutablePath)"

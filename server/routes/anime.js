@@ -13,7 +13,8 @@ export function animeRoutes(app) {
   // Anime calendar (AniList). The week's schedule and the connected account's list; no Claude tokens involved.
   const animeErr = (res, e) => res.status(e.status && e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message });
   // The MyFigureCollection username names the owner, so it goes to signed-in pages only.
-  app.get('/api/anime/schedule', (req, res) => res.json({ ...getSchedule(), adult: config.anime.adult, mfc: isAuthed(req) ? config.mfc.user : '', account: isAuthed(req) ? accountInfo() : { connected: false, configured: true, loginRequired: true }, now: new Date().toISOString() }));
+  // The whole week's schedule is a large answer, so it has its own per-client budget.
+  app.get('/api/anime/schedule', rateLimit('anime-schedule', 30), (req, res) => res.json({ ...getSchedule(), adult: config.anime.adult, mfc: isAuthed(req) ? config.mfc.user : '', account: isAuthed(req) ? accountInfo() : { connected: false, configured: true, loginRequired: true }, now: new Date().toISOString() }));
   // A connected AniList account and screen/window titles are private, including all mutations.
   app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now', '/api/anime/stats', '/api/anime/open'], requireAuth);
   app.use('/api/anime', rateLimit('anime', 90));

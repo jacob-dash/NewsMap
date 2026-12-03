@@ -3,7 +3,7 @@
    no Claude tokens). */
 (() => {
   const NM = window.NewsMap; if (!NM || !window.L) return;
-  const { map, $, esc, ls } = NM;
+  const { map, $, esc, safeUrl, ls } = NM;
   const KINDS = {
     music: ['Music', '#d97757'],
     nightlife: ['Bars & clubs', '#c76bd1'],
@@ -74,7 +74,7 @@
       ${e.artists ? `<div class="meta">${esc(e.artists)}</div>` : ''}
       <div class="meta">${esc([e.venue, cityName(c)].filter(Boolean).join(' · '))}${e.approx ? ' <span class="dim">· approx. location</span>' : ''}</div>
       <div class="meta"><b>${esc(when(e))}</b>${e.price ? ` · ${esc(e.price)}` : ''}${e.going ? ` · ${e.going} going` : ''}${over(e) ? ' · started' : ''}</div>
-      ${e.url ? `<div class="acts"><a class="btn sm" href="${esc(e.url)}" target="_blank" rel="noopener">${link} ↗</a></div>` : ''}</div>`;
+      ${e.url ? `<div class="acts"><a class="btn sm" href="${safeUrl(e.url)}" target="_blank" rel="noopener">${link} ↗</a></div>` : ''}</div>`;
   }
   document.addEventListener('click', async (x) => {
     const zoom = x.target.closest('.hpop [data-hzoom]'), all = x.target.closest('.hpop [data-hall]');

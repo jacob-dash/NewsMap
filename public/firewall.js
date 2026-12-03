@@ -3,7 +3,7 @@
    netguard's own page, which the panel links to. */
 (() => {
   const NM = window.NewsMap; if (!NM) return;
-  const { $, esc } = NM;
+  const { $, esc, safeUrl } = NM;
   const btn = $('#fwBtn'), modal = $('#fwModal'), card = $('#fwCard'); if (!btn || !modal) return;
   let authed = false, data = null, timer = null;
 
@@ -63,7 +63,7 @@
   function paintPanel() {
     if (modal.classList.contains('hidden') || !data) return;
     const close = `<button type="button" class="an-chip an-icon close" data-act="close" aria-label="Close">${ICON.close}</button>`;
-    const link = data.page ? `<a class="btn sm" href="${esc(data.page)}" target="_blank" rel="noopener">${ICON.out}<span>Open firewall</span></a>` : '';
+    const link = data.page ? `<a class="btn sm" href="${safeUrl(data.page)}" target="_blank" rel="noopener">${ICON.out}<span>Open firewall</span></a>` : '';
     const open = card.querySelector('details.fw-repos')?.open;
     const scroll = card.querySelector('.fw-body')?.scrollTop || 0;
     const focusedSummary = document.activeElement === card.querySelector('summary');

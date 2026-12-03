@@ -53,13 +53,8 @@ body.admin { background: var(--bg); color: var(--text); }
 .security-setting h3 { margin: 0 0 7px; font-size: 13px; font-weight: 500; }
 .security-setting p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .security-badge { font-size: 10px; color: var(--ok); background: transparent; border: 1px solid var(--border); padding: 4px 8px; border-radius: 5px; }
-.admin .password-dialog { width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; box-sizing: border-box; border: 1px solid var(--border-strong); border-radius: 12px; padding: 28px; background: var(--surface); color: var(--text); box-shadow: 0 30px 100px #0009; }
-.password-dialog::backdrop { background: rgba(15, 14, 12, .78); }
 .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .dialog-heading h2 { font-size: 22px; margin: 8px 0 0; letter-spacing: -.4px; }
-.password-dialog > p { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 16px 0 24px; }
-.admin .password-dialog .password-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
-.admin .password-form input { padding: 11px 12px; border-radius: 6px; }
 .admin input:focus-visible, .admin select:focus-visible, .admin button:focus-visible, .admin a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; padding-top: 20px; border-top: 1px solid var(--border); }
 .admin .login { max-width: 420px; margin-top: 12vh; padding: 30px; border-radius: 12px; }
@@ -84,4 +79,3 @@ body.admin { background: var(--bg); color: var(--text); }
 }
 
 #closePassword { width: 28px; height: 28px; padding: 0; border-color: transparent; background: transparent; }
-.admin .password-form input { border-radius: 4px; }

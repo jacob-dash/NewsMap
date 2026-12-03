@@ -69,7 +69,7 @@ Earthquakes (USGS M5+) and disaster alerts (GDACS) arrive with coordinates and g
 git clone https://github.com/jacob-dash/NewsMap.git
 cd NewsMap
 npm install
-cp .env.example .env     # then set ANTHROPIC_API_KEY
+cp .env.example .env     # then set OMNIROUTE_API_KEY
 npm start
 ```
 
@@ -205,7 +205,7 @@ NewsMap can send every model call through a local [OmniRoute](https://github.com
    STAGE1_MODEL=newsmap-screen
    DESK_MODEL_WIDE=newsmap-screen
    ```
-   Restart with `npm run restart`. While `OMNIROUTE_API_KEY` is set, `ANTHROPIC_API_KEY` is not used, so it can stay in `.env` for other tools. Comment out `OMNIROUTE_API_KEY` to go back to Claude.
+   Restart with `npm run restart`. `ANTHROPIC_API_KEY` is never used unless `NEWSMAP_ANTHROPIC_API=true` is also set, so it can stay in `.env` for other tools. The geo check runs on the Claude plan through the Claude Code CLI (`server/claudecli.js`).
 
 **What changes on the gateway path** (all in `server/llm.js`)
 
@@ -268,12 +268,12 @@ Add your own feeds in `data/extra_sources.json`:
 
 Admin pages, account connections and personal data are behind sign-in:
 
-- Password stored as a salted scrypt hash, or Google/GitHub OAuth
-- Single-use image CAPTCHA and per-IP and aggregate rate limits on sign-in
-- HttpOnly, SameSite cookies; session revocation on password change
+- GitHub sign-in only, for the account ids in `ADMIN_GITHUB_IDS`; no password
+- Rate limits on sign-in
+- HttpOnly, SameSite cookies; sign-out revokes the session server-side
 - Strict CSP, CSRF protection, Host header validation and no stack traces in responses
 
-Generate a password hash with `node scripts/hash-password.mjs`. Never expose the server publicly without setting `PUBLIC_URL` and, behind a proxy, `TRUST_PROXY`.
+Never expose the server publicly without setting `PUBLIC_URL` and, behind a proxy, `TRUST_PROXY`.
 
 ---
 
@@ -327,7 +327,7 @@ All settings live in `.env`. See [`.env.example`](.env.example) for the full ann
 
 | Variable | Purpose |
 |---|---|
-| `ANTHROPIC_API_KEY` | Enables Claude triage (or use OmniRoute below) |
+| `ANTHROPIC_API_KEY` | Direct Claude API triage, only together with `NEWSMAP_ANTHROPIC_API=true` (bills the API; OmniRoute is the default) |
 | `OMNIROUTE_API_KEY` / `OMNIROUTE_BASE_URL` | Route model calls through a local OmniRoute gateway instead (see [Routing through OmniRoute](#routing-through-omniroute-free-models)) |
 | `TRIAGE_MODEL` / `STAGE1_MODEL` | Models for the desk and the screening stage |
 | `MIN_SCORE` | Newsworthiness threshold for the map (0–100) |

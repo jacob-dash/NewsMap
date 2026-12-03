@@ -615,7 +615,7 @@
     const warn = $('#aiWarn');
     if (s.triage.mode === 'claude') warn.classList.add('hidden');
     else if (s.triage.mode === 'backoff') { warn.textContent = `AI paused · ${s.triage.label || 'API error'}`; warn.title = `${s.triage.reason}. Pins are placed by keywords meanwhile.`; warn.classList.remove('hidden'); }
-    else { warn.textContent = s.hasKey ? 'AI key rejected' : 'AI off · keyword mode'; warn.title = `${s.triage.reason}. Set ANTHROPIC_API_KEY in .env and restart.`; warn.classList.remove('hidden'); }
+    else { warn.textContent = s.hasKey ? 'AI key rejected' : 'AI off · keyword mode'; warn.title = `${s.triage.reason}. Set OMNIROUTE_API_KEY in .env and restart.`; warn.classList.remove('hidden'); }
   }
 
   // ---- Controls ----

@@ -14,8 +14,9 @@ import { resumeTranslate } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
-import { requireAuth, login, logout, me, oauthStart, oauthCallback, migratePassword, changePassword } from './auth.js';
-import { securityHeaders, sameOrigin, rateLimit, allowAttempt, captcha } from './security.js';
+import { requireAuth, logout, me, oauthStart, oauthCallback, prepareAuth } from './auth.js';
+import { ensureNotesKey } from './notes-key.js';
+import { securityHeaders, sameOrigin, rateLimit, allowAttempt } from './security.js';
 import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
 import { startWatch } from './watch.js';
@@ -28,7 +29,7 @@ import { startDigest } from './digest.js';
 import { startFigures, figuresStatus } from './figures.js';
 import { startVault, vaultStatus } from './vault.js';
 import { startNetguard, netguardStatus } from './netguard.js';
-import { vaultRoutes } from './routes/vault.js';
+import { vaultRoutes, vaultHostGate } from './routes/vault.js';
 import { startDesktop, desktopStatus } from './desktop.js';
 import { desktopRoutes } from './routes/desktop.js';
 import { startContext, contextStatus } from './context.js';
@@ -44,7 +45,8 @@ import { clients, broadcast, openStream, pingAll, wire } from './stream.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-await migratePassword();
+await prepareAuth();
+ensureNotesKey();
 app.disable('x-powered-by');
 // Trust forwarding headers only from an explicitly configured proxy network.
 if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY.split(',').map((s) => s.trim()));
@@ -52,6 +54,8 @@ app.use(securityHeaders, sameOrigin);
 app.use('/api', rateLimit('api', 300));
 app.use('/api/archive', rateLimit('archive', 20));
 app.use(express.json({ limit: '256kb' }));
+// The vault's own public name (VAULT_HOST) answers before anything of NewsMap can.
+vaultHostGate(app);
 app.use(express.static(path.join(here, '..', 'public'), { etag: false, maxAge: 0 }));
 // Admin page (pipeline, models, traffic, elections, sources). The page is static; everything it shows comes from
 // login-protected endpoints.
@@ -96,18 +100,15 @@ app.get('/api/archive', async (req, res) => {
     res.json({ events, now: new Date().toISOString() });
   } catch (e) { res.status(e.status === 503 ? 503 : 500).json({ error: e.status === 503 ? e.message : 'The archive could not be searched' }); }
 });
-app.get('/api/captcha', rateLimit('captcha', 15), captcha);
-app.post('/api/login', rateLimit('login', 10, 10 * 60_000), login);
 app.post('/api/logout', logout);
 app.get('/api/me', me);
-app.post('/api/admin/password', requireAuth, changePassword);
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
 // Rendering benchmark results from public/perf.js (open /?perf=1 in the browser under test).
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { fs.promises.writeFile(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
 animeRoutes(app); // before /auth/:provider, which would otherwise claim /auth/anilist
 clipboardRoutes(app);
-// OAuth2: /auth/google?next=/admin -> provider -> /auth/google/callback -> session cookie -> next
+// GitHub sign-in: /auth/github?next=/admin -> GitHub -> /auth/github/callback -> session cookie -> next
 app.get('/auth/:provider', rateLimit('oauth', 20), oauthStart);
 app.get('/auth/:provider/callback', rateLimit('oauth-callback', 20), oauthCallback);
 

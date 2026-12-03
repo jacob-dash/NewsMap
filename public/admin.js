@@ -9,14 +9,13 @@
 
   let status = null, sources = null, srcQuery = '', srcFilter = 'all', timers = [], auth = null, srcDirty = true;
   const body = $('#adminBody'), loginBox = $('#login');
-  const loginCaptcha = window.NewsCaptcha($('#loginForm'));
   const views = {
     overview: ['Overview', 'Monitor the news pipeline and connected services.'],
     models: ['AI models', 'Model assignments and processing activity.'],
     integrations: ['Integrations', 'Connection health across your data services.'],
     usage: ['Usage & costs', 'Token consumption and estimated API spend.'],
     sources: ['Sources', 'Manage feeds, review health and retry failed requests.'],
-    security: ['Security', 'Manage administrator access and sign-in protection.'],
+    security: ['Security', 'Administrator access and sign-in protection.'],
   };
   let activeView = Object.hasOwn(views, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
   function applyView() {
@@ -34,49 +33,19 @@
     }
   }
   $('#adminNav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { activeView = b.dataset.view; history.replaceState(null, '', `#${activeView}`); applyView(); } };
-  function openPassword() { $('#passwordForm').reset(); $('#passwordResult').textContent = ''; $('#adminSecurity').showModal(); $('#currentPassword').focus(); }
-  $('#securityLink').onclick = openPassword; $('#openPassword').onclick = openPassword;
-  $('#closePassword').onclick = $('#cancelPassword').onclick = () => $('#adminSecurity').close();
-  $('#adminSecurity').addEventListener('close', () => { $('#passwordForm').reset(); });
-  $('#adminSecurity').addEventListener('click', (e) => { if (e.target === e.currentTarget) { const r = e.currentTarget.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) e.currentTarget.close(); } });
-  $('#passwordForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const result = $('#passwordResult'), button = e.target.querySelector('[type=submit]');
-    if ($('#newPassword').value !== $('#confirmPassword').value) { result.textContent = 'New passwords do not match.'; return; }
-    button.disabled = true; result.textContent = '';
-    try {
-      const r = await fetch('/api/admin/password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentPassword: $('#currentPassword').value, newPassword: $('#newPassword').value }) });
-      const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Password change failed');
-      e.target.reset(); result.textContent = 'Password changed. Other sessions have been signed out.';
-      auth = await me();
-    } catch (err) { result.textContent = err.message; }
-    finally { button.disabled = false; }
-  };
-
   // ---- Auth ----
   const OAUTH_ICON = {
-    google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.4z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.4 14a6 6 0 0 1 0-3.9V7.5H3.1a10 10 0 0 0 0 9z"/><path fill="#EA4335" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5L6.4 10C7.2 7.8 9.4 6 12 6z"/></svg>',
     github: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8a10.2 10.2 0 0 0-3.2 19.9c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.6 1 1.6 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.3-.3-4.7-1.1-4.7-5a4 4 0 0 1 1-2.8c-.1-.2-.5-1.3.1-2.7 0 0 .9-.3 2.8 1a9.7 9.7 0 0 1 5.2 0c1.9-1.3 2.8-1 2.8-1 .6 1.4.2 2.5.1 2.7a4 4 0 0 1 1 2.8c0 3.9-2.4 4.7-4.7 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8z"/></svg>',
   };
-  async function me() { try { return await (await fetch('/api/me')).json(); } catch { return { enabled: false, authed: false, providers: [], password: false }; } }
+  async function me() { try { return await (await fetch('/api/me')).json(); } catch { return { enabled: false, authed: false, providers: [] }; } }
   function showLogin(note) {
-    $('#adminSecurity').close(); $('#adminWorkspace').classList.add('hidden');
-    $('#securityLink').classList.add('hidden'); $('#passwordForm').reset();
-    if (auth?.password) loginCaptcha.ensure();
+    $('#adminWorkspace').classList.add('hidden');
     loginBox.classList.remove('hidden'); body.innerHTML = ''; $('#logout').classList.add('hidden'); $('#adminUser').classList.add('hidden');
     const err = $('#loginErr'); if (note) { err.textContent = note; err.classList.remove('hidden'); } else err.classList.add('hidden');
     const prov = auth?.providers || [];
-    $('#loginOauth').innerHTML = prov.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent('/admin')}">${OAUTH_ICON[p] || ''}<span>Continue with ${p === 'google' ? 'Google' : 'GitHub'}</span></a>`).join('');
-    $('#loginForm').classList.toggle('hidden', !auth?.password);
-    $('#loginOr').classList.toggle('hidden', !(prov.length && auth?.password));
-    $('#loginIntro').innerHTML = auth?.local === false ? 'Sign-in is only available from the local network.' : auth?.enabled ? 'NewsMap admin' : 'Nothing is configured yet. Set <code>ADMIN_PASSWORD_HASH</code>, or an OAuth client plus <code>ADMIN_USERS</code>, in <code>.env</code> and restart.';
-    if (auth?.password) $('#loginPw').focus();
+    $('#loginOauth').innerHTML = prov.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent('/admin')}">${OAUTH_ICON[p] || ''}<span>Continue with GitHub</span></a>`).join('');
+    $('#loginIntro').innerHTML = auth?.local === false ? 'Sign-in is only available from the local network.' : auth?.enabled ? 'NewsMap admin' : 'GitHub sign-in is not configured yet. Set <code>OAUTH_GITHUB_CLIENT_ID</code>, its secret and <code>ADMIN_GITHUB_IDS</code> in <code>.env</code> and restart.';
   }
-  $('#loginForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#loginPw').value, ...loginCaptcha.value() }) });
-    if (r.ok) { $('#loginPw').value = ''; auth = await me(); start(); } else { const j = await r.json().catch(() => ({})); await loginCaptcha.refresh(); showLogin(j.error || 'Login failed'); }
-  };
   $('#logout').onclick = async () => {
     try {
       const r = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -101,8 +70,6 @@
     if (to && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') && to.origin === location.origin && to.pathname.startsWith('/vault/')) { location.replace(to.pathname + to.search + to.hash); return; }
     if (status === null) fetch('/api/status').then((r) => r.json()).then((s) => $('#vaultLink')?.classList.toggle('hidden', !s.vault?.enabled)).catch(() => {});
     $('#adminWorkspace').classList.remove('hidden');
-    $('#securityLink').classList.remove('hidden');
-    $('#currentPassword').required = Boolean(auth?.password);
     loginBox.classList.add('hidden'); $('#logout').classList.remove('hidden'); stop(); loadStatus(); loadSources();
     const u = $('#adminUser'); if (auth?.user) { u.textContent = `${auth.user.name} · ${auth.user.via}`; u.classList.remove('hidden'); }
     // The status read is the heaviest the server answers; a hidden admin tab does not ask for it every five seconds.

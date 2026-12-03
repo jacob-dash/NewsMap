@@ -356,5 +356,21 @@ function build(list) {
 
 // Same shape as RULES in heuristic.js: [category, weight, regex].
 const WEIGHT = { conflict: 5, terror: 5, disaster: 4, accident: 4, unrest: 4, politics: 3, security: 3, crime: 2, health: 3, economy: 2 };
-export const INTL_RULES = Object.entries(STEMS).map(([cat, list]) => [cat, WEIGHT[cat], build(list)]);
+// Swedish, Norwegian, Danish and Finnish build compounds ("hotellmord", "Brattåsmorden", "dödsskjutning",
+// "regeringsbeskedet", "pääministeri"), so these stems match anywhere in a word. Without them most Nordic headlines
+// scored as "other" and never reached a model. Kept to stems long or specific enough not to fire on everything.
+const COMPOUND = {
+  terror: ['terror', 'sprängdåd', 'bombdåd', 'terrori', 'iskusk'],
+  accident: ['olycka', 'olyck', 'ulykke', 'ulykk', 'sjönk', 'sank ', 'sunket', 'forlis', 'kantr', 'urspår', 'avspor', 'flygplanskrasch', 'onnettomuu', 'törmä', 'kolari', 'tulipalo', 'räjähd', 'explosion', 'eksplosjon', 'eksplosion', 'detonation', 'sprängning'],
+  disaster: ['jordskalv', 'jordskjelv', 'jordskælv', 'översvämning', 'oversvømmels', 'flom ', 'skred', 'storm', 'orkan', 'skogsbrand', 'skogbrann', 'maanjäristy', 'tulva', 'myrsky', 'metsäpalo'],
+  crime: ['mord', 'dråp', 'drap', 'drab', 'dödsskjut', 'skjuten', 'sköts ihjäl', 'skottlossning', 'skottskad', 'knivhugg', 'knivstuk', 'knivdåd', 'dödad', 'dödade', 'drept', 'dræbt', 'häkta', 'häktad', 'gripen', 'gripna', 'anhållen', 'anhållna', 'åtalas', 'åtalad', 'döms ', 'dömd', 'dödshot', 'varetekt', 'pågrep', 'siktet', 'tiltalt', 'anholdt', 'sigtet', 'fængsl', 'murha', 'tappo', 'ammuskel', 'ammuttu', 'puukot', 'pidätet', 'vangit', 'syyte', 'kidnapp', 'gisslan', 'brandattack', 'mordbrand', 'gärningsm', 'åklagar', 'rättegång', 'aktor', 'gerningsm', 'oikeudenkäyn', 'syyttäj'],
+  politics: ['regering', 'regjering', 'statsminist', 'riksdag', 'stortinget', 'folketinget', 'althing', 'alþing', 'avgår', 'avgang', 'træder tilbage', 'misstroende', 'mistillit', 'mistillid', 'nyval', 'valresultat', 'valgresultat', 'pääminist', 'hallitu', 'eduskun', 'eroaa', 'välikysy', 'forsætsminist', 'utrikesminist', 'forsvarsminist', 'försvarsminist'],
+  security: ['försvarsmakt', 'forsvaret', 'säkerhetspolis', 'säpo', 'pst ', 'pet ', 'supo', 'spionage', 'spion', 'sabotage', 'drönare', 'droner', 'luftrum', 'ilmatila', 'puolustusvoim', 'cyberattack', 'dataangrep', 'hackerangreb', 'kyberhyökkä', 'kustbevakning'],
+  unrest: ['upplopp', 'opptøy', 'uroligheder', 'demonstration', 'demonstrasjon', 'mielenosoit', 'mellakk', 'strejk', 'streik', 'lakko'],
+};
+const buildFree = (list) => new RegExp(`(?:${list.map(esc).join('|')})`, 'iu');
+export const INTL_RULES = [
+  ...Object.entries(STEMS).map(([cat, list]) => [cat, WEIGHT[cat], build(list)]),
+  ...Object.entries(COMPOUND).map(([cat, list]) => [cat, WEIGHT[cat], buildFree(list)]),
+];
 export const INTL_BREAKING = build(BREAKING_STEMS);

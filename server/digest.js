@@ -6,17 +6,127 @@ import path from 'node:path';
 import { llmClient, llmName } from './llm.js';
 import { config, DATA_DIR } from './config.js';
 import { store } from './store.js';
-import { countryName } from './gazetteer.js';
+import { countryName, findPlaceInText } from './gazetteer.js';
 import { record as recordLedger } from './usage.js';
 
 const FILE = path.join(DATA_DIR, 'digest.json');
-const SYSTEM = `You write the morning brief for NewsMap, a live world-news map. From the EVENT DATA, write a brief a busy reader finishes in under a minute.
+// The brief is grouped here, not left to the model: small models asked to "merge the same story" still list every
+// event on its own line, so the same country turns up five times. Code sorts the events into groups (a country, or a
+// war that spans borders); the model writes exactly one bullet per group.
+const MAX_GROUPS = 12, PER_GROUP = 6;
+const SYSTEM = `You write the morning brief for NewsMap, a live world-news map. The EVENT DATA is already sorted into numbered GROUPS, most serious first. Each group is one country, one conflict, or one story reported from several countries.
+
+Write:
+1. One opening sentence on the single most important development.
+2. Then exactly one bullet per group, in the order given: as many bullets as there are groups, never more. A bullet combines everything in its group into one or two sentences, leading with the most serious event and folding the rest in ("…; separately, …", "…, while …"). Never split a group across bullets and never repeat a group.
 
 Rules:
-- Use ONLY the event data. Do not add background, dates or numbers that are not in it.
-- Open with one sentence on the single most important development. Then 5 to 7 bullets, most serious first, each one sentence: what happened and where. Merge events that are the same story.
-- Attribute claims from official or state channels ("Russia's MoD says…"). Mark single-source items as unconfirmed.
-- Plain language. Bold the place or actor that starts each bullet. No headers, no preamble, no sign-off. Under 190 words.`;
+- Use ONLY the event data. Do not add background, dates or numbers that are not in it. When reports of one incident disagree on a toll, give the range or the latest figure.
+- Start each bullet with the group's label in bold (you may shorten it, e.g. **Russia–Ukraine war**, **Gaza**).
+- Attribute claims from official or state channels ("Russia's MoD says…"). Mark items backed by a single source as unconfirmed.
+- Plain language. No headers, no preamble, no sign-off. Under 350 words.`;
+
+// Wars and standing crises that cross borders. Their conflict and security news is one story whichever side's soil it
+// lands on. A neighbour drawn in (Poland, Saudi Arabia) keeps its other news (an election, a mine collapse) separate.
+const THEATRES = [
+  // `core` countries bring all their news (one bullet per country, the war folded in); the rest only their war news.
+  { label: 'Russia–Ukraine war', cc: ['RU', 'UA', 'BY', 'MD', 'PL'], core: ['RU', 'UA'] },
+  { label: 'Israel–Gaza–Lebanon', cc: ['IL', 'PS', 'LB'], core: ['IL', 'PS', 'LB'] },
+  { label: 'Yemen–Saudi (Houthis)', cc: ['YE', 'SA'], core: ['YE'] },
+  { label: 'Ethiopia–Eritrea', cc: ['ET', 'ER'], core: ['ET', 'ER'] },
+  { label: 'DR Congo', cc: ['CD', 'RW'], core: ['CD'] },
+  { label: 'India–Pakistan', cc: ['IN', 'PK'], core: [], strict: true }, // only when both are named; each has plenty of its own news
+];
+const WAR_CATS = new Set(['conflict', 'security', 'terror', 'unrest']);
+// Words that turn up in every war or disaster headline, so sharing one says nothing about being the same story.
+const STOP = new Set(('about after against among amid around attack attacks before being between could during killed killing least people police report reports reported says their there these those under where which while would years '
+  + 'death deaths toll rises risen dead injured wounded strike strikes struck missile drone drones forces troops army military civilians officials minister government country region regional city capital '
+  + 'outbreak cases fire flood floods earthquake magnitude crash collapse disaster missing feared victims bodies found more over new first latest second third local state national international '
+  + 'kills claims dozens hundreds thousands residents homes rescue emergency warns urges calls announces faces global world').split(' '));
+
+// Which country an event belongs to: its own code, or the first country its text names.
+function eventCountry(e) {
+  if (e.countryCode) return e.countryCode;
+  return findPlaceInText(`${e.headline} ${e.summary || ''}`)?.country || '';
+}
+function theatreOf(e, cc) {
+  const core = THEATRES.find((t) => t.core.includes(cc));
+  if (core) return core;
+  if (!WAR_CATS.has(e.category)) return null;
+  const text = `${e.headline} ${e.summary || ''}`.toLowerCase();
+  return THEATRES.find((t) => t.cc.includes(cc) && (!t.strict || t.cc.every((c) => text.includes(countryName(c).toLowerCase())))) || null;
+}
+// Distinctive tokens for spotting one story filed under two countries: tolls and counts (not years), and longer words.
+function storyTokens(e) {
+  const t = `${e.headline} ${e.summary || ''}`.toLowerCase();
+  const nums = new Set((t.match(/\b\d[\d,.]*\b/g) || []).map((n) => n.replace(/[,.]/g, '')).filter((n) => Number(n) >= 20 && !/^(19|20)\d\d$/.test(n)));
+  const words = new Set((e.headline.toLowerCase().match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w)));
+  return { nums, words };
+}
+// The same toll plus a shared distinctive word ("224" and "migrant"). Round numbers (50, 100, 1000) are too common to
+// carry that alone, so they need two shared words.
+const sharesStory = (a, b) => {
+  const nums = [...a.nums].filter((n) => b.nums.has(n));
+  const words = [...a.words].filter((w) => b.words.has(w)).length;
+  return (nums.some((n) => Number(n) % 10 !== 0) && words >= 1) || (nums.length > 0 && words >= 2);
+};
+
+// Sort the window's events into groups and rank them. Returns at most MAX_GROUPS groups of at most PER_GROUP events.
+export function groupEvents(events) {
+  const groups = new Map();
+  for (const e of events) {
+    const cc = eventCountry(e);
+    const th = cc && theatreOf(e, cc);
+    const key = th ? `T:${th.label}` : cc ? `C:${cc}` : `E:${e.id}`;
+    if (!groups.has(key)) groups.set(key, { key, labels: [th ? th.label : cc ? countryName(cc) : e.place || 'Elsewhere'], events: [] });
+    groups.get(key).events.push(e);
+  }
+  // Join groups that carry the same story (one shipwreck reported from Senegal, Mauritania and Spain). Only small
+  // groups are folded together, and war groups never, so two crises cannot chain into one. An event with no place
+  // at all ("Ebola outbreak kills 100") joins any group that shares a distinctive word with it.
+  const list = [...groups.values()];
+  for (const g of list) g.tokens = g.events.filter((e) => e.severity >= 3).map(storyTokens);
+  const fold = (into, from) => { into.events.push(...from.events); into.tokens.push(...from.tokens); from.events = []; };
+  // Unplaced events first: each goes to the placed group it shares the most distinctive words with, if any.
+  const placed = list.filter((g) => !g.key.startsWith('E:'));
+  for (const g of list.filter((x) => x.key.startsWith('E:'))) {
+    const words = new Set(g.tokens.flatMap((t) => [...t.words]));
+    let best = null, bestN = 0;
+    for (const p of placed) {
+      const n = new Set(p.tokens.flatMap((t) => [...t.words]).filter((w) => words.has(w))).size;
+      if (n > bestN) { best = p; bestN = n; }
+    }
+    if (best) fold(best, g);
+  }
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      if (!a.events.length || !b.events.length || a.key.startsWith('T:') || b.key.startsWith('T:') || Math.min(a.events.length, b.events.length) > 3) continue;
+      if (!a.tokens.some((x) => b.tokens.some((y) => sharesStory(x, y)))) continue;
+      for (const l of b.labels) if (!a.labels.includes(l)) a.labels.push(l);
+      a.labels = a.labels.filter((l, k, all) => l !== 'Elsewhere' || all.length === 1);
+      fold(a, b);
+    }
+  }
+  const score = (g) => [Math.max(...g.events.map((e) => e.severity)), g.events.reduce((s, e) => s + e.severity, 0), g.events.reduce((s, e) => s + (e.sourceCount || 1), 0)];
+  return list.filter((g) => g.events.length)
+    .map((g) => ({ label: g.labels.length > 1 ? `${g.labels.slice(0, -1).join(', ')} and ${g.labels.at(-1)}` : g.labels[0], total: g.events.length, events: g.events.sort((a, b) => (b.severity - a.severity) || (Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate))).slice(0, PER_GROUP), score: score(g) }))
+    .sort((a, b) => (b.score[0] - a.score[0]) || (b.score[1] - a.score[1]) || (b.score[2] - a.score[2]))
+    .slice(0, MAX_GROUPS);
+}
+
+// Small models still sometimes run past the group count; keep the opening and one bullet per group. Some also drop
+// the list markers and write each bullet as a bold-led line; those become list items again.
+export function trimBullets(text, n) {
+  const lines = text.split('\n').map((l, i) => (i > 0 && /^\*\*[^*]+\*\*/.test(l.trim()) ? `- ${l.trim()}` : l)); let seen = 0;
+  const out = [];
+  for (const line of lines) {
+    if (/^\s*([-*•]|\d+[.)])\s+/.test(line)) { if (++seen > n) continue; }
+    else if (seen > n && line.trim() && /^\s{2,}/.test(line)) continue; // continuation of a dropped bullet
+    out.push(line);
+  }
+  return out.join('\n').trim();
+}
 
 let digest = null;
 try { digest = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* none yet */ }
@@ -45,13 +155,14 @@ function eventLine(e) {
   return `- ${fmtTime(e.lastUpdate)} ${e.category} sev${e.severity} ${e.status} · ${place} · ${srcs}\n  ${e.headline}${sum ? ` — ${sum}` : ''}${latest}`;
 }
 
-// The event block the brief is written from: the `limit` most severe events of the window, newest first.
-function buildContext(hours, limit) {
-  const events = store.listEvents(hours)
+// The event block the brief is written from: the `limit` most severe events of the window, sorted into groups.
+export function buildContext(hours, limit, events = store.listEvents(hours)) {
+  const top = events
     .sort((a, b) => (b.severity - a.severity) || (Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate)))
-    .slice(0, limit)
-    .sort((a, b) => Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate));
-  return { count: events.length, text: `WINDOW: last ${hours} hours · ${events.length} events (most recent first; severity 1-5; times are UTC month-day hour:minute; "N src" = source count; [tags] mark official channels)\n\nEVENT DATA:\n${events.map(eventLine).join('\n') || '(no events in this window)'}` };
+    .slice(0, limit);
+  const groups = groupEvents(top);
+  const block = groups.map((g, i) => `GROUP ${i + 1}: ${g.label}${g.total > g.events.length ? ` (${g.total} events, the ${g.events.length} most serious shown)` : ''}\n${g.events.map(eventLine).join('\n')}`).join('\n\n');
+  return { count: top.length, groups: groups.length, text: `WINDOW: last ${hours} hours · ${top.length} events in ${groups.length} groups (severity 1-5; times are UTC month-day hour:minute; "N src" = source count; [tags] mark official channels)\n\nEVENT DATA:\n${block || '(no events in this window)'}` };
 }
 
 export function getDigest() { return { enabled: config.digest.enabled && Boolean(config.apiKey), hour: config.digest.hour, digest, error: lastError }; }
@@ -66,11 +177,11 @@ export function generateDigest() {
     const msg = await client.messages.create({
       // Haiku writes this without thinking; other models think regardless, so the cap leaves room for that.
       model: config.digest.model, max_tokens: 2000, system: SYSTEM, ...(/claude-haiku/.test(config.digest.model) ? { thinking: { type: 'disabled' } } : {}),
-      messages: [{ role: 'user', content: `Current time: ${new Date().toISOString()}\n\n${ctx.text}\n\nWrite the brief.` }],
+      messages: [{ role: 'user', content: `Current time: ${new Date().toISOString()}\n\n${ctx.text}\n\nWrite the brief: the opening sentence, then exactly ${ctx.groups} bullets, one per group.` }],
     });
     const booked = recordLedger(config.digest.model, 'digest', msg.usage, 1);
     store.stats.inputTokens += msg.usage.input_tokens || 0; store.stats.outputTokens += msg.usage.output_tokens || 0;
-    const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+    const text = trimBullets(msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim(), ctx.groups);
     if (msg.stop_reason === 'refusal' || !text) throw new Error(`The model returned no brief (${msg.stop_reason})`);
     digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: config.digest.model, cost: booked.cost };
     lastError = null;

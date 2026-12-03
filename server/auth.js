@@ -13,7 +13,7 @@ import net from 'node:net';
 import { promisify } from 'node:util';
 import { config } from './config.js';
 import { persistEnv } from './settings.js';
-import { allowAttempt, verifyCaptcha } from './security.js';
+import { allowAttempt, clientKey, verifyCaptcha } from './security.js';
 import { isRevoked, revokeSession } from './session-revocations.js';
 
 const scrypt = promisify(crypto.scrypt);
@@ -116,15 +116,16 @@ export function requireAuth(req, res, next) {
 export async function login(req, res) {
   if (!localAllowed(req)) return res.status(403).json({ error: REMOTE_MSG });
   if (!passwordEnabled()) return res.status(503).json({ error: providers().length ? 'password login is off; use the sign-in buttons' : 'ADMIN_PASSWORD_HASH is not set in .env' });
-  const ip = req.ip || 'local';
+  const ip = clientKey(req.ip || 'local');
   const a = attempts.get(ip) || { n: 0, t: Date.now() };
   if (Date.now() - a.t > WINDOW_MS) { a.n = 0; a.t = Date.now(); }
   if (a.n >= MAX_ATTEMPTS) return res.status(429).json({ error: 'too many attempts, try again in 10 minutes' });
   // Bound aggregate work as well as work per address. CAPTCHA is mandatory for password sign-in.
   if (!allowAttempt('password-global', 60, 60_000)) return res.status(429).json({ error: 'Sign-in busy. Try again later.' });
   a.n++; attempts.set(ip, a);
+  // Full table: drop expired entries, then the oldest, rather than refusing everyone (password-global still caps the work).
   if (attempts.size > 5000) for (const [key, value] of attempts) if (Date.now() - value.t > WINDOW_MS) attempts.delete(key);
-  if (attempts.size > 5000) return res.status(429).json({ error: 'Sign-in busy. Try again later.' });
+  for (const key of attempts.keys()) { if (attempts.size <= 5000) break; if (key !== ip) attempts.delete(key); }
   if (!verifyCaptcha(req)) return res.status(400).json({ error: 'The piece was not in the gap, or the puzzle expired. Try the new one.' });
   const expectedHash = config.adminPasswordHash;
   if (!await checkPassword(req.body?.password) || expectedHash !== config.adminPasswordHash) return res.status(401).json({ error: 'Sign-in failed' });
@@ -133,7 +134,7 @@ export async function login(req, res) {
   return res.json({ ok: true });
 }
 export async function changePassword(req, res) {
-  if (passwordBusy || !allowAttempt(`password-change:${req.ip}`, 5, WINDOW_MS)) return res.status(429).json({ error: 'Try again later' });
+  if (passwordBusy || !allowAttempt(`password-change:${clientKey(req.ip)}`, 5, WINDOW_MS)) return res.status(429).json({ error: 'Try again later' });
   passwordBusy = true;
   try {
     const who = session(req);

@@ -391,31 +391,71 @@ a.btn.oauth svg { width: 16px; height: 16px; } a.btn.oauth.github svg { color: v
 .toast .t { color: var(--muted); font-size: 11px; margin-bottom: 2px; }
 @keyframes toastin { from { opacity: 0; transform: translateY(-6px);} to { opacity: 1; transform: none; } }
 
-/* ---------- Phones and small tablets: the feed becomes a bottom sheet (tap or swipe the handle) ---------- */
-@media (max-width: 900px) {
-  :root { --feed-w: 100%; --sheet-h: 44dvh; }
-  body.sheet-full { --sheet-h: 86dvh; }
-  body.sheet-min { --sheet-h: calc(78px + env(safe-area-inset-bottom)); }
-  html, body { height: 100dvh; }
-  #map { right: 0; bottom: var(--sheet-h); transition: bottom .3s ease; }
-  #feed { top: auto; height: var(--sheet-h); width: 100%; border-left: 0; border-top: 1px solid var(--border); border-radius: 14px 14px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.35); padding-bottom: env(safe-area-inset-bottom); transition: height .3s ease; }
-  .sheet-handle { display: flex; justify-content: center; align-items: center; height: 20px; flex: none; width: 100%; background: transparent; border: 0; padding: 0; touch-action: none; cursor: grab; }
+/* ---------- Phones and small tablets: the feed becomes a bottom sheet ----------
+   Drag the handle or the header rows; pull down on the list at its top; tap the handle to step through the heights.
+   Portrait only (and any very narrow window): a phone held sideways keeps the side panel. Keep in step with the
+   matchMedia query in app.js. */
+@media (max-width: 900px) and (orientation: portrait), (max-width: 560px) {
+  :root {
+    --feed-w: 100%;
+    --sheet-h-min: calc(76px + var(--safe-b, env(safe-area-inset-bottom)));
+    --sheet-h-peek: 46dvh;
+    --sheet-h-full: calc(100dvh - 120px - env(safe-area-inset-top));
+    --sheet-h: var(--sheet-h-peek);
+  }
+  body.sheet-full { --sheet-h: var(--sheet-h-full); }
+  body.sheet-min { --sheet-h: var(--sheet-h-min); }
+  html, body { height: 100dvh; overscroll-behavior: none; }
+  #map { right: 0; bottom: var(--sheet-h); transition: bottom .32s cubic-bezier(.2,.8,.2,1); }
+  #feed { top: auto; height: var(--sheet-h); width: 100%; border-left: 0; border-top: 1px solid var(--border); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.35); transition: height .32s cubic-bezier(.2,.8,.2,1); z-index: 950; }
+  body.sheet-dragging #feed, body.sheet-dragging #legend, body.sheet-dragging #credit, body.sheet-dragging #map { transition: none; }
+  body.sheet-dragging { user-select: none; -webkit-user-select: none; }
+  .sheet-handle { display: flex; justify-content: center; align-items: center; height: 24px; flex: none; width: 100%; background: transparent; border: 0; padding: 0; touch-action: none; cursor: grab; -webkit-tap-highlight-color: transparent; }
+  .sheet-handle i { width: 40px; height: 5px; border-radius: 3px; background: var(--border-strong); transition: background .15s, width .15s; }
+  body.sheet-dragging .sheet-handle i { background: var(--muted); width: 48px; }
+  .panel-tools, .feed-head { touch-action: none; }
   .feed-resizer { display: none; }
-  .sheet-handle i { width: 40px; height: 4px; border-radius: 2px; background: var(--border-strong); }
-  .panel-tools { flex-wrap: wrap; padding: 0 12px 8px; gap: 8px; }
-  .panel-tools .brand { order: 0; } .panel-tools .search-wrap { order: 1; flex: 1 1 50%; }
-  .panel-tools select { order: 3; } .panel-tools .sev { order: 4; flex: 1; justify-content: flex-end; }
-  #search, .panel-tools select, button.btn, button.icon { min-height: 36px; }
-  body.sheet-min .feed-head, body.sheet-min #feedList, body.sheet-min .panel-tools select, body.sheet-min .sev { display: none; }
-  .item { padding: 13px 14px 13px 18px; }
-  #legend { left: 10px; bottom: calc(var(--sheet-h) + 12px); width: min(250px, calc(100vw - 20px)); max-height: calc(100dvh - var(--sheet-h) - 72px); overflow-y: auto; transition: bottom .3s ease; }
-  .lg { padding: 6px 8px 6px 5px; }
-  #credit { left: auto; right: 12px; bottom: calc(var(--sheet-h) + 8px); transition: bottom .3s ease; }
-  .leaflet-touch .leaflet-bar a { width: 36px; height: 36px; line-height: 36px; }
-  .leaflet-bottom.leaflet-right { bottom: 0; }
-  .leaflet-popup-content { width: min(340px, calc(100vw - 72px)) !important; }
+  /* One toolbar row: mark, search, window, severity. */
+  .panel-tools { flex-wrap: nowrap; padding: 0 12px 10px; gap: 8px; border-bottom: 0; }
+  .panel-tools .search-wrap { flex: 1 1 auto; min-width: 0; order: 1; }
+  .panel-tools select { order: 2; flex: none; } .panel-tools .sev { order: 3; flex: none; gap: 5px; }
+  .sev input { width: 52px; }
+  /* 16px stops iOS zooming the page when a field takes focus. */
+  #search { font-size: 16px; min-height: 38px; padding-top: 0; padding-bottom: 0; }
+  .panel-tools select { min-height: 38px; font-size: 14px; }
+  .feed-head { padding: 6px 12px 8px 14px; min-height: 46px; }
+  .feed-head button.icon.xs { min-width: 36px; height: 34px; }
+  .place-menu .row { padding: 10px 8px; }
+  .place-menu input { font-size: 16px; }
+  body.sheet-min .feed-head, body.sheet-min #feedList, body.sheet-min #brief, body.sheet-min .panel-tools select, body.sheet-min .sev { display: none; }
+  #feedList { padding-bottom: calc(24px + var(--safe-b, env(safe-area-inset-bottom))); -webkit-overflow-scrolling: touch; }
+  .item { padding: 13px 14px 13px 18px; -webkit-tap-highlight-color: transparent; }
+  .item:hover .h { color: inherit; } .item:active { background: var(--surface-2); }
+  #legend { left: 10px; bottom: calc(var(--sheet-h) + 12px); width: min(260px, calc(100vw - 20px)); max-height: calc(100dvh - var(--sheet-h) - 24px - env(safe-area-inset-top)); overflow-y: auto; transition: bottom .32s cubic-bezier(.2,.8,.2,1); }
+  body.sheet-full #legend, body.sheet-full #credit { opacity: 0; pointer-events: none; }
+  .lg { padding: 7px 8px 7px 5px; }
+  #legendToggle { width: 32px; height: 32px; } .legend-actions .link { padding: 6px 4px; font-size: 12px; }
+  #credit { left: auto; right: 12px; bottom: calc(var(--sheet-h) + 10px); transition: bottom .32s cubic-bezier(.2,.8,.2,1); }
+  .leaflet-touch .leaflet-bar a { width: 38px; height: 38px; line-height: 38px; }
+  .leaflet-bottom.leaflet-right { bottom: 26px; }
+  .leaflet-popup-content { width: min(340px, calc(100vw - 64px)) !important; max-height: calc(100dvh - var(--sheet-h) - 96px - env(safe-area-inset-top)); overflow-y: auto; overscroll-behavior: contain; margin: 14px 14px 12px; }
+  .leaflet-popup-close-button { width: 36px !important; height: 36px !important; font-size: 22px !important; padding: 8px 8px 0 0 !important; }
+  .pop .acts .btn, .pop .acts a.btn { min-height: 34px; }
   #toast { left: 10px; right: 10px; transform: none; top: max(10px, env(safe-area-inset-top)); } .toast { max-width: none; }
   #ttip { display: none; }
+}
+/* Touch screens pinch to zoom; the +/- buttons only cover the map. */
+@media (pointer: coarse) and (max-width: 900px) { .leaflet-control-zoom { display: none; } }
+/* Tap highlights and double-tap delays off for every control. */
+button, a, select, input, .item, .lg, .an-ep, .an-card-s { touch-action: manipulation; }
+/* Phones held sideways: the side panel, narrower, and clear of the notch. */
+@media (orientation: landscape) and (max-height: 520px) {
+  :root { --feed-w: min(46vw, 380px); }
+  #feed { padding-right: env(safe-area-inset-right); }
+  #feedList { padding-bottom: calc(24px + var(--safe-b, env(safe-area-inset-bottom))); }
+  #legend { left: max(10px, env(safe-area-inset-left)); bottom: 10px; max-height: calc(100dvh - 20px); }
+  #search { font-size: 16px; }
+  .feed-resizer { display: none; }
 }
 
 /* Avoid continuously repainting decorative effects beneath a moving map. */
@@ -568,6 +608,7 @@ body.anime #toast { top: auto; bottom: 34px; }
 
 .badge.archived { color: var(--muted); border-style: dotted; }
 .pop .share { float: right; margin: -2px 0 0 8px; }
+.pop .share:first-child { margin-right: 16px; } /* clear of the popup close button */
 /* ---------- Feed tools: saved places, morning brief ---------- */
 .feed-head { position: relative; }
 .feed-acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
@@ -795,4 +836,69 @@ a.an-fig:hover, a.an-fig:hover * { text-decoration: none; }
   .sc-toolbar { flex-wrap: wrap; }
   .sc-event { grid-template-columns: 92px minmax(0, 1fr); }
   .sc-agenda { overflow: visible; padding: 20px; }
+}
+
+/* ---------- Phones: anime view, dialogs, notch and home-bar insets ---------- */
+@media (max-width: 900px) and (orientation: portrait), (max-width: 560px) {
+  .pop .share { padding: 4px 6px; margin-top: -6px; font-size: 12px; }
+  .pop .share:first-child { margin-right: 26px; }
+  /* Anime header: the mark and the tabs share the first row (the tabs scroll sideways if they must), tools below. */
+  .an-head { padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); row-gap: 8px; }
+  .brief { max-height: min(46vh, calc(var(--sheet-h) * .4)); }
+  .an-tabs { flex: 1 1 calc(100% - 50px); min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .an-tabs::-webkit-scrollbar { display: none; }
+  .an-tabs button { padding: 8px 10px 8px 9px; flex: none; }
+  #animeRandom { order: 8; } .an-search { order: 9; flex: 1 1 140px; max-width: none; } .an-tools { order: 10; margin-left: 0; flex: 0 1 auto; }
+  .an-tools { justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+  .an-tools > .an-chip, .an-chip.an-icon { min-width: 36px; min-height: 36px; }
+  .an-search input, .inline-form input, .cb-tools input, .nt-top input, .nt-bar input, #notesBody { font-size: 16px; }
+  .an-search input { min-height: 38px; }
+  .an-drop { position: fixed; left: 10px; right: 10px; top: auto; width: auto; max-width: none; margin-top: 6px; max-height: 60dvh; }
+  /* Week view: one day per swipe, with the next day peeking in. */
+  .an-cal { scroll-snap-type: x mandatory; scroll-padding-inline: 8px; overscroll-behavior-x: contain; }
+  .an-day { scroll-snap-align: start; }
+  .an-grid, .an-figs { grid-template-columns: minmax(0, 1fr); }
+  .an-acts { grid-template-columns: minmax(0, 1fr); }
+  .an-prog button { width: 34px; height: 30px; }
+  .an-foot { padding-bottom: max(4px, var(--safe-b, env(safe-area-inset-bottom))); }
+  .an-page, .an-grid { padding-bottom: calc(24px + var(--safe-b, env(safe-area-inset-bottom))); }
+  body.anime #toast { bottom: calc(34px + var(--safe-b, env(safe-area-inset-bottom))); }
+  /* Dialogs: nearly full screen, clear of the notch and the home bar, scrolling inside. */
+  .an-modal { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, var(--safe-b, env(safe-area-inset-bottom))); }
+  .an-card { max-height: 100%; border-radius: 14px; }
+  .an-card .close { width: 36px; height: 36px; }
+  .an-card.notes, .an-card.desk, .an-card.schedule { width: 100%; height: 100%; max-height: 100%; }
+  .an-card.clipboard { width: 100%; max-height: 100%; }
+  .an-card .hd { gap: 12px; padding: 14px 14px 0; }
+  .an-card .bd { padding: 12px 14px 16px; }
+  .an-card .acts .btn, .an-card .acts select { min-height: 36px; }
+  .dk-hd { flex-wrap: wrap; padding-right: 52px; } .dk-tabs { overflow-x: auto; scrollbar-width: none; } .dk-note { flex-basis: 100%; margin: 0 0 8px; }
+  .fw-hd { padding-right: 52px; flex-wrap: wrap; }
+  .tl-row { grid-template-columns: 52px 1fr; }
+}
+
+/* iPhone home-screen app with a short web view (see mobile.js): iOS fills the strip under the page with the page's
+   background, so give the page the feed sheet's colour there. The map and anime view paint their own. */
+html.ios-short-view, html.ios-short-view body { background: var(--surface); }
+/* Same case: fixed elements are placed against the full screen but the page stops --ios-gap short of it, so lift
+   everything pinned to the bottom clear of the strip iOS paints there. */
+html.ios-short-view #feed, html.ios-short-view #anime, html.ios-short-view .an-modal { bottom: var(--ios-gap, 0px); }
+html.ios-short-view #map { bottom: calc(var(--sheet-h, 0px) + var(--ios-gap, 0px)); }
+html.ios-short-view #legend { bottom: calc(var(--sheet-h, 22px) + 12px + var(--ios-gap, 0px)); }
+html.ios-short-view #credit { bottom: calc(var(--sheet-h, -2px) + 10px + var(--ios-gap, 0px)); }
+
+/* ---------- Phones: list-only mode (the toggle left of the schedule button; off by default) ----------
+   The feed fills the screen and the map is hidden; the sheet handle and its heights do not apply. */
+.list-toggle { display: none !important; }
+@media (max-width: 900px) and (orientation: portrait), (max-width: 560px) {
+  .list-toggle { display: inline-flex !important; }
+  body.list-only #feed { top: 0; height: auto; border-top: 0; border-radius: 0; box-shadow: none; padding-top: env(safe-area-inset-top); transition: none; }
+  body.list-only .sheet-handle { display: none; }
+  body.list-only .panel-tools { padding-top: 10px; }
+  body.list-only .panel-tools, body.list-only .feed-head { touch-action: auto; }
+  body.list-only #map, body.list-only #legend, body.list-only #credit { visibility: hidden; }
+  /* The minimised sheet hides these; in list-only mode they always show. */
+  body.list-only.sheet-min .feed-head, body.list-only.sheet-min .sev { display: flex; }
+  body.list-only.sheet-min #feedList, body.list-only.sheet-min .panel-tools select, body.list-only.sheet-min #brief:not(.hidden) { display: block; }
+  body.list-only .item.active .s { margin-bottom: 2px; }
 }

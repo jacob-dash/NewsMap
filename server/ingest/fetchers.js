@@ -31,11 +31,15 @@ const looseParser = new Parser({ xml2js: { strict: false, normalizeTags: true },
 // Fetch the feed text ourselves so we can repair the sloppy XML many outlets publish before parsing.
 // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
 // pin: the address assertPublicUrl checked, so curl connects to exactly that one and does not look the name up again.
+// curl parses URLs differently from Node (a backslash before "@" makes curl connect to the host after it, while Node
+// sees the host before it), so curl only ever gets Node's normalised form of the URL that was checked, never the raw
+// string, and --globoff stops it expanding [1-100] or {a,b} into several requests.
 function curlOnce(url, ms, ua, signal, pin) {
   const u = new URL(url), host = u.hostname.replace(/^\[|\]$/g, '');
+  if (u.username || u.password) return Promise.reject(new Error('Feed URL must not contain credentials'));
   const pinArgs = pin && pin !== host ? ['--resolve', `${host}:${u.port || (u.protocol === 'https:' ? 443 : 80)}:${pin.includes(':') ? `[${pin}]` : pin}`] : [];
   return new Promise((resolve, reject) => {
-    execFile('curl', ['-s', '--proto', '=http,https', ...pinArgs, '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code} %{redirect_url}', url], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
+    execFile('curl', ['-s', '--globoff', '--proto', '=http,https', ...pinArgs, '--max-time', String(Math.ceil(ms / 1000)), '--compressed', '-A', ua, '-H', 'Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*', '-w', '\n%{http_code} %{redirect_url}', '--url', u.href], { signal, maxBuffer: 4 * 1024 * 1024, timeout: ms + 10_000, killSignal: 'SIGKILL' }, (err, stdout) => {
       if (err) return reject(new Error(`curl exit ${err.code ?? '?'}${err.code === 28 ? ' (timeout)' : err.code === 35 ? ' (TLS)' : err.code === 6 ? ' (DNS)' : err.code === 7 ? ' (connect)' : ''}`));
       const i = stdout.lastIndexOf('\n'); const [code, redirect = ''] = stdout.slice(i + 1).trim().split(' ');
       resolve({ code: Number(code), redirect, body: stdout.slice(0, i) });
@@ -48,7 +52,7 @@ async function curlText(url, ms = 25_000, ua = config.userAgent, signal) {
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const [pin] = await assertPublicUrl(url);
     const r = await curlOnce(url, ms, ua, signal, pin);
-    if (r.code >= 300 && r.code < 400 && r.redirect) { url = r.redirect; continue; }
+    if (r.code >= 300 && r.code < 400 && r.redirect) { url = new URL(r.redirect, url).href; continue; }
     if (r.code !== 200) throw new Error(`HTTP ${r.code} (curl)`);
     return r.body;
   }

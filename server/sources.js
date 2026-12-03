@@ -49,6 +49,26 @@ export const CURATED = [
   rss('un-sg', 'UN Secretary-General', 'https://www.un.org/sg/en/rss.xml', { tier: 2, trust: 3, country: 'UN' }),
   rss('who', 'WHO news', 'https://www.who.int/rss-feeds/news-english.xml', { tier: 3, trust: 3, country: 'CH' }),
 
+  // ---- Nordic national outlets (checked 2026-12-02). The directory and discovery lists carried SVT, NRK, DR, Yle and
+  // the big papers at trust 1, so all of it went through the wide-net keyword filter and most never reached a model.
+  rss('svt-inrikes', 'SVT Inrikes', 'https://www.svt.se/nyheter/inrikes/rss.xml', { tier: 2, trust: 3, country: 'SE', lang: 'sv' }),
+  rss('svd', 'Svenska Dagbladet', 'https://www.svd.se/feed/articles.rss', { tier: 2, trust: 2, country: 'SE', lang: 'sv' }),
+  rss('expressen', 'Expressen', 'https://feeds.expressen.se/nyheter/', { tier: 3, trust: 2, country: 'SE', lang: 'sv' }),
+  rss('tv4', 'TV4 Nyheterna', 'https://www.tv4.se/rss', { tier: 3, trust: 2, country: 'SE', lang: 'sv' }),
+  rss('sydsvenskan', 'Sydsvenskan', 'https://www.sydsvenskan.se/feeds/feed.xml', { tier: 3, trust: 2, country: 'SE', lang: 'sv' }),
+  rss('nrk-norge', 'NRK Norge', 'https://www.nrk.no/norge/toppsaker.rss', { tier: 2, trust: 3, country: 'NO', lang: 'no' }),
+  rss('tv2-no', 'TV 2 Nyheter', 'https://www.tv2.no/rss/nyheter', { tier: 3, trust: 2, country: 'NO', lang: 'no' }),
+  rss('dagbladet', 'Dagbladet', 'https://www.dagbladet.no/?lab_viewport=rss', { tier: 3, trust: 2, country: 'NO', lang: 'no' }),
+  rss('berlingske', 'Berlingske', 'https://www.berlingske.dk/content/rss', { tier: 3, trust: 2, country: 'DK', lang: 'da' }),
+  rss('bt-dk', 'BT', 'https://www.bt.dk/bt/seneste/rss', { tier: 3, trust: 2, country: 'DK', lang: 'da' }),
+  rss('ekstrabladet', 'Ekstra Bladet', 'https://ekstrabladet.dk/rssfeed/all/', { tier: 3, trust: 2, country: 'DK', lang: 'da' }),
+  rss('yle-uutiset', 'Yle Uutiset', 'https://feeds.yle.fi/uutiset/v1/recent.rss?publisherIds=YLE_UUTISET', { tier: 2, trust: 3, country: 'FI', lang: 'fi' }),
+  rss('mtv-uutiset', 'MTV Uutiset', 'https://www.mtvuutiset.fi/api/feed/rss/uutiset_uusimmat', { tier: 3, trust: 2, country: 'FI', lang: 'fi' }),
+  rss('ilta-sanomat', 'Ilta-Sanomat', 'https://www.is.fi/rss/tuoreimmat.xml', { tier: 3, trust: 2, country: 'FI', lang: 'fi' }),
+  rss('ruv-frettir', 'RÚV fréttir', 'https://www.ruv.is/rss/frettir', { tier: 3, trust: 3, country: 'IS', lang: 'is' }),
+  rss('mbl', 'Morgunblaðið (mbl.is)', 'https://www.mbl.is/feeds/fp/', { tier: 3, trust: 2, country: 'IS', lang: 'is' }),
+  rss('visir', 'Vísir', 'https://www.visir.is/rss/allt', { tier: 3, trust: 2, country: 'IS', lang: 'is' }),
+
   // ---- Tier 2/3: more major outlets (validated 2026-11-03). Outlets that block or lack feeds come via Google News site: searches. ----
   rss('bloomberg-politics', 'Bloomberg Politics', 'https://feeds.bloomberg.com/politics/news.rss', { trust: 2, country: 'US' }),
   rss('bloomberg-markets', 'Bloomberg Markets', 'https://feeds.bloomberg.com/markets/news.rss', { trust: 2, country: 'US', tier: 3 }),
@@ -384,6 +404,21 @@ export function loadOfficialSources() {
   return loadJson('officials.json').map((s) => ({ ...s, tier: s.tier || 2, trust: s.trust ?? (s.kind === 'state-media' ? 1 : 2) }));
 }
 
+// National outlets that reach the registry through the directory or discovery lists (trust 1 there): public broadcasters
+// get trust 3, established papers trust 2, so they skip the wide-net keyword filter and go to the main desk.
+const NATIONAL_TRUST = {
+  'svt.se': [3, 'sv'], 'sr.se': [3, 'sv'], 'sverigesradio.se': [3, 'sv'], 'nrk.no': [3, 'no'], 'dr.dk': [3, 'da'], 'yle.fi': [3, 'fi'], 'ruv.is': [3, 'is'],
+  'dn.se': [2, 'sv'], 'aftonbladet.se': [2, 'sv'], 'expressen.se': [2, 'sv'], 'svd.se': [2, 'sv'], 'aftenposten.no': [2, 'no'], 'vg.no': [2, 'no'],
+  'politiken.dk': [2, 'da'], 'jp.dk': [2, 'da'], 'berlingske.dk': [2, 'da'], 'information.dk': [2, 'da'], 'hs.fi': [2, 'fi'], 'iltalehti.fi': [2, 'fi'],
+};
+function nationalTrust(s) {
+  if (s.type !== 'rss' || (s.trust || 1) > 1) return s;
+  let host = '';
+  try { host = new URL(s.url).hostname.replace(/^(www|rss|feeds|api)./, ''); } catch { return s; }
+  const hit = NATIONAL_TRUST[host];
+  return hit ? { ...s, trust: hit[0], tier: Math.min(s.tier || 3, 3), lang: s.lang || hit[1] } : s;
+}
+
 export function allSources() {
   const list = [...loadOfficialSources(), ...CURATED, ...googleNewsSources(), ...loadRegionalSources(), ...loadUserSources()];
   if (config.includeRssDirectory) list.push(...loadDirectorySources());
@@ -401,5 +436,5 @@ export function allSources() {
     if (ids.has(s.id) || urls.has(u)) continue;
     ids.add(s.id); urls.add(u); list.push(s);
   }
-  return list;
+  return list.map(nationalTrust);
 }

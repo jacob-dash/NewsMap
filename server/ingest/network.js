@@ -49,6 +49,8 @@ const refuse = (host) => Object.assign(new Error(`Feed host ${host} is a private
 export async function assertPublicUrl(url) {
   let u; try { u = new URL(url); } catch { throw new Error('Invalid feed URL'); }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Feed URL must be http(s)');
+  // user:pass@ and backslashes are where URL parsers disagree about the host; no real feed needs either.
+  if (u.username || u.password || String(url).includes('\\')) throw new Error('Feed URL must not contain credentials or backslashes');
   if (allowPrivate()) return [];
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const hit = checked.get(host);

@@ -45,8 +45,33 @@ cookies are explicitly disabled because browsers require Secure for that flag.
 The cookie prefix is specific to NewsMap, and redirects are restricted to its host.
 HTTP cookies are allowed only for this local HTTP setup. For Internet deployment,
 put a TLS reverse proxy in front, use an HTTPS `PUBLIC_URL`, and review the bind
-and trusted-proxy settings. The supplied configuration does not publish the app
-to the Internet or configure a public TLS endpoint.
+and trusted-proxy settings. Publishing through a Cloudflare Tunnel instead is
+described below.
+
+## Public hostname (Cloudflare Tunnel)
+
+This installation is also published at `https://news.spherein.space`. The tunnel
+rule points at the gateway, `http://localhost:3000`, never at the backend port, so
+every visitor gets the Anubis check. `.env` names the host:
+
+```dotenv
+PUBLIC_HOSTS=news.spherein.space
+```
+
+`PUBLIC_URL` stays `http://localhost:3000`. The supervisor adds the names in
+`PUBLIC_HOSTS`, and `127.0.0.1` on the gateway port, to the hosts the browser check
+may return to (`REDIRECT_DOMAINS`). Anubis 1.28 stops at startup on an entry such as
+`127.0.0.1:3000`, so that one is written `127.0.0.1*3000`.
+
+Visitors on the public name get the public map and nothing else. Cloudflare marks
+their requests with its own headers, so `LOGIN_LOCAL_ONLY` refuses sign-in and every
+signed-in route (403), and writes are refused because the origin is not `PUBLIC_URL`.
+The backend answers `Unrecognized host` to that name if it is ever pointed at port
+3001 directly. Sign in at `http://localhost:3000`; `http://127.0.0.1:3000` shows the
+map but cannot sign in, for the same origin rule.
+
+To take the site offline, remove the tunnel rule and the DNS record (Nova's
+`remove_subdomain news`) and delete `PUBLIC_HOSTS`.
 
 ## Rollback
 

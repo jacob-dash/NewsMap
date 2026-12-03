@@ -96,7 +96,9 @@
   function start() {
     // Sent here by a signed-in-only page (the vault): go back to it once the session exists.
     const next = new URLSearchParams(location.search).get('next');
-    if (next && /^\/vault\/[\w\-./?=&%+:~]*$/.test(next)) { location.replace(next); return; }
+    // Parsed, so "/vault/../x" or "%2e%2e" is resolved before the check rather than slipping past it.
+    let to = null; try { to = next && new URL(next, location.origin); } catch { /* not an address */ }
+    if (to && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') && to.origin === location.origin && to.pathname.startsWith('/vault/')) { location.replace(to.pathname + to.search + to.hash); return; }
     if (status === null) fetch('/api/status').then((r) => r.json()).then((s) => $('#vaultLink')?.classList.toggle('hidden', !s.vault?.enabled)).catch(() => {});
     $('#adminWorkspace').classList.remove('hidden');
     $('#securityLink').classList.remove('hidden');
@@ -123,6 +125,19 @@
     };
     const note = !tr.enabled ? 'Disabled with <code>TRAFFIC=false</code>.' : (tr.air.auth ? `OpenSky account: a global snapshot every ${tr.air.intervalSec} s.` : 'Anonymous OpenSky: one global snapshot every 15 min. A free OpenSky account (<code>OPENSKY_CLIENT_ID</code> / <code>OPENSKY_CLIENT_SECRET</code>) allows one every 90 s.') + (tr.sea.enabled ? '' : ' Ships need a free <code>AISSTREAM_API_KEY</code>.');
     return `<div class="card"><h4>Traffic<span class="r">${tr.enabled ? 'live overlays' : 'off'}</span></h4><div class="row-list">${row('air', 'Flights')}${row('mil', 'Military')}${row('sea', 'Ships')}</div><div class="sys-note">${note}</div></div>`;
+  }
+  // Cloudflare Tunnel: whether the public site can reach this PC. cloudflared runs hidden from a scheduled task.
+  function tunnelCard(tu) {
+    if (!tu?.enabled) return '';
+    const state = tu.state === 'up' ? st('ok', `${tu.connections} connection${tu.connections === 1 ? '' : 's'}`)
+      : tu.state === 'degraded' ? st('warn', 'reconnecting', 'cloudflared is running but has no edge connections; it retries on its own')
+      : tu.state === 'down' ? st('bad', tu.error ? tu.error.slice(0, 48) : 'not running', tu.error || 'cloudflared is not answering')
+      : st('dim', 'checking');
+    const since = tu.state === 'up' ? (tu.lastOk ? `checked ${ago(tu.lastOk)}` : '') : tu.downSince ? `down since ${ago(tu.downSince)}` : '';
+    return `<div class="card"><h4>Tunnel<span class="r">${tu.state === 'up' ? 'online' : tu.state === 'pending' ? 'checking' : tu.state === 'degraded' ? 'reconnecting' : 'offline'}</span></h4><div class="row-list">
+        <div class="r"><span class="pill">Cloudflare</span><span class="n">${esc(tu.host || 'cloudflared')}</span><span class="d">${state}</span></div>
+        <div class="r"><span class="pill">Task</span><span class="n">${esc(tu.task)}</span><span class="d">${since ? st('dim', since) : ''}${tu.lastStart ? ` ${st('dim', `restarted ${ago(tu.lastStart)}`)}` : ''}</span></div></div>
+        <div class="sys-note">cloudflared runs with no window from the <code>${esc(tu.task)}</code> scheduled task. NewsMap reads its loopback readiness check every 30 s${tu.autostart ? ' and starts the task again if cloudflared stops answering' : ''}. Set in <code>.env</code> (<code>TUNNEL_*</code>).</div></div>`;
   }
   function happeningsCard(h, v) {
     if (!h) return '';
@@ -218,6 +233,7 @@
       </div>
       <div class="card"><h4>Models<span class="r">${stt.apiCalls} calls · ${stt.apiErrors} errors</span></h4><div class="row-list">${models}</div>
         <div class="sys-note">Configured in <code>.env</code>; restart to apply.</div></div>
+      ${tunnelCard(s.tunnel)}
       ${trafficCard(s.traffic)}
       ${happeningsCard(s.happenings)}
       ${el ? `<div class="card"><h4>Elections<span class="r">${el.enabled ? `${el.count} in window` : 'off'}</span></h4><div class="row-list"><div class="r"><span class="pill">Calendar</span><span class="n">${esc(el.source)}</span><span class="d">${el.lastError ? st('bad', el.lastError.slice(0, 48), el.lastError) : el.lastOk ? st('ok', `updated ${ago(el.lastOk)}`) : st('dim', 'pending')}</span></div></div><div class="sys-note">14 days back to 60 days ahead, refreshed every few hours. Status comes from the dates; headlines on the map supply the live picture.</div></div>` : ''}

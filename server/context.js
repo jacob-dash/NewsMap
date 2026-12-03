@@ -263,20 +263,37 @@ export function contextNear(lat, lon) {
 
 // A camera's current picture, fetched by us: the page's content policy allows pictures from this server only, and
 // the address is always one from the catalogue, never one the browser supplies.
-const shots = new Map();
+// The endpoint is public, so what one visitor can make this server download is bounded: a size cap per picture, one
+// fetch at a time per address (others wait for it), a global budget of upstream fetches per minute, and a cache
+// capped by total bytes.
+const shots = new Map(), inflight = new Map();
+const SHOT_CACHE_BYTES = 48 * 1024 * 1024, FETCHES_PER_MIN = 300;
+let shotBytes = 0, budget = { n: 0, until: 0 };
+function keepShot(url, shot) {
+  const old = shots.get(url); if (old) { shotBytes -= old.body.length; shots.delete(url); }
+  shots.set(url, shot); shotBytes += shot.body.length;
+  for (const [k, v] of shots) { if (shotBytes <= SHOT_CACHE_BYTES && shots.size <= 60) break; shots.delete(k); shotBytes -= v.body.length; }
+}
 export async function cameraImage(id, kind = 'image') {
   const cam = camById.get(String(id)); const url = cam && (kind === 'video' ? cam.video : cam.image);
   if (!url) return null;
   const hit = shots.get(url); if (hit && Date.now() - hit.at < (kind === 'video' ? 60_000 : 2500)) return hit;
-  // The catalogue's addresses come from public lists and their servers pick the redirects: every hop must be a public
-  // address, and the body is cut off while it streams rather than after it has all been held in memory.
-  const r = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(15_000) });
-  const type = r.headers.get('content-type') || '';
-  if (!r.ok || !/^(image\/|video\/mp4)/.test(type)) { await r.body?.cancel().catch(() => {}); throw new Error(`camera answered ${r.status} ${type}`); }
-  const body = await readBytes(r, 12 * 1024 * 1024);
-  const shot = { at: Date.now(), type: type.split(';')[0], body };
-  shots.set(url, shot); if (shots.size > 60) shots.delete(shots.keys().next().value);
-  return shot;
+  if (inflight.has(url)) return inflight.get(url);
+  const now = Date.now(); if (budget.until <= now) budget = { n: 0, until: now + 60_000 };
+  if (++budget.n > FETCHES_PER_MIN) { if (hit) return hit; throw new Error('camera budget spent'); }
+  const job = (async () => {
+    // The catalogue's addresses come from public lists and their servers pick the redirects: every hop must be a public
+    // address, and the body is cut off while it streams rather than after it has all been held in memory.
+    const r = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(15_000) });
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok || !/^(image\/|video\/mp4)/.test(type)) { await r.body?.cancel().catch(() => {}); throw new Error(`camera answered ${r.status} ${type}`); }
+    const body = await readBytes(r, (kind === 'video' ? 12 : 4) * 1024 * 1024);
+    const shot = { at: Date.now(), type: type.split(';')[0], body };
+    keepShot(url, shot);
+    return shot;
+  })();
+  inflight.set(url, job);
+  try { return await job; } finally { inflight.delete(url); }
 }
 export const cameraById = (id) => camById.get(String(id)) || null;
 export const liveLaunches = () => data.launches;

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Prints an scrypt hash for ADMIN_PASSWORD_HASH so the password itself does not have to sit in .env.
-//   node scripts/hash-password.mjs            (prompts, input hidden)
-//   node scripts/hash-password.mjs 'secret'   (from the command line)
+//   node scripts/hash-password.mjs                  (prompts, input hidden)
+//   echo secret | node scripts/hash-password.mjs    (from a pipe, e.g. a password manager's CLI)
+// The password is never taken as a command-line argument: those land in shell history and are visible to every
+// program on this PC through the process list.
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 
@@ -12,8 +14,14 @@ const print = (pw) => {
   console.log('# Put that line in .env (and remove ADMIN_PASSWORD), then restart.');
 };
 
-if (process.argv[2]) print(process.argv[2]);
-else {
+if (process.argv[2]) {
+  console.error('Do not pass the password as an argument. Run without one to be prompted, or pipe it in.');
+  process.exit(2);
+}
+if (!process.stdin.isTTY) {
+  let input = '';
+  process.stdin.setEncoding('utf8').on('data', (c) => { input += c; }).on('end', () => print(input.replace(/\r?\n$/, '')));
+} else {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
   process.stdout.write('Password: ');
   rl._writeToOutput = () => {}; // hide the input

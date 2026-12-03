@@ -9,6 +9,7 @@ import { config, DATA_DIR } from './config.js';
 import { store, searchArchive } from './store.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
+import { startGeoCheck } from './geocheck.js';
 import { resumeTranslate } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
@@ -37,6 +38,7 @@ import { startDiscord, discordStatus } from './discord.js';
 import { startMuteKey } from './mutekey.js';
 import { startActivity } from './activity.js';
 import { startClipboard } from './clipboard.js';
+import { startTunnel, tunnelStatus } from './tunnel.js';
 import { clipboardRoutes } from './routes/clipboard.js';
 import { clients, broadcast, openStream, pingAll, wire } from './stream.js';
 
@@ -67,7 +69,9 @@ app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   const desc = ev ? `${ev.summary || ''} ${ev.place ? `(${ev.place}${ev.country && ev.country !== ev.place ? `, ${ev.country}` : ''})` : ''}`.trim() : 'Live world news map';
   const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${config.publicUrl}/e/${id}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
   // Relative asset paths become absolute so they resolve from /e/<id>.
-  res.type('html').send(indexHtml.replace('<title>News</title>', `<title>${escHtml(title)}</title>${meta}`).replace(/(href|src)="([^"/:#][^":]*)"/g, '$1="/$2"'));
+  // A function as the replacement, so "$'" or "$&" in a headline is inserted as text rather than as a replace pattern.
+  const head = `<title>${escHtml(title)}</title>${meta}`;
+  res.type('html').send(indexHtml.replace('<title>News</title>', () => head).replace(/(href|src)="([^"/:#][^":]*)"/g, '$1="/$2"'));
 });
 // Liveness for an uptime probe: 200 while sources are being polled and triage is keeping up, 503 otherwise.
 app.get('/api/health', (_req, res) => {
@@ -78,7 +82,9 @@ app.get('/api/health', (_req, res) => {
   if (stale(lastPoll, 15)) problems.push('no source polled in 15 min');
   if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt, 30)) problems.push('triage has not run in 30 min');
   if (t.mode === 'heuristic' && config.apiKey) problems.push(t.reason);
-  res.status(problems.length ? 503 : 200).json({ ok: !problems.length, problems, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() });
+  // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
+  const tunnel = tunnelStatus().state;
+  res.status(problems.length ? 503 : 200).json({ ok: !problems.length, problems, tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() });
 });
 // Past events (older than the live window) from data/archive: ?q=words&from=YYYY-MM-DD&to=YYYY-MM-DD&id=ev_x&limit=200
 app.get('/api/archive', async (req, res) => {
@@ -151,7 +157,7 @@ function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), discord: discordStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), discord: discordStatus(), tunnel: tunnelStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
   };
 }
@@ -206,6 +212,7 @@ startDigest();
 startFigures();
 startVault();
 startNetguard();
+startTunnel();
 startDesktop();
 startContext();
 startWallFeed();
@@ -222,6 +229,7 @@ const server = app.listen(config.port, config.bindHost, () => {
   console.log(`Triage: ${JSON.stringify(triageStatus())}`);
   startScheduler();
   startTriage();
+  startGeoCheck();
 });
 function hardenServer(listener) {
   listener.headersTimeout = 15_000;

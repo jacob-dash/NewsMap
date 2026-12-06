@@ -85,7 +85,7 @@ healthRoute(app, () => {
   const stale = (iso, mins) => !iso || Date.now() - Date.parse(iso) > mins * 60_000;
   const problems = [];
   if (stale(lastPoll, 15)) problems.push('no source polled in 15 min');
-  if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt, 30)) problems.push('triage has not run in 30 min');
+  if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt || store.stats.startedAt, 30)) problems.push('triage has not run in 30 min');
   if (t.mode === 'heuristic' && config.apiKey) problems.push(t.reason);
   // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
   const tunnel = tunnelStatus().state;

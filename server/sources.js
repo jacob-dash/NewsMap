@@ -122,7 +122,7 @@ export const CURATED = [
   rss('tolo-gn', 'TOLOnews (via Google News)', 'https://news.google.com/rss/search?q=site:tolonews.com+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 2, country: 'AF', tier: 3 }),
   rss('cgtn', 'CGTN World (Chinese state)', 'https://www.cgtn.com/subscribe/rss/section/world.xml', { trust: 1, country: 'CN' }),
   rss('xinhua-gn', 'Xinhua (via Google News)', 'https://news.google.com/rss/search?q=site:english.news.cn+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 1, country: 'CN', tier: 3 }),
-  rss('globaltimes-gn', 'Global Times (via Google News)', 'https://news.google.com/rss/search?q=site:globaltimes.cn+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 1, country: 'CN', tier: 3 }),
+  rss('globaltimes', 'Global Times (Chinese state)', 'https://www.globaltimes.cn/rss/outbrain.xml', { trust: 1, country: 'CN', tier: 3 }),
   rss('taipeitimes', 'Taipei Times', 'https://www.taipeitimes.com/xml/index.rss', { trust: 2, country: 'TW', tier: 3 }),
   rss('focustaiwan-gn', 'Focus Taiwan (via Google News)', 'https://news.google.com/rss/search?q=site:focustaiwan.tw+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 2, country: 'TW', tier: 3 }),
   rss('nhk-gn', 'NHK World (via Google News)', 'https://news.google.com/rss/search?q=site:www3.nhk.or.jp+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 3, country: 'JP' }),
@@ -180,8 +180,9 @@ export const CURATED = [
   rss('arabnews-gn', 'Arab News (via Google News)', 'https://news.google.com/rss/search?q=site:arabnews.com+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 1, country: 'SA', tier: 3 }),
   rss('haaretz', 'Haaretz', 'https://www.haaretz.com/srv/haaretz-latest-headlines', { trust: 2, country: 'IL' }),
   rss('novaya', 'Novaya Gazeta Europe', 'https://novayagazeta.eu/feed/rss', { trust: 2, country: 'LV' }),
-  rss('scmp-china', 'SCMP China', 'https://www.scmp.com/rss/5/feed', { trust: 2, country: 'HK' }),
-  rss('scmp-world', 'SCMP World', 'https://www.scmp.com/rss/91/feed', { trust: 2, country: 'HK' }),
+  rss('scmp-china', 'SCMP China', 'https://www.scmp.com/rss/4/feed', { trust: 2, country: 'HK' }),
+  rss('scmp-world', 'SCMP World', 'https://www.scmp.com/rss/5/feed', { trust: 2, country: 'HK' }),
+  rss('scmp-news', 'SCMP News', 'https://www.scmp.com/rss/91/feed', { trust: 2, country: 'HK', tier: 3 }),
   rss('yonhap', 'Yonhap (EN)', 'https://en.yna.co.kr/RSS/news.xml', { trust: 2, country: 'KR' }),
   rss('koreaherald', 'Korea Herald', 'https://www.koreaherald.com/rss/newsAll', { trust: 2, country: 'KR' }),
   rss('koreatimes', 'Korea Times World', 'https://www.koreatimes.co.kr/www/rss/world.xml', { trust: 2, country: 'KR' }),
@@ -232,6 +233,28 @@ export const CURATED = [
   rss('timesca', 'Times of Central Asia', 'https://timesca.com/feed/', { trust: 2, country: 'KZ', tier: 3 }),
   rss('islandsbusiness', 'Islands Business', 'https://islandsbusiness.com/feed/', { trust: 2, country: 'FJ', tier: 3 }),
   rss('caribnewsglobal', 'Caribbean News Global', 'https://www.caribbeannewsglobal.com/feed/', { trust: 1, country: 'LC', tier: 3 }),
+  // ---- China desk (added 2026-12-03). Mainland China had 17 sources, all state media or ministries through Google News
+  // searches, and the only trusted outlet aimed at the mainland (SCMP China) was pointed at SCMP's World feed. Chinese-
+  // language desks of the public broadcasters, the mainland's commercial papers (via Google News: no feeds of their own)
+  // and Taiwanese and Singaporean coverage of the mainland. All checked to return fresh items on 2026-12-03.
+  rss('bbc-zhongwen', 'BBC 中文', 'https://feeds.bbci.co.uk/zhongwen/simp/rss.xml', { trust: 3, country: 'GB', lang: 'zh' }),
+  rss('dw-zh', 'DW 中文', 'https://rss.dw.com/rdf/rss-chi-all', { trust: 3, country: 'DE', lang: 'zh', tier: 3 }),
+  rss('rfi-zh', 'RFI 中文', 'https://www.rfi.fr/cn/rss', { trust: 3, country: 'FR', lang: 'zh', tier: 3 }),
+  rss('nyt-cn', '纽约时报中文网', 'https://cn.nytimes.com/rss/', { trust: 2, country: 'US', lang: 'zh', tier: 3 }),
+  rss('cna-mainland', '中央社 兩岸', 'https://feeds.feedburner.com/rsscna/mainland', { trust: 2, country: 'TW', lang: 'zh', tier: 3 }),
+  rss('zaobao-cn-gn', '联合早报 中国 (via Google News)', 'https://news.google.com/rss/search?q=site%3Azaobao.com.sg%20%E4%B8%AD%E5%9B%BD%20when%3A1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans', { trust: 2, country: 'SG', lang: 'zh', tier: 3 }),
+  rss('caixin-global-gn', 'Caixin Global (via Google News)', 'https://news.google.com/rss/search?q=site:caixinglobal.com+when:1d&hl=en-US&gl=US&ceid=US:en', { trust: 2, country: 'CN', tier: 3 }),
+  rss('caixin-gn', '财新 (via Google News)', 'https://news.google.com/rss/search?q=site%3Acaixin.com%20when%3A1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans', { trust: 2, country: 'CN', lang: 'zh', tier: 3 }),
+  rss('thepaper-gn', '澎湃新闻 The Paper (via Google News)', 'https://news.google.com/rss/search?q=site%3Athepaper.cn%20when%3A1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans', { trust: 1, country: 'CN', lang: 'zh', tier: 3 }),
+  rss('bjnews-gn', '新京报 Beijing News (via Google News)', 'https://news.google.com/rss/search?q=site%3Abjnews.com.cn%20when%3A1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans', { trust: 1, country: 'CN', lang: 'zh', tier: 3 }),
+  rss('chinanews', '中国新闻网 滚动 (Chinese state)', 'https://www.chinanews.com.cn/rss/scroll-news.xml', { trust: 1, country: 'CN', lang: 'zh' }),
+  rss('ecns', 'ECNS (Chinese state)', 'https://www.ecns.cn/rss/rss.xml', { trust: 1, country: 'CN', tier: 3 }),
+  rss('cgtn-china', 'CGTN China (Chinese state)', 'https://www.cgtn.com/subscribe/rss/section/china.xml', { trust: 1, country: 'CN', tier: 3 }),
+  rss('sixthtone', 'Sixth Tone (Shanghai state-owned)', 'https://www.sixthtone.com/rss', { trust: 1, country: 'CN', tier: 3 }),
+  rss('rfa-mandarin', 'RFA 普通话 (US-funded)', 'https://www.rfa.org/mandarin/RSS', { trust: 1, country: 'US', lang: 'zh', tier: 3 }),
+  rss('gn-cn-events-en', 'Google News · China events (en)', 'https://news.google.com/rss/search?q=China%20(killed%20OR%20dead%20OR%20crash%20OR%20explosion%20OR%20flood%20OR%20earthquake%20OR%20protest%20OR%20fire%20OR%20landslide%20OR%20arrested)%20when%3A1d&hl=en-US&gl=US&ceid=US:en', { trust: 1, country: 'CN', tier: 3 }),
+  rss('gn-cn-events-zh', 'Google News · 中国 events (zh-CN)', 'https://news.google.com/rss/search?q=%E4%B8%AD%E5%9B%BD%20(%E6%AD%BB%E4%BA%A1%20OR%20%E9%81%87%E9%9A%BE%20OR%20%E7%88%86%E7%82%B8%20OR%20%E6%8A%97%E8%AE%AE%20OR%20%E5%9C%B0%E9%9C%87%20OR%20%E6%B4%AA%E6%B0%B4%20OR%20%E7%81%AB%E7%81%BE%20OR%20%E4%BA%8B%E6%95%85%20OR%20%E8%90%BD%E9%A9%AC%20OR%20%E8%A2%AB%E6%9F%A5)%20when%3A1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans', { trust: 1, country: 'CN', lang: 'zh', tier: 3 }),
+  rss('gn-cn-events-tw', 'Google News · 大陸 events (zh-TW)', 'https://news.google.com/rss/search?q=(%E5%A4%A7%E9%99%B8%20OR%20%E4%B8%AD%E5%9C%8B%20OR%20%E4%B8%AD%E5%85%B1)%20(%E6%AD%BB%E4%BA%A1%20OR%20%E9%81%87%E9%9B%A3%20OR%20%E7%88%86%E7%82%B8%20OR%20%E6%8A%97%E8%AD%B0%20OR%20%E5%9C%B0%E9%9C%87%20OR%20%E6%B4%AA%E6%B0%B4%20OR%20%E7%81%AB%E7%81%BD%20OR%20%E4%BA%8B%E6%95%85%20OR%20%E8%90%BD%E9%A6%AC%20OR%20%E8%BB%8D%E6%BC%94)%20when%3A1d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant', { trust: 1, country: 'TW', lang: 'zh', tier: 3 }),
 ];
 
 // Feeds from the public rss-news-list directory (519 feeds, 28 countries). Only general/world/breaking

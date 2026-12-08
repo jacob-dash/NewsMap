@@ -28,33 +28,21 @@ export const config = {
     // The SDK appends /v1/messages, so a trailing /v1 is dropped.
     baseURL: (process.env.OMNIROUTE_BASE_URL || 'http://127.0.0.1:20128').trim().replace(/\/+$/, '').replace(/\/v1$/, ''),
   },
-  // Protects the /admin page (pipeline, models, sources) and the signed-in add-ons: GitHub sign-in only, for the accounts
-  // in ADMIN_GITHUB_IDS (see auth.js). Nothing configured = /admin disabled.
+  // The vault's unlock gate is derived from it (vault.gateSecret below); generated on first start (auth.js).
   sessionSecret: (process.env.SESSION_SECRET || '').trim(),
-  sessionDays: num(process.env.SESSION_DAYS, 30),
   // Nova's notes key (see notes-key.js): lets her list and add notes from this PC without a sign-in. NOVA_NOTES=false
   // turns it off; deleting data/notes-api.key revokes it at once (a new one is made at the next start).
   notesKey: { enabled: process.env.NOVA_NOTES !== 'false', file: path.join(DATA_DIR, 'notes-api.key') },
-  // Sign-in (and every signed-in feature) only from this PC or the local network. Requests that arrive through
-  // Cloudflare or another forwarding proxy count as remote. LOGIN_LOCAL_ONLY=false lifts it.
-  loginLocalOnly: process.env.LOGIN_LOCAL_ONLY !== 'false',
-  // LOGIN_REMOTE=github is the one exception: on a PUBLIC_HOSTS name (the Cloudflare Tunnel) "Continue with GitHub"
-  // works and a GitHub session is honoured. The password and Google stay local.
-  loginRemoteGithub: (process.env.LOGIN_REMOTE || '').trim().toLowerCase() === 'github',
-  // Where the app is reachable from a browser; OAuth redirect URIs are built from it.
+  // Where the app is reachable from a browser on this PC.
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, ''),
   // Other hostnames the Anubis gateway is also reached under, such as a Cloudflare Tunnel name (comma-separated,
-  // host[:port] only). The gateway lets its browser check return to them; sign-in stays tied to PUBLIC_URL.
+  // host[:port] only). The gateway lets its browser check return to them.
   // VAULT_HOST (below) is added to these too.
   publicHosts: [...(process.env.PUBLIC_HOSTS || '').split(','), process.env.VAULT_DIR ? process.env.VAULT_HOST || '' : ''].map((s) => s.trim().toLowerCase()).filter((s, i, all) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(s) && all.indexOf(s) === i),
-  oauth: {
-    // The GitHub secret may live in a file outside the project instead (OAUTH_GITHUB_CLIENT_SECRET_FILE, read at each
-    // sign-in), such as the key file Nova keeps for the same GitHub app.
-    github: { id: (process.env.OAUTH_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.OAUTH_GITHUB_CLIENT_SECRET || '').trim(), secretFile: (process.env.OAUTH_GITHUB_CLIENT_SECRET_FILE || '').trim() },
-    // Numeric GitHub account ids allowed in (comma-separated). Empty = nobody. Unlike a login, an id survives a rename and cannot be taken over by
-    // whoever registers the old name.
-    githubIds: (process.env.ADMIN_GITHUB_IDS || '').split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
-  },
+  // The owner's numeric GitHub account ids (comma-separated): who gets admin through the spherein.space gateway (see
+  // auth.js). Empty = nobody from outside this PC. Unlike a login, an id survives a rename and cannot be taken over by
+  // whoever registers the old name.
+  adminGithubIds: (process.env.ADMIN_GITHUB_IDS || '').split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
   model: (process.env.TRIAGE_MODEL || 'claude-opus-5-5').trim(),
   // Two-stage triage. Stage 1 screens every headline on a cheap model (thinking off, tiny schema); only the shortlist
   // reaches the main model (TRIAGE_MODEL) for the full verdict, up to DESK_ITEMS_PER_HOUR (overflow is fully triaged on
@@ -172,16 +160,14 @@ export const config = {
     // The vault's own short address on this PC ("Open vault" goes there when this browser can reach it, else /vault/).
     url: (process.env.VAULT_URL || (process.env.VAULT_HOST ? `https://${process.env.VAULT_HOST.trim().toLowerCase()}/` : 'https://vault/')).trim(),
     // The vault's own public name (a Cloudflare Tunnel hostname, e.g. vault.example.com). There the vault is the
-    // whole site, open only to a GitHub sign-in on the allowlist, and a fresh sign-in unlocks it. Needs
-    // LOGIN_REMOTE=github and the GitHub OAuth client. Empty: the vault stays at /vault only.
+    // whole site, open only to the owner's spherein.space gateway sign-in (VAULT_GITHUB_IDS), which unlocks it.
+    // Empty: the vault stays at /vault only.
     host: (process.env.VAULT_HOST || '').trim().toLowerCase().replace(/[^a-z0-9.-]/g, ''),
-    // Shared with the vault process so only NewsMap can ask it to unlock (derived, nothing extra to configure).
     // The only GitHub accounts (numeric ids) the vault opens for, whatever else ADMIN_GITHUB_IDS lets into
     // NewsMap. Defaults to ADMIN_GITHUB_IDS; empty means nobody.
     githubIds: (process.env.VAULT_GITHUB_IDS ?? process.env.ADMIN_GITHUB_IDS ?? '').split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
-    // The vault name's own GitHub app (callback https://<VAULT_HOST>/auth/github/callback). Empty: NewsMap's app.
-    // The secret is best kept in a file outside the project (VAULT_GITHUB_CLIENT_SECRET_FILE), read at each sign-in.
-    github: { id: (process.env.VAULT_GITHUB_CLIENT_ID || '').trim(), secret: (process.env.VAULT_GITHUB_CLIENT_SECRET || '').trim(), secretFile: (process.env.VAULT_GITHUB_CLIENT_SECRET_FILE || '').trim() },
+    // Shared with the vault process so only NewsMap can ask it to unlock (derived from SESSION_SECRET, nothing extra
+    // to configure).
     gateSecret: process.env.SESSION_SECRET ? crypto.createHmac('sha256', process.env.SESSION_SECRET.trim()).update('doujinvault-gate').digest('hex') : '',
   },
   // Desktop panel: DESKTOP_DIR is a separate folder of desktop helpers listed in its desktop-tools.json (see

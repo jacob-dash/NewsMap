@@ -122,8 +122,7 @@ export function isLocalRequest(req) {
   return addrs.every((a) => LOOPBACK.test(a.replace(/:\d+$/, '')) || a === '::1');
 }
 // The page's own addresses: PUBLIC_URL and the PUBLIC_HOSTS names (a Cloudflare Tunnel, always https). A write from
-// one of those is not cross-site; whether it may sign in or use a signed-in feature is still decided by auth.js
-// (local network only by default), which answers with a clear message instead of "cross-site".
+// one of those is not cross-site; whether it may use a signed-in feature is still decided by auth.js.
 const ownOrigins = (() => { const u = new URL(config.publicUrl); return new Set([u.origin, ...config.publicHosts.map((h) => `https://${h}`)]); })();
 // The Host names this site answers to: PUBLIC_URL's, its 127.0.0.1 / localhost twin on the same port, and the
 // PUBLIC_HOSTS names. The gateway passes the browser's Host through unchanged, so a DNS-rebinding page (whose Host is

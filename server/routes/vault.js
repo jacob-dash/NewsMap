@@ -71,11 +71,12 @@ export function vaultRoutes(app) {
   }, (req, res) => proxyVault(req, res, { autoWake: isVaultOwner(session(req)) && autoWake(req), guest: !!session(req)?.guest }));
 }
 
-// Sends a browser to GitHub sign-in and back; an API call gets a 401 that the vault's page turns into the same.
+// Sends a browser to the spherein.space gateway's sign-in; an API call gets a 401 (the vault's page then opens /admin
+// on this name, which lands here again and redirects).
 function signIn(req, res) {
   res.set('Cache-Control', 'no-store');
-  if (req.method === 'GET' && req.accepts(['json', 'html']) === 'html') return res.redirect(`/auth/github?next=${encodeURIComponent(req.originalUrl)}`);
-  return res.status(401).json({ error: 'Sign in with GitHub', login: '/auth/github?next=%2F' });
+  if (req.method === 'GET' && req.accepts(['json', 'html']) === 'html') return res.redirect('/.sphere/login');
+  return res.status(401).json({ error: 'Sign in at spherein.space', login: '/.sphere/login' });
 }
 
 function refused(req, res) {
@@ -84,22 +85,21 @@ function refused(req, res) {
   return res.status(403).json({ error: 'That account is not allowed here' });
 }
 
-// The vault's own public name (VAULT_HOST): the vault is the whole site and nothing of NewsMap is reachable there
-// but GitHub sign-in. Only the owner's GitHub account (VAULT_GITHUB_IDS, by numeric id) gets in; a password or
-// Google session, or any other GitHub account, does not, even from this PC. A guest link (the gateway's guest
+// The vault's own public name (VAULT_HOST): the vault is the whole site and nothing of NewsMap is reachable there.
+// Only the owner's GitHub account (VAULT_GITHUB_IDS, by numeric id, from the
+// gateway's assertion) gets in; any other account does not, and neither does a request from this PC (it is not
+// addressed to a loopback name, and this PC's owner has no GitHub id). A guest link (the gateway's guest
 // assertion) may read the library while it is open, nothing more (see guest above). Installed before NewsMap's static
 // files and routes, which would otherwise answer /, /app.js and /api/... on this name.
 export function vaultHostGate(app) {
   if (!config.vault.dir || !config.vault.host) return;
-  if (!config.loginRemoteGithub) console.warn('[vault] VAULT_HOST is set but LOGIN_REMOTE=github is not: nobody can sign in there');
   const writes = rateLimit('vault-write', 120);
   const origin = `https://${config.vault.host}`;
   app.use((req, res, next) => {
     if (String(req.headers.host || '').toLowerCase() !== config.vault.host) return next();
     res.set('X-Robots-Tag', 'noindex, nofollow');
-    if (req.method === 'GET' && /^\/auth\/github(\/callback)?$/.test(req.path)) return next();
     const s = session(req);
-    // Signed in with GitHub before sessions carried the account id: once more, then it is known.
+    // Not the gateway's assertion for an allowlisted account: off to the gateway's sign-in.
     if (s?.v !== 'github' || !s.g) return signIn(req, res);
     if (s.guest) return guest(req, res, () => proxyVaultAt(req, res, ''));
     if (!isVaultOwner(s)) { console.log(`[vault] refused GitHub account ${s.u} (${s.g}) on ${config.vault.host}`); return refused(req, res); }

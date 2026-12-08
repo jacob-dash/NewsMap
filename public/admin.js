@@ -34,26 +34,16 @@
   }
   $('#adminNav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { activeView = b.dataset.view; history.replaceState(null, '', `#${activeView}`); applyView(); } };
   // ---- Auth ----
-  const OAUTH_ICON = {
-    github: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8a10.2 10.2 0 0 0-3.2 19.9c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.6 1 1.6 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.3-.3-4.7-1.1-4.7-5a4 4 0 0 1 1-2.8c-.1-.2-.5-1.3.1-2.7 0 0 .9-.3 2.8 1a9.7 9.7 0 0 1 5.2 0c1.9-1.3 2.8-1 2.8-1 .6 1.4.2 2.5.1 2.7a4 4 0 0 1 1 2.8c0 3.9-2.4 4.7-4.7 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8z"/></svg>',
-  };
-  async function me() { try { return await (await fetch('/api/me')).json(); } catch { return { enabled: false, authed: false, providers: [] }; } }
+  // NewsMap has no sign-in of its own: the owner is this PC (localhost, the desktop app) or a spherein.space gateway
+  // session. Signing in and out happen at the gateway.
+  async function me() { try { return await (await fetch('/api/me')).json(); } catch { return { authed: false }; } }
   function showLogin(note) {
     $('#adminWorkspace').classList.add('hidden');
     loginBox.classList.remove('hidden'); body.innerHTML = ''; $('#logout').classList.add('hidden'); $('#adminUser').classList.add('hidden');
     const err = $('#loginErr'); if (note) { err.textContent = note; err.classList.remove('hidden'); } else err.classList.add('hidden');
-    const prov = auth?.providers || [];
-    $('#loginOauth').innerHTML = prov.map((p) => `<a class="btn oauth ${p}" href="/auth/${p}?next=${encodeURIComponent('/admin')}">${OAUTH_ICON[p] || ''}<span>Continue with GitHub</span></a>`).join('')
-      + (auth?.sphere ? '<a class="btn oauth sphere" href="/.sphere/login"><span>Sign in with spherein.space</span></a>' : '');
-    $('#loginIntro').innerHTML = auth?.signIn === false ? 'Sign-in is only available from the local network.' : auth?.enabled ? 'NewsMap admin' : 'GitHub sign-in is not configured yet. Set <code>OAUTH_GITHUB_CLIENT_ID</code>, its secret and <code>ADMIN_GITHUB_IDS</code> in <code>.env</code> and restart.';
+    $('#loginOauth').innerHTML = auth?.sphere ? '<a class="btn oauth sphere" href="/.sphere/login"><span>Sign in with spherein.space</span></a>' : '';
+    $('#loginIntro').textContent = auth?.sphere ? 'NewsMap admin' : 'Sign in through spherein.space, or open this page on the PC that runs NewsMap (localhost).';
   }
-  $('#logout').onclick = async () => {
-    try {
-      const r = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (!r.ok) throw new Error('Sign-out failed');
-      stop(); auth = await me(); showLogin();
-    } catch { $('#adminSub').textContent = 'Could not sign out. Please try again.'; }
-  };
 
   // ---- Data ----
   async function get(url) { const r = await fetch(url); if (r.status === 401) { stop(); showLogin('Session expired, sign in again.'); throw new Error('401'); } if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }
@@ -71,8 +61,8 @@
     if (to && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') && to.origin === location.origin && to.pathname.startsWith('/vault/')) { location.replace(to.pathname + to.search + to.hash); return; }
     if (status === null) fetch('/api/status').then((r) => r.json()).then((s) => $('#vaultLink')?.classList.toggle('hidden', !s.vault?.enabled)).catch(() => {});
     $('#adminWorkspace').classList.remove('hidden');
-    loginBox.classList.add('hidden'); $('#logout').classList.remove('hidden'); stop(); loadStatus(); loadSources();
-    const u = $('#adminUser'); if (auth?.user) { u.textContent = `${auth.user.name} · ${auth.user.via}`; u.classList.remove('hidden'); }
+    loginBox.classList.add('hidden'); $('#logout').classList.toggle('hidden', auth?.user?.via !== 'spherein.space'); stop(); loadStatus(); loadSources();
+    const u = $('#adminUser'); if (auth?.user) { u.textContent = auth.user.via === 'this PC' ? 'this PC' : `${auth.user.name} · ${auth.user.via}`; u.classList.remove('hidden'); }
     // The status read is the heaviest the server answers; a hidden admin tab does not ask for it every five seconds.
     timers = [setInterval(() => { if (!document.hidden) loadStatus(); }, 5000), setInterval(() => { if (!document.hidden) loadSources(); }, 30_000)];
   }
@@ -250,5 +240,5 @@
     $('#srcList').querySelectorAll('[data-retry]').forEach((b) => b.onclick = async () => { b.textContent = '…'; await fetch(`/api/sources/${encodeURIComponent(b.dataset.retry)}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); setTimeout(loadSources, 6000); });
   }
 
-  me().then((m) => { auth = m; if (!m.enabled || !m.authed) showLogin(); else start(); });
+  me().then((m) => { auth = m; if (!m.authed) showLogin(); else start(); });
 })();

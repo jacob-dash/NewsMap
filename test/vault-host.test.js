@@ -38,19 +38,18 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
     const sphereKey = crypto.randomBytes(32);
     process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'shared.key');
     await fs.writeFile(process.env.SPHERE_AUTH_KEY_FILE, sphereKey.toString('hex'));
-    const sessionSecret = 'x'.repeat(40), ghSecret = 'gh-secret';
-    await fs.writeFile('.env', [`SESSION_SECRET=${sessionSecret}`, 'OAUTH_GITHUB_CLIENT_ID=id', `OAUTH_GITHUB_CLIENT_SECRET=${ghSecret}`, 'LOGIN_REMOTE=github', 'PUBLIC_HOSTS=news.test', 'VAULT_HOST=vault.test', 'ADMIN_GITHUB_IDS=111,222', 'VAULT_GITHUB_IDS=111', `VAULT_DIR=${dir.replace(/\\/g, '/')}`, `VAULT_PORT=${engine.address().port}`, ''].join('\n'));
+    const sessionSecret = 'x'.repeat(40);
+    await fs.writeFile('.env', [`SESSION_SECRET=${sessionSecret}`, 'PUBLIC_HOSTS=news.test', 'VAULT_HOST=vault.test', 'ADMIN_GITHUB_IDS=111,222', 'VAULT_GITHUB_IDS=111', `VAULT_DIR=${dir.replace(/\\/g, '/')}`, `VAULT_PORT=${engine.address().port}`, ''].join('\n'));
     const { config } = await import('../server/config.js');
     const { vaultHostGate, guestMay } = await import('../server/routes/vault.js');
     const app = express();
     app.use(express.json());
     vaultHostGate(app);
-    app.get('/auth/github', (_req, res) => res.send('oauth start'));
     app.use((_req, res) => res.send('newsmap'));
     server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     const port = server.address().port;
 
-    // A session token the way auth.js signs one.
+    // A session cookie the way the removed GitHub sign-in signed one: it must mean nothing now.
     const key = crypto.createHash('sha256').update(`${sessionSecret}|nm-session|github-only`).digest('hex');
     const cookie = (v, issued, g = '111') => {
       const p = Buffer.from(JSON.stringify({ u: 'me', v, ...(g ? { g } : {}), j: 'j', i: issued, e: Date.now() + 86400_000 })).toString('base64url');
@@ -68,25 +67,24 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
 
     // Other names are NewsMap as usual.
     assert.equal((await get(port, '/', { Host: 'news.test' })).body, 'newsmap');
-    // No session: off to GitHub, nothing reaches the engine. Sign-in itself is let through.
+    // No session: off to the gateway's sign-in, nothing reaches the engine. The old GitHub routes are not let through.
     let r = await get(port, '/g/5/', remote);
-    assert.equal(r.status, 302); assert.equal(r.headers.location, `/auth/github?next=${encodeURIComponent('/g/5/')}`);
+    assert.equal(r.status, 302); assert.equal(r.headers.location, '/.sphere/login');
     r = await get(port, '/api/galleries', { ...remote, Accept: 'application/json' });
-    assert.equal(r.status, 401); assert.equal(JSON.parse(r.body).login.startsWith('/auth/github'), true);
-    assert.equal((await get(port, '/auth/github', remote)).body, 'oauth start');
-    // A password session is not enough on this name, even one that would be valid locally.
-    assert.equal((await get(port, '/', { ...remote, Cookie: cookie('password', Date.now(), '') })).status, 302);
-    // A GitHub session without the account id (made before sessions carried it): sign in once more.
-    r = await get(port, '/', { ...remote, Cookie: cookie('github', Date.now(), '') });
-    assert.equal(r.status, 302); assert.match(r.headers.location, /^\/auth\/github\?next=/);
+    assert.equal(r.status, 401); assert.equal(JSON.parse(r.body).login, '/.sphere/login');
+    assert.equal((await get(port, '/auth/github', remote)).status, 302);
+    // A cookie of the old GitHub sign-in, even the owner's, is nothing now.
+    for (const c of [cookie('password', Date.now(), ''), cookie('github', Date.now(), ''), cookie('github', Date.now())]) assert.equal((await get(port, '/', { ...remote, Cookie: c })).status, 302);
+    // This PC addressed to the vault's name (no tunnel headers) is not the owner either: it has no GitHub id.
+    assert.equal((await get(port, '/', { Host: 'vault.test', Accept: 'text/html' })).status, 302);
     // Another account NewsMap itself allows (ADMIN_GITHUB_IDS) is still not the vault's owner.
-    assert.equal((await get(port, '/', { ...remote, Cookie: cookie('github', Date.now(), '222') })).status, 403);
+    assert.equal((await get(port, '/', { ...remote, 'X-Sphere-Auth': mint({ sub: '222' }) })).status, 403);
     // An assertion minted for the news name is not one for the vault.
     assert.equal((await get(port, '/', { ...remote, 'X-Sphere-Auth': mint({ host: 'news.test' }) })).status, 302);
     assert.equal(seen.length, 0);
 
     // ---- the owner ----
-    const owner = { ...remote, Accept: 'application/json', Cookie: cookie('github', Date.now()) };
+    const owner = { ...remote, Accept: 'application/json', 'X-Sphere-Auth': mint() };
     // No GET unlocks: not the old ?wake=1, not opening a page, not a page another site linked to (same-site
     // included, and even right after signing in).
     for (const [url, extra] of [['/api/queue', {}], ['/api/vault/state', {}], ['/api/vault/state?wake=1', {}], ['/g/5/', { Accept: 'text/html' }],
@@ -116,7 +114,7 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
     assert.equal(r.status, 200); assert.equal(JSON.parse(r.body).mode, 'unlocked');
     assert.equal(gateHeader, config.vault.gateSecret); assert.ok(gateHeader.length >= 32);
     assert.ok(!seen.includes('POST /api/vault/wake'), 'the wake is NewsMap\'s, never forwarded');
-    // The owner through the gateway (security key) works the same way.
+    // Again, with a fresh assertion.
     vault.mode = 'locked'; gateHeader = null;
     await wait(4100); // past NewsMap's cached copy of the lock state
     const sphereOwner = { ...remote, 'X-Sphere-Auth': mint() };

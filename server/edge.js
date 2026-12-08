@@ -116,7 +116,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     const h = String(req.headers.host || '').toLowerCase();
     if (!config.publicHosts.includes(h)) return false;
     const p = identity(req.headers['x-sphere-auth'], null, { expectHost: h });
-    return Boolean(p && config.oauth.githubIds.includes(String(p.sub)));
+    return Boolean(p && config.adminGithubIds.includes(String(p.sub)));
   };
   createEdge({ target, backend, trusted }).listen(port, host, () => console.log(`[edge] http://${bind} -> ${target} (signed-in admins -> ${backend})`));
 }

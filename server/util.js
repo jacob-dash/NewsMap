@@ -1,7 +1,22 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 
 export const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
-export const nowIso = () => new Date().toISOString();
+
+// Saves a data file by writing beside it and renaming over it, so a crash mid-write leaves the old copy rather than a
+// cut-off file (which every loader reads as "nothing saved yet": the ship classes, the usage ledger, the figures...).
+let tmpSeq = 0;
+const tmpOf = (file) => `${file}.${process.pid}.${++tmpSeq}.tmp`;
+export async function writeFileAtomic(file, data) {
+  const tmp = tmpOf(file);
+  try { await fs.promises.writeFile(tmp, data); await fs.promises.rename(tmp, file); }
+  catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
+}
+export function writeFileAtomicSync(file, data) {
+  const tmp = tmpOf(file);
+  try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, file); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch { /* never written */ } throw e; }
+}
 export const hoursAgo = (h) => Date.now() - h * 3600_000;
 
 // A link the page may put in an href: http(s) only. Anything else (javascript:, data:, file:) becomes ''.
@@ -41,12 +56,36 @@ export function canonicalUrl(u) {
   } catch { return String(u || '').trim(); }
 }
 
+// Feed text is untrusted and can be megabytes long, so tags are removed in one pass with indexOf. The regexes this
+// replaces (/<[^>]+>/g, /<script[\s\S]*?<\/script>/gi) took time quadratic in the input on a long run of "<" with no
+// ">": one 4 MB title would have blocked the server for hours.
+function dropBlocks(s, tag) {
+  const low = s.toLowerCase(), open = `<${tag}`, close = `</${tag}>`;
+  let out = '', i = 0;
+  for (;;) {
+    const a = low.indexOf(open, i);
+    if (a < 0) break;
+    const b = low.indexOf(close, a + open.length);
+    if (b < 0) break; // never closed: left for the tag pass
+    out += s.slice(i, a); i = b + close.length;
+  }
+  return i ? out + s.slice(i) : s;
+}
+// "<...>" becomes `gap`; an empty "<>" stays as it is, and a "<" with no ">" after it is text.
+export function dropTags(s, gap = ' ') {
+  let out = '', i = 0;
+  for (;;) {
+    const a = s.indexOf('<', i);
+    if (a < 0) break;
+    const b = s.indexOf('>', a + 1);
+    if (b < 0) break;
+    out += s.slice(i, a) + (b > a + 1 ? gap : '<>'); i = b + 1;
+  }
+  return i ? out + s.slice(i) : s;
+}
+export const STRIP_MAX = 200_000;
 export function stripHtml(s) {
-  return String(s || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  return dropTags(dropBlocks(dropBlocks(String(s || '').slice(0, STRIP_MAX), 'script'), 'style'))
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
@@ -72,7 +111,7 @@ const tokenMemo = new Map();
 export function tokensOf(s) {
   const key = String(s || '');
   let t = tokenMemo.get(key);
-  if (!t) { if (tokenMemo.size >= 40_000) tokenMemo.clear(); t = tokens(key); tokenMemo.set(key, t); }
+  if (!t) { if (tokenMemo.size >= 20_000) tokenMemo.clear(); t = tokens(key); tokenMemo.set(key, t); } // ~5,000 titles in use
   return t;
 }
 

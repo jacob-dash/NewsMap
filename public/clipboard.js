@@ -1,11 +1,10 @@
 /* The history stays on the authenticated server, never in localStorage or the shell cache. */
 (() => {
-  const $ = (s) => document.querySelector(s);
+  const { $, esc } = window.NewsMap; // app.js loads first
   const btn = $('#clipboardBtn'), modal = $('#clipboardModal');
   if (!btn || !modal) return;
   const list = $('#clipboardList'), find = $('#clipboardFind'), message = $('#clipboardMessage');
   let authed = false, open = false, entries = [], paused = false, generation = 0, signature = '', copying = false;
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   async function api(method = 'GET', body, suffix = '') {
     const r = await fetch(`/api/clipboard${suffix}`, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
     if (r.status === 401) { setAuth(false); throw new Error('Sign in to use clipboard history.'); }
@@ -16,7 +15,7 @@
     authed = value; btn.classList.toggle('hidden', !value);
     if (!value) { close(); entries = []; list.replaceChildren(); }
   }
-  fetch('/api/me').then((r) => r.json()).then((s) => setAuth(Boolean(s.authed))).catch(() => {});
+  window.NewsMap.me().then((s) => setAuth(Boolean(s.authed))).catch(() => {});
   document.addEventListener('nm:auth', (e) => setAuth(Boolean(e.detail?.authed)));
   function close() { open = false; generation++; modal.classList.add('hidden'); btn.classList.remove('on'); if (authed) btn.focus(); }
   function render() {

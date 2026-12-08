@@ -5,8 +5,10 @@
 # that NewsMap and other apps use is left alone. OMNIROUTE_NODE overrides the node.exe that is used.
 # Its own settings (loopback only, API key required, secrets) live in %USERPROFILE%\.omniroute\.env.
 $ErrorActionPreference = 'Stop'
+# Get-NetTCPConnection would load the NetTCPIP CIM module, which keeps about 50 MB in this long-running process.
+function Test-NewsListening([int]$Port) { @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $Port }).Count -gt 0 }
 $port = 20128
-if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Write-Host "OmniRoute already listening on $port"; exit 0 }
+if (Test-NewsListening $port) { Write-Host "OmniRoute already listening on $port"; exit 0 }
 
 $node = $env:OMNIROUTE_NODE
 if (!$node) {
@@ -26,7 +28,7 @@ $ErrorActionPreference = 'Continue'
 try { & $node $cli serve --daemon --no-open --no-tray 2>&1 | Out-Null } finally { Pop-Location; $ErrorActionPreference = 'Stop' }
 
 for ($i = 0; $i -lt 60; $i++) {
-  if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Write-Host "OmniRoute started on 127.0.0.1:$port"; exit 0 }
+  if (Test-NewsListening $port) { Write-Host "OmniRoute started on 127.0.0.1:$port"; exit 0 }
   Start-Sleep -Seconds 1
 }
 throw "OmniRoute did not start listening on $port within 60 s."

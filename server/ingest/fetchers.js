@@ -2,16 +2,27 @@
 // { id, sourceId, source, trust, title, text, url, ts (ISO), lang, geo?: {lat, lon, place, country, precision}, direct?: {...} }
 // `direct` means the source itself is structured enough to become an event without Claude (USGS, GDACS).
 import Parser from 'rss-parser';
+import rssUtils from 'rss-parser/lib/utils.js';
 import { execFile } from 'node:child_process';
 import { config } from '../config.js';
-import { sha1, canonicalUrl, stripHtml } from '../util.js';
-import { readText, assertPublicUrl, fetchPublic, isRefused } from './network.js';
+import { sha1, canonicalUrl, stripHtml, dropTags, STRIP_MAX, sleep } from '../util.js';
+import { readText, readDecoded, assertPublicUrl, fetchPublic, isRefused } from './network.js';
 
 const parser = new Parser({
   timeout: 20_000,
   headers: { 'User-Agent': config.userAgent, Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
   customFields: { item: [['geo:lat', 'geoLat'], ['geo:long', 'geoLong'], ['georss:point', 'georssPoint'], ['gdacs:alertlevel', 'alertLevel'], ['gdacs:eventtype', 'eventType'], ['gdacs:country', 'gdacsCountry'], ['gdacs:datemodified', 'dateModified']] },
 });
+
+// rss-parser builds a plain-text "snippet" of every description while it parses, with regexes that take quadratic time
+// on a long run of "<" (one hostile item froze the server). Its parser calls utils.stripHtml through this shared
+// object, so the linear version from util.js takes its place.
+rssUtils.stripHtml = (str) => dropTags(String(str ?? '').slice(0, STRIP_MAX), '');
+
+// What one poll may bring in, whatever the feed sends: a feed is untrusted, and every item is held in memory, compared
+// with the map and sent to the model.
+export const MAX_ITEMS = 300, MAX_TITLE = 400, MAX_URL = 2000;
+const clipUrl = (u) => (String(u || '').length <= MAX_URL ? String(u || '') : '');
 
 function itemId(sourceId, url, title) {
   return sha1(url ? canonicalUrl(url) : `${sourceId}|${title}`);
@@ -64,20 +75,38 @@ const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*';
 // Network-level failures worth a second try a moment later: resolver hiccups under load, resets, slow hosts.
 const transient = (e) => /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|aborted|curl exit (6|7|28|35|52|56)\b/i.test(`${e?.message || e} ${e?.cause?.message || ''}`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function fetchOnce(url, timeoutMs, signal) {
+// ---- Feeds that have not changed ----
+// Most polls bring back the feed that the poll before brought: some 300 feeds a minute were downloaded, unpacked and
+// parsed in full to find nothing new (a third of this server's CPU, and most of its download traffic). A poll with a
+// `memo` (fetchRss keeps one per source) now does two cheaper things first:
+//   1. it sends the ETag / Last-Modified the server gave last time, and a 304 answer ends the poll with no body;
+//   2. a body that is byte for byte the one parsed last time is not parsed again.
+// Either way the poll ends as UNCHANGED, which is exact: the same feed holds the same items, all of them seen already.
+// A server that answers 304 when it should not would hide its news, so every CONDITIONAL_MS the feed is asked for in
+// full, whatever it said before. Nothing is remembered until a body has been parsed successfully.
+export const UNCHANGED = Symbol('unchanged feed');
+const CONDITIONAL_MS = 6 * 3600_000;
+const feedMemo = new Map(); // source id -> { etag, modified, hash, fullAt }: one small entry per source
+export const feedSkips = { notModified: 0, sameBody: 0, full: 0 };
+const validators = (memo) => (memo?.hash && Date.now() - memo.fullAt < CONDITIONAL_MS
+  ? { ...(memo.etag ? { 'If-None-Match': memo.etag } : {}), ...(memo.modified ? { 'If-Modified-Since': memo.modified } : {}) } : {});
+
+async function fetchOnce(url, timeoutMs, signal, memo) {
   await assertPublicUrl(url); // outside the try: a refused address must not fall through to curl
   try {
     signal?.throwIfAborted();
-    const res = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
+    const cond = validators(memo);
+    const res = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent, Accept: ACCEPT, ...cond }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
+    if (res.status === 304 && Object.keys(cond).length) { await res.body?.cancel().catch(() => {}); return UNCHANGED; }
+    if (memo && res.ok) memo.seen = { etag: String(res.headers.get('etag') || '').slice(0, 300), modified: String(res.headers.get('last-modified') || '').slice(0, 60) };
     if ([401, 403, 406, 429, 503].includes(res.status)) {
       // Probably a bot shield: one more go through curl with a browser UA before giving up.
       await res.body?.cancel().catch(() => {});
       try { return await curlText(url, timeoutMs, BROWSER_UA, signal); } catch { signal?.throwIfAborted(); throw new Error(`HTTP ${res.status}`); }
     }
     if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
-    return await readText(res);
+    return await readDecoded(res);
   } catch (e) {
     // Some hosts (notably Iranian and Venezuelan state media) refuse Node's TLS handshake but accept curl's.
     signal?.throwIfAborted();
@@ -87,19 +116,29 @@ async function fetchOnce(url, timeoutMs, signal) {
   }
 }
 
-export async function fetchFeedText(url, { timeoutMs = 20_000, signal } = {}) {
+// With a `memo` (see "Feeds that have not changed") the answer can be UNCHANGED instead of the text; `memo.next` is
+// then what to remember once the text has been parsed.
+export async function fetchFeedText(url, { timeoutMs = 20_000, signal, memo } = {}) {
   let text;
-  try { text = await fetchOnce(url, timeoutMs, signal); }
+  if (memo) memo.seen = null; // validators only ever come from the answer of this poll
+  try { text = await fetchOnce(url, timeoutMs, signal, memo); }
   catch (e) {
     signal?.throwIfAborted();
     if (isRefused(e) || !transient(e)) throw e;
     await sleep(1500 + Math.random() * 2000);
-    text = await fetchOnce(url, timeoutMs, signal);
+    text = await fetchOnce(url, timeoutMs, signal, memo);
   }
+  if (text === UNCHANGED) { feedSkips.notModified++; return UNCHANGED; }
   text = text.replace(/^﻿/, '');
   const start = text.search(/<\?xml|<rss|<feed|<rdf:RDF/i);
   if (start < 0 && /^\s*<!doctype html|<html/i.test(text)) throw new Error('not a feed: server returned an HTML page');
   if (start > 0) text = text.slice(start);
+  if (memo) {
+    const hash = sha1(text);
+    memo.next = { etag: memo.seen?.etag || '', modified: memo.seen?.modified || '', hash, fullAt: Date.now() };
+    if (hash === memo.hash) { feedSkips.sameBody++; return UNCHANGED; }
+    feedSkips.full++;
+  }
   return text;
 }
 
@@ -108,6 +147,7 @@ const txt = (v) => v == null ? '' : typeof v === 'object' ? String(v._ ?? v['#te
 
 export async function parseFeed(url, opts = {}) {
   const text = await fetchFeedText(url, opts);
+  if (text === UNCHANGED) return UNCHANGED; // only with opts.memo
   try { return await parser.parseString(text); }
   catch (e1) {
     // Repair bare ampersands / stray control chars and retry with the tolerant parser.
@@ -119,12 +159,16 @@ export async function parseFeed(url, opts = {}) {
 
 export async function fetchRss(source, { signal } = {}) {
   // The wide net is full of slow small sites: give tier 3/4 more time than the wires.
-  const feed = await parseFeed(source.url, { signal, timeoutMs: (source.tier || 1) >= 3 ? 35_000 : 20_000 });
+  const memo = { ...feedMemo.get(source.id) };
+  const feed = await parseFeed(source.url, { signal, timeoutMs: (source.tier || 1) >= 3 ? 35_000 : 20_000, memo });
+  // Parsed (now, or this very body before): remember it. A 304 leaves the memo alone, so its age keeps counting.
+  if (memo.next) feedMemo.set(source.id, memo.next);
+  if (feed === UNCHANGED) return Object.assign([], { unchanged: true });
   const out = [];
-  for (const it of feed.items || []) {
-    const title = stripHtml(txt(it.title));
+  for (const it of (feed.items || []).slice(0, MAX_ITEMS)) {
+    const title = stripHtml(txt(it.title).slice(0, 4000)).slice(0, MAX_TITLE);
     if (!title) continue;
-    let url = txt(it.link) || txt(it.guid) || '';
+    let url = clipUrl(txt(it.link)) || clipUrl(txt(it.guid)) || '';
     // Google News RSS wraps links; keep them (they redirect) but dedupe on title+source for those.
     const isGoogle = /news\.google\.com/.test(source.url);    // Google News "content" is just the title plus publisher name; it adds nothing and pollutes summaries.
     const text = isGoogle ? '' : stripHtml(txt(it.contentSnippet || it.content || it.summary || it.description)).slice(0, 600);
@@ -160,7 +204,7 @@ export async function fetchTelegram(source, { signal } = {}) {
     const title = (firstSentence.length >= 20 && firstSentence.length <= 220 ? firstSentence : text.slice(0, 180)).trim();
     out.push({
       id: sha1(`tg|${post}`), sourceId: source.id, source: source.name, trust: source.trust, lang: source.lang || '',
-      title, text: text.slice(0, 600), url: links[0] || `https://t.me/${post}`, ts: parseDate(dt) || new Date().toISOString(),
+      title, text: text.slice(0, 600), url: clipUrl(links[0]) || `https://t.me/${String(post).slice(0, 200)}`, ts: parseDate(dt) || new Date().toISOString(),
     });
   }
   return out;
@@ -176,12 +220,12 @@ export async function fetchUsgs(source, { signal } = {}) {
     const mag = Number(p.mag);
     if (!(mag >= 5.0)) continue; // only quakes people actually care about
     const severity = mag >= 7 ? 5 : mag >= 6.3 ? 4 : mag >= 5.8 ? 3 : 2;
-    const place = p.place || 'unknown location';
+    const place = String(p.place || 'unknown location').slice(0, 200);
     const title = `M${mag.toFixed(1)} earthquake ${place}${p.tsunami ? ' — tsunami advisory' : ''}`;
     out.push({
       id: sha1(`usgs|${f.id}`), sourceId: source.id, source: source.name, trust: 3, lang: 'en',
       title, text: `Magnitude ${mag.toFixed(1)}, depth ${Math.round(f.geometry.coordinates[2])} km. ${p.alert ? `PAGER alert: ${p.alert}.` : ''}`.trim(),
-      url: p.url, ts: new Date(p.time).toISOString(),
+      url: clipUrl(p.url), ts: new Date(p.time).toISOString(),
       direct: { category: 'disaster', severity, score: 55 + severity * 9, place, country: '', precision: 'city', lat, lon, summary: `Magnitude ${mag.toFixed(1)} earthquake, ${place}, depth ${Math.round(f.geometry.coordinates[2])} km.` },
     });
   }
@@ -191,8 +235,9 @@ export async function fetchUsgs(source, { signal } = {}) {
 export async function fetchGdacs(source, { signal } = {}) {
   const feed = await parseFeed(source.url, { signal });
   const out = [];
-  for (const it of feed.items || []) {
-    const title = stripHtml(it.title);
+  for (const it of (feed.items || []).slice(0, MAX_ITEMS)) {
+    const title = stripHtml(txt(it.title).slice(0, 4000)).slice(0, MAX_TITLE);
+    const country = String(it.gdacsCountry || '').slice(0, 120);
     const level = (it.alertLevel || title.match(/^(Green|Orange|Red)/i)?.[1] || 'Green').toLowerCase();
     if (level === 'green') continue; // only Orange/Red alerts are noteworthy
     let lat = Number(it.geoLat), lon = Number(it.geoLong);
@@ -202,8 +247,8 @@ export async function fetchGdacs(source, { signal } = {}) {
     const ts = parseDate(it.dateModified, it.isoDate, it.pubDate) || new Date().toISOString();
     out.push({
       id: sha1(`gdacs|${it.guid || it.link}|${level}`), sourceId: source.id, source: source.name, trust: 3, lang: 'en',
-      title: title.replace(/\s+\d{2}\/\d{2}\/\d{4}.*$/, ''), text: stripHtml(it.contentSnippet || it.content || '').slice(0, 500), url: it.link, ts,
-      direct: { category: 'disaster', severity, score: 60 + severity * 8, place: it.gdacsCountry || '', country: it.gdacsCountry || '', precision: 'region', lat, lon, summary: stripHtml(it.contentSnippet || it.content || '').slice(0, 300) },
+      title: title.replace(/\s+\d{2}\/\d{2}\/\d{4}.*$/, ''), text: stripHtml(it.contentSnippet || it.content || '').slice(0, 500), url: clipUrl(txt(it.link)), ts,
+      direct: { category: 'disaster', severity, score: 60 + severity * 8, place: country, country, precision: 'region', lat, lon, summary: stripHtml(it.contentSnippet || it.content || '').slice(0, 300) },
     });
   }
   return out;

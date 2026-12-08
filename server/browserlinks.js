@@ -47,7 +47,7 @@ export function browserProfiles() {
 }
 
 // Firefox writes its open tabs as "mozLz40\0" + size + one LZ4 block.
-function mozLz4(buf) {
+export function mozLz4(buf) {
   if (buf.length < 12 || buf.toString('latin1', 0, 8) !== 'mozLz40\0') return buf;
   const size = buf.readUInt32LE(8); if (size > MAX_FILE) return buf;
   const out = Buffer.allocUnsafe(size); let i = 12, o = 0;

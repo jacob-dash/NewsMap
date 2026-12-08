@@ -4,6 +4,7 @@
 // once: results are cached on disk (data/translations.json), so a restart or a happenings refresh costs nothing.
 // A full day is a few thousand short strings, a few cents.
 import fs from 'node:fs';
+import { writeFileAtomicSync } from './util.js';
 import path from 'node:path';
 import { llmClient } from './llm.js';
 import { z } from 'zod';
@@ -20,7 +21,7 @@ function flush() {
   if (!dirty) return;
   // The oldest entries go from memory as well as from the file; the Map used to grow for as long as the server ran.
   for (const k of cache.keys()) { if (cache.size <= MAX_CACHE) break; cache.delete(k); }
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(FILE, JSON.stringify([...cache.entries()])); dirty = false; }
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeFileAtomicSync(FILE, JSON.stringify([...cache.entries()])); dirty = false; }
   catch (e) { console.error('[translate] save failed', e.message); }
 }
 setInterval(flush, 60_000).unref();
@@ -60,9 +61,21 @@ export function translate(text, lang, cb) {
   if (queue.size >= 60) run(); else if (!timer) timer = setTimeout(run, 20_000);
 }
 
+// At most this many calls an hour (60 strings each). A flood of look-alike titles attached to one event used to
+// queue a translation each and run call after call with no ceiling.
+const MAX_CALLS_PER_HOUR = Math.max(1, Number(process.env.TRANSLATE_CALLS_PER_HOUR) || 120);
+let calls = [];
 async function run() {
   clearTimeout(timer); timer = null;
   if (busy || !queue.size) return;
+  const hourAgo = Date.now() - 3600_000;
+  calls = calls.filter((t) => t > hourAgo);
+  if (calls.length >= MAX_CALLS_PER_HOUR) {
+    // Over the ceiling: what is waiting beyond one batch is dropped (not cached, so it is asked again when next seen).
+    for (const k of [...queue.keys()].slice(60)) queue.delete(k);
+    timer = setTimeout(run, Math.max(5_000, calls[0] + 3600_000 - Date.now())); return;
+  }
+  calls.push(Date.now());
   if (Date.now() < backoffUntil) { timer = setTimeout(run, backoffUntil - Date.now() + 1000); return; }
   busy = true;
   const entries = [...queue.entries()].slice(0, 60);
@@ -82,6 +95,9 @@ async function run() {
     entries.forEach(([text, cbs], i) => {
       const en = by.get(i);
       if (en === undefined) return; // left out of the answer: not cached, so a later request retries it
+      // A translation is about as long as its original. One that is many times longer is not a translation (the
+      // strings are untrusted text and share a batch): the original stays.
+      if (en.length > Math.max(120, text.length * 4)) { cache.set(text, ''); dirty = true; return; }
       cache.set(text, en && en !== text ? en : '');
       dirty = true;
       if (en && en !== text) for (const cb of cbs) { try { cb(en); } catch (e) { console.error('[translate] callback', e.message); } }

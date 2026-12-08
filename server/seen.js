@@ -1,6 +1,7 @@
 // The seen-id file: one id per line, "<id> <time in base 36>". Read and written in small pieces so a million ids
 // never have to sit in memory twice. See store.js for why it is its own file.
 import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -12,6 +13,10 @@ export const seenLine = (id, ts) => `${String(id).replace(/[\r\n]/g, ' ')} ${ts.
 // one-in-ten-trillion chance per lookup at this size, and the cost would be one skipped feed item.
 // The ids themselves are not kept: the file is the only full copy (see compactSeenFile).
 const HEX16 = /^[0-9a-f]{16}/;
+// The table doubles at 85 % full and a prune sizes it to at most 70 %. Linear probing over flat typed arrays stays a
+// handful of reads even at 85 %, and the old 60 % / 50 % rule had 1.4 million ids in a 4-million-slot table (48 MB)
+// instead of a 2-million one (24 MB).
+const MAX_LOAD = 0.85, PRUNED_LOAD = 0.7;
 export class SeenSet {
   constructor(capacity = 1 << 16) { this.alloc(capacity); }
   alloc(capacity) {
@@ -32,7 +37,7 @@ export class SeenSet {
   set(id, ms) {
     let i = this.find(id);
     if (i < 0) {
-      if (this.size + 1 > this.cap * 0.6) { this.rebuild(this.cap * 2, 0); i = this.find(id); }
+      if (this.size + 1 > this.cap * MAX_LOAD) { this.rebuild(this.cap * 2, 0); i = this.find(id); }
       if (i < 0) { i = ~i; this.hi[i] = this.kh; this.lo[i] = this.kl; this.size++; }
     }
     this.ts[i] = Math.max(1, Math.floor(ms / 1000));
@@ -56,7 +61,7 @@ export class SeenSet {
     const gone = this.size - keep;
     if (!gone) return 0;
     let capacity = 1 << 16;
-    while (keep > capacity * 0.5) capacity *= 2;
+    while (keep > capacity * PRUNED_LOAD) capacity *= 2;
     this.rebuild(Math.min(capacity, this.cap), cutoffSec);
     return gone;
   }
@@ -94,12 +99,32 @@ export function writeSeen(file, seen) {
     if (part.length) fs.writeSync(fd, part.join(''));
   } catch (e) { fs.closeSync(fd); try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ } throw e; }
   fs.closeSync(fd);
-  fs.renameSync(tmp, file);
+  swapIn(tmp, file);
+}
+
+// The swap itself can fail (another process has the file open for a moment) and a process can be stopped half way
+// through a rewrite. Either used to leave "<file>.<pid>.tmp" behind for good, a full copy each time (sixteen of them,
+// 960 MB, by 2026-12-07). A failed swap removes its copy, and every rewrite first removes copies left by processes that
+// are long gone (older than ten minutes: a rewrite takes seconds).
+function swapIn(tmp, file) {
+  try { fs.renameSync(tmp, file); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ } throw e; }
+}
+function removeStaleCopies(file) {
+  try {
+    const dir = path.dirname(file), base = path.basename(file), mine = `${base}.${process.pid}.tmp`;
+    for (const f of fs.readdirSync(dir)) {
+      if (f === mine || !f.startsWith(`${base}.`) || !/^\.\d+\.tmp$/.test(f.slice(base.length))) continue;
+      const p = path.join(dir, f);
+      try { if (Date.now() - fs.statSync(p).mtimeMs > 10 * 60_000) fs.unlinkSync(p); } catch { /* in use or already gone */ }
+    }
+  } catch { /* no folder yet */ }
 }
 
 // Rewrites the file without the lines older than `cutoffMs` (and without unreadable ones), straight from the file:
 // memory no longer holds the ids. Creates an empty file when there is none.
 export function compactSeenFile(file, cutoffMs) {
+  removeStaleCopies(file);
   const tmp = `${file}.${process.pid}.tmp`, fd = fs.openSync(tmp, 'w');
   try {
     let part = [];
@@ -112,5 +137,5 @@ export function compactSeenFile(file, cutoffMs) {
     if (part.length) fs.writeSync(fd, part.join(''));
   } catch (e) { fs.closeSync(fd); try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ } throw e; }
   fs.closeSync(fd);
-  fs.renameSync(tmp, file);
+  swapIn(tmp, file);
 }

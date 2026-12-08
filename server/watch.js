@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import { getLists, getMedia, saveEntry, searchAnime, accountInfo, getListVersion } from './anime.js';
+import { mozLz4 } from './browserlinks.js';
+import { nativeHelper } from './helper.js';
 
 const POLL_SECONDS = 5, GONE_AFTER_MS = 30_000;
 const state = { current: null, history: [], child: null, lastTick: null, error: null, titles: [], tabs: [] };
@@ -71,10 +73,15 @@ export function parseTitle(raw, app = '') {
 // A page URL -> { anilistId, episode } for sites that carry the id, or { title, episode } from a slug, or null.
 const URL_RULES = [
   { site: '0neko', re: /0neko\.[a-z]+\/#?\/?watch\/(\d+)\/(\d+)/i, pick: (m) => ({ anilistId: Number(m[1]), episode: Number(m[2]) }) },
+  // AnimeViewer (anime.spherein.space, or its local port 8796): /show/<AniList id>?ep=9. The tab title is only
+  // "<show> · Anime", so the URL is the one place the episode shows up.
+  { site: 'animeviewer', re: /^https?:\/\/(?:anime\.spherein\.space|(?:localhost|127\.0\.0\.1):8796)\/show\/(\d+)\?(?:[^#]*&)?ep=(\d+)/i, pick: (m) => ({ anilistId: Number(m[1]), episode: Number(m[2]) }) },
+  // AnimeViewer playing an AnimDL show it could not tie to AniList: /watch?url=…&name=<show>&ep=3
+  { site: 'animeviewer', re: /^https?:\/\/(?:anime\.spherein\.space|(?:localhost|127\.0\.0\.1):8796)\/watch\?([^#]*)/i, pick: (m) => { const q = new URLSearchParams(m[1]); const title = clean(q.get('name')); const episode = Number(q.get('ep')); return title.length >= 2 && episode > 0 ? { title, episode, season: null } : null; } },
 ];
 export function parseUrl(url) {
   const u = String(url || '');
-  for (const r of URL_RULES) { const m = u.match(r.re); if (m) return { site: r.site, ...r.pick(m) }; }
+  for (const r of URL_RULES) { const m = u.match(r.re); if (m) { const p = r.pick(m); return p ? { site: r.site, ...p } : null; } }
   // Generic slugs: /watch/frieren-beyond-journeys-end-18542?ep=5, /sousou-no-frieren-episode-5, /watch/x#ep=5
   const ep = u.match(/(?:[?&#]|\/|-)(?:ep(?:isode)?)[-_=/]?(\d{1,4})(?![\d-])/i);
   if (!ep) return null;
@@ -134,9 +141,16 @@ export async function matchAnime(parsed) {
 // ---- 3a. Window titles (one PowerShell child, printing every few seconds; exits with us) ----
 function startChild() {
   if (process.platform !== 'win32') { state.error = 'window titles are only read on Windows'; return; }
-  const apps = config.anime.watchApps.map((a) => `'${a.replace(/'/g, "''")}'`).join(',');
-  const script = `$ErrorActionPreference='SilentlyContinue'; while ($true) { if (-not (Get-Process -Id ${process.pid})) { exit }; Get-Process -Name ${apps} | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.Name + [char]9 + $_.MainWindowTitle }; Write-Output '--'; Start-Sleep -Seconds ${POLL_SECONDS} }`;
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  state.child = true; // claimed while the helper is built
+  nativeHelper().then((exe) => {
+    // The small native helper when it could be built, else a PowerShell loop that prints the same lines.
+    const apps = config.anime.watchApps;
+    const ps = () => `$ErrorActionPreference='SilentlyContinue'; while ($true) { if (-not (Get-Process -Id ${process.pid})) { exit }; Get-Process -Name ${apps.map((a) => `'${a.replace(/'/g, "''")}'`).join(',')} | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.Name + [char]9 + $_.MainWindowTitle }; Write-Output '--'; Start-Sleep -Seconds ${POLL_SECONDS} }`;
+    const [cmd, args] = exe ? [exe, ['titles', String(process.pid), String(POLL_SECONDS), apps.join(',')]] : ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps()]];
+    readTitles(spawn(cmd, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
+  });
+}
+function readTitles(child) {
   state.child = child;
   let buf = '', batch = [];
   child.stdout.setEncoding('utf8');
@@ -153,29 +167,15 @@ function startChild() {
   child.on('exit', (code) => { state.child = null; if (!stopping) { console.warn(`[watch] title reader exited (${code}); restarting in 30 s`); setTimeout(startChild, 30_000).unref(); } });
 }
 let stopping = false;
-process.on('exit', () => { stopping = true; state.child?.kill(); });
+process.on('exit', () => { stopping = true; state.child?.kill?.(); });
 
 // ---- 3b. Firefox-family session stores: the selected tab's URL and title per window ----
-// mozlz4 = 8-byte magic, 4-byte little-endian size, then one LZ4 block.
-function lz4Block(src, dstLen) {
-  const dst = Buffer.alloc(dstLen); let si = 0, di = 0;
-  while (si < src.length) {
-    const token = src[si++]; let lit = token >> 4;
-    if (lit === 15) { let b; do { b = src[si++]; lit += b; } while (b === 255); }
-    src.copy(dst, di, si, si + lit); si += lit; di += lit;
-    if (si >= src.length) break;
-    const off = src[si] | (src[si + 1] << 8); si += 2;
-    let ml = token & 15;
-    if (ml === 15) { let b; do { b = src[si++]; ml += b; } while (b === 255); }
-    ml += 4; let ref = di - off;
-    for (let i = 0; i < ml; i++) dst[di++] = dst[ref++];
-  }
-  return dst.subarray(0, di);
-}
+// mozlz4 = 8-byte magic, 4-byte little-endian size, then one LZ4 block (decoded by browserlinks.js, which caps the
+// size and copes with a file cut off mid-write).
 export function readMozLz4(file) {
   const buf = fs.readFileSync(file);
   if (buf.subarray(0, 8).toString('latin1') !== 'mozLz40\0') throw new Error('not a mozlz4 file');
-  return JSON.parse(lz4Block(buf.subarray(12), buf.readUInt32LE(8)).toString('utf8'));
+  return JSON.parse(mozLz4(buf).toString('utf8'));
 }
 const PROFILE_ROOTS = () => [['librewolf', path.join(process.env.APPDATA || '', 'librewolf', 'Profiles')], ['firefox', path.join(process.env.APPDATA || '', 'Mozilla', 'Firefox', 'Profiles')]];
 const sessionCache = new Map(); // file -> { mtimeMs, tabs }
@@ -244,10 +244,12 @@ async function commit(c, result) {
   const a = c.match.anime;
   c.done = true;
   try {
-    if (c.match.listed && c.episode <= (a.progress || 0)) { c.result = 'already'; return; }
     const total = a.episodes || 0, finished = total && c.episode >= total;
+    // Progress already there (AnimeViewer marks it itself at 85 %) still needs the finale to flip the show to
+    // Completed when it is not yet.
+    if (c.match.listed && c.episode <= (a.progress || 0) && !(finished && a.status !== 'COMPLETED' && a.status !== 'REPEATING')) { c.result = 'already'; return; }
     const status = finished ? 'COMPLETED' : (!c.match.listed || ['PLANNING', 'PAUSED', 'DROPPED'].includes(a.status)) ? 'CURRENT' : undefined;
-    const saved = await saveEntry({ mediaId: a.id, progress: c.episode, status });
+    const saved = await saveEntry({ mediaId: a.id, progress: Math.max(c.episode, a.progress || 0), status });
     c.result = result; c.saved = { progress: saved.progress, status: saved.status };
     console.log(`[watch] ${a.title}: episode ${c.episode} saved to AniList (${saved.status})`);
   } catch (e) { c.result = 'failed'; c.error = e.message; console.warn(`[watch] update failed: ${e.message}`); }

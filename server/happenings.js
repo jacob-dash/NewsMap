@@ -6,7 +6,7 @@ import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { countryName, countryCentroid, CITIES } from './gazetteer.js';
 import { lookup as geocodeLookup } from './geocode.js';
-import { httpUrl, haversineKm } from './util.js';
+import { httpUrl, haversineKm, writeFileAtomic } from './util.js';
 import { translate } from './translate.js';
 
 const c = config.happenings;
@@ -203,7 +203,7 @@ async function raArea(name) {
   const list = d?.areas || [];
   const a = list.find((x) => x.name.toLowerCase() === k) || list.find((x) => x.country?.name?.toLowerCase() === k && x.isCountry) || list[0] || null;
   raAreas[k] = a ? { id: Number(a.id), name: a.name, isCountry: Boolean(a.isCountry), tz: a.ianaTimeZone || 'UTC', country: a.country?.name || '', cc: RA_CC[a.country?.urlCode] || a.country?.urlCode || '' } : null;
-  fs.promises.writeFile(RA_AREAS_FILE, JSON.stringify(raAreas, null, 1)).catch(() => {});
+  writeFileAtomic(RA_AREAS_FILE, JSON.stringify(raAreas, null, 1)).catch(() => {});
   await sleep(300);
   return raAreas[k];
 }
@@ -245,7 +245,7 @@ async function fetchRA() {
             id: `ra:${e.id}`, name: String(e.title || '').trim(), kind: e.isFestival ? 'festival' : 'nightlife', genre: genres.join(' · ') || (e.isFestival ? 'Festival' : 'Club night'),
             venue: v.name || '', city, country: v.area?.country?.name || area.country, cc,
             lat, lon, approx, start: zonedToUtc(e.startTime, tz), end: e.endTime ? zonedToUtc(e.endTime, tz) : null, local: String(e.startTime).slice(0, 16),
-            url: `https://ra.co${e.contentUrl || ''}`, src: 'ra', price: e.isTicketed ? 'tickets on RA' : '', going: Number(e.attending) || 0, artists: artists.slice(0, 4).join(', ') + (artists.length > 4 ? ` +${artists.length - 4}` : ''),
+            url: `https://ra.co${/^\/[\w\-/.]*$/.test(String(e.contentUrl || '')) ? e.contentUrl : ''}`, src: 'ra', price: e.isTicketed ? 'tickets on RA' : '', going: Number(e.attending) || 0, artists: artists.slice(0, 4).join(', ') + (artists.length > 4 ? ` +${artists.length - 4}` : ''),
           });
         }
         if (rows.length < 50 || page * 50 >= (d?.eventListings?.totalResults || 0)) break;
@@ -286,7 +286,7 @@ async function refreshAll() {
   happenings.events = [...keep('tm', tm), ...keep('ra', ra), ...keep('wd', wd)];
   // Event names in other scripts (Cyrillic, CJK, Arabic...) get an English version; cached, so only new names cost anything.
   for (const e of happenings.events) if (!e.nameEn) translate(e.name, '', (en) => { e.nameEn = en; });
-  fs.promises.writeFile(FILE, JSON.stringify({ fetchedAt: new Date().toISOString(), events: happenings.events })).catch(() => {});
+  writeFileAtomic(FILE, JSON.stringify({ fetchedAt: new Date().toISOString(), events: happenings.events })).catch(() => {});
 }
 
 // ---- Queries ----
@@ -340,6 +340,8 @@ export function startHappenings() {
   } catch { /* first run */ }
   if (!c.ticketmasterKey) log('no TICKETMASTER_API_KEY: only Wikidata festivals/fairs; add a free key for concerts, sports and nightlife');
   // First refresh after the wires have had their first go; sooner if the cache is stale.
-  setTimeout(refreshHappenings, age > c.refreshHours * 3600_000 / 2 ? 8_000 : 60_000).unref();
-  setInterval(refreshHappenings, c.refreshHours * 3600_000).unref();
+  // A restart does not refresh what is still fresh: the first run waits until the saved copy is due (each run spends
+  // Ticketmaster's daily quota and reads every Resident Advisor area).
+  const every = c.refreshHours * 3600_000;
+  setTimeout(() => { refreshHappenings(); setInterval(refreshHappenings, every).unref(); }, Math.max(8_000, every - age)).unref();
 }

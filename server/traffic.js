@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { config, DATA_DIR } from './config.js';
-import { haversineKm } from './util.js';
+import { haversineKm, writeFileAtomic } from './util.js';
 
 const OSKY_URL = 'https://opensky-network.org/api/states/all?extended=1';
 const OSKY_TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
@@ -17,13 +17,14 @@ const feed = (extra) => ({ enabled: true, count: 0, lastOk: null, lastError: nul
 export const traffic = {
   air: new Map(), // icao24 -> { hex, lat, lon, trk, alt (m), spd (km/h), cs, cc, gnd, ts, hist, turn }
   mil: new Map(), // icao24 -> { hex, lat, lon, trk, alt, spd, cs, reg, type, sq, ts, hist, turn }
-  sea: new Map(), // mmsi -> { id, lat, lon, cog, sog (kn), hdg, name, tc, ts, hist }
+  sea: new Map(), // mmsi -> { id, lat, lon, cog, sog (kn), name, tc, dest, ts, hist }
   status: {
     air: feed({ source: 'OpenSky', auth: Boolean(t.openskyId && t.openskySecret), intervalSec: t.flightsSeconds }),
     mil: feed({ source: 'adsb.lol', intervalSec: t.milSeconds }),
     sea: feed({ source: 'aisstream.io', enabled: Boolean(t.aisKey), connected: false, msgs: 0 }),
   },
 };
+let airTurning = 0; // aircraft currently flagged as turning (pollOpenSky)
 const shipStatic = new Map(); // mmsi -> { name, tc, dest }; persisted so ship classes survive restarts
 
 const log = (...a) => console.log('[traffic]', ...a);
@@ -32,24 +33,26 @@ const fail = (k, e) => { traffic.status[k].lastError = String(e?.message || e).s
 const expire = (map, maxAgeMs) => { const cut = Date.now() - maxAgeMs; for (const [k, v] of map) if (v.ts < cut) map.delete(k); };
 
 // ---- Track history (for trails and course-change detection) ----
+// One flat array per vehicle, four numbers a fix: [ts, lat, lon, trk, ts, lat, lon, trk, ...]. An array per fix cost
+// about twice as much, and there are some 40,000 vehicles with up to 40 fixes each.
 const HIST = { air: 24, mil: 40, sea: 10 };
 function pushHist(rec, prev, kind, minMoveDeg, minGapMs) {
-  const h = prev?.hist || [];
-  const last = h[h.length - 1];
-  if (!last || (rec.ts - last[0] >= minGapMs && (Math.abs(rec.lat - last[1]) > minMoveDeg || Math.abs(rec.lon - last[2]) > minMoveDeg))) {
-    h.push([rec.ts, rec.lat, rec.lon, Math.round(rec.trk || 0)]);
-    if (h.length > HIST[kind]) h.shift();
+  const h = prev?.hist || [], n = h.length;
+  if (!n || (rec.ts - h[n - 4] >= minGapMs && (Math.abs(rec.lat - h[n - 3]) > minMoveDeg || Math.abs(rec.lon - h[n - 2]) > minMoveDeg))) {
+    h.push(rec.ts, rec.lat, rec.lon, Math.round(rec.trk || 0));
+    if (h.length > HIST[kind] * 4) h.splice(0, 4);
   }
   rec.hist = h;
 }
+const histPoints = (h = []) => { const out = []; for (let i = 0; i < h.length; i += 4) out.push([h[i], h[i + 1], h[i + 2], h[i + 3]]); return out; };
 // Heading change (degrees) versus the oldest fix inside the window, for aircraft en route (above 3,000 m). Below that
 // every departure and approach turns, so it is noise.
 function turnOf(rec, windowMs = 20 * 60_000) {
   if (rec.gnd || (rec.alt != null && rec.alt < 3000) || !(rec.spd > 150)) return 0;
-  const h = rec.hist; if (!h || h.length < 2) return 0;
-  const ref = h.find((p) => p[0] >= rec.ts - windowMs);
-  if (!ref || ref === h[h.length - 1]) return 0;
-  let d = Math.abs((rec.trk || 0) - ref[3]) % 360; if (d > 180) d = 360 - d;
+  const h = rec.hist; if (!h || h.length < 8) return 0;
+  let ref = 0; while (ref < h.length && h[ref] < rec.ts - windowMs) ref += 4;
+  if (ref >= h.length - 4) return 0;
+  let d = Math.abs((rec.trk || 0) - h[ref + 3]) % 360; if (d > 180) d = 360 - d;
   return d >= 60 ? Math.round(d) : 0;
 }
 
@@ -82,12 +85,14 @@ async function pollOpenSky() {
     for (const s of d.states || []) {
       if (s[5] == null || s[6] == null) continue;
       const prev = traffic.air.get(s[0]);
-      const rec = { hex: s[0], cs: (s[1] || '').trim(), cc: s[2] || '', lat: s[6], lon: s[5], alt: s[13] ?? s[7] ?? null, spd: s[9] != null ? s[9] * 3.6 : null, trk: s[10] ?? 0, vr: s[11], gnd: Boolean(s[8]), cat: s[17] || 0, ts: (s[4] ? s[4] * 1000 : base) };
+      const rec = { hex: s[0], cs: (s[1] || '').trim(), cc: s[2] || '', lat: s[6], lon: s[5], alt: s[13] ?? s[7] ?? null, spd: s[9] != null ? s[9] * 3.6 : null, trk: s[10] ?? 0, gnd: Boolean(s[8]), ts: (s[4] ? s[4] * 1000 : base) };
       pushHist(rec, prev, 'air', 0.01, 60_000); rec.turn = turnOf(rec);
       traffic.air.set(s[0], rec);
       n++;
     }
     expire(traffic.air, Math.max(2.5 * t.flightsSeconds * 1000, 20 * 60_000));
+    let turning = 0; for (const a of traffic.air.values()) if (a.turn) turning++;
+    airTurning = turning; // counted once a poll, not on every /api/traffic request
     traffic.status.air.snapshotAt = new Date(base).toISOString();
     traffic.status.air.credits = Number(r.headers.get('x-rate-limit-remaining')) || null;
     ok('air', n);
@@ -136,7 +141,7 @@ function loadShipStatic() {
 let staticDirty = false;
 function saveShipStatic() {
   if (!staticDirty) return; staticDirty = false;
-  fs.promises.writeFile(STATIC_FILE, JSON.stringify([...shipStatic])).catch((e) => log('ship static save failed:', e.message));
+  writeFileAtomic(STATIC_FILE, JSON.stringify([...shipStatic])).catch((e) => log('ship static save failed:', e.message));
 }
 let aisWs = null, aisBackoff = 5_000, lastOkMs = 0;
 function connectAis() {
@@ -160,7 +165,7 @@ function connectAis() {
       if (md.latitude == null || md.longitude == null || Math.abs(md.latitude) > 90) return;
       const st = shipStatic.get(id);
       const prev = traffic.sea.get(id);
-      const rec = { id, lat: md.latitude, lon: md.longitude, cog: p.Cog ?? prev?.cog ?? 0, sog: p.Sog ?? prev?.sog ?? 0, hdg: p.TrueHeading ?? 511, nav: p.NavigationalStatus ?? 15, name: (md.ShipName || st?.name || prev?.name || '').trim(), tc: st?.tc || prev?.tc || 'other', dest: st?.dest || prev?.dest || '', ts: Date.now(), hist: prev?.hist };
+      const rec = { id, lat: md.latitude, lon: md.longitude, cog: p.Cog ?? prev?.cog ?? 0, sog: p.Sog ?? prev?.sog ?? 0, name: (md.ShipName || st?.name || prev?.name || '').trim(), tc: st?.tc || prev?.tc || 'other', dest: st?.dest || prev?.dest || '', ts: Date.now(), hist: prev?.hist };
       if (rec.sog >= 1) pushHist(rec, prev, 'sea', 0.002, 180_000);
       traffic.sea.set(id, rec);
     } else if (m.MessageType === 'ShipStaticData') {
@@ -201,7 +206,10 @@ export function thin(items, b, limit, zoom) {
       if (!cur || rank(it) > rank(cur) || (rank(it) === rank(cur) && keyOf(it) < keyOf(cur))) cells.set(k, it);
     }
     if (cells.size <= limit || cell >= 64) return [...cells.values()].slice(0, limit);
-    cell *= 2;
+    // Doubling the cell merges at most four cells into one, so a result k times over the limit needs at least
+    // log4(k) doublings: take them in one step instead of re-bucketing everything up to 13 times (a request with a
+    // deep zoom and a small limit cost that on purpose).
+    cell = Math.min(64, cell * 2 ** Math.max(1, Math.ceil(Math.log(cells.size / limit) / Math.log(4))));
   }
 }
 const r4 = (x) => Math.round(x * 1e4) / 1e4;
@@ -220,7 +228,7 @@ export function queryTraffic({ bbox, kinds, limit, zoom = null }) {
 }
 export function trafficTrack(kind, id) {
   const rec = traffic[kind]?.get(/^(air|mil)$/.test(kind) ? String(id) : Number(id));
-  return { points: rec?.hist || [], turn: rec?.turn || 0 };
+  return { points: histPoints(rec?.hist), turn: rec?.turn || 0 };
 }
 export function trafficNear(lat, lon, km = 150) {
   const c = (map, f = () => true) => { let n = 0; for (const v of map.values()) if (f(v) && Math.abs(v.lat - lat) <= km / 100 && haversineKm(lat, lon, v.lat, v.lon) <= km) n++; return n; };
@@ -234,7 +242,7 @@ export function shipsNear(lat, lon, km) {
 }
 export function trafficStatus() {
   const st = traffic.status;
-  let turning = 0; for (const a of traffic.air.values()) if (a.turn) turning++;
+  const turning = airTurning;
   return { enabled: t.enabled, air: { ...st.air, count: traffic.air.size, turning }, mil: { ...st.mil, count: traffic.mil.size }, sea: { ...st.sea, count: traffic.sea.size, classified: shipStatic.size } };
 }
 // What the public map's legend needs: on or off, how many, which feed, when it last worked. Upstream errors (an HTTP

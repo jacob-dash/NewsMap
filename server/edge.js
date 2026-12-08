@@ -17,6 +17,10 @@
 //      answered 404 here. Anubis 1.28 drops X-Real-IP on such a path and shows its "administrator has misconfigured
 //      Anubis" page (with this PC's gateway address) instead of a challenge. Browsers never send these paths.
 //
+//   4. A request carrying a valid X-Sphere-Auth (the spherein.space gateway's sign-in, verified for its Host, for an id
+//      in ADMIN_GITHUB_IDS) goes straight to NewsMap: a signed-in admin needs no browser check. NewsMap checks the
+//      header again itself; anything else, a bad or foreign header included, still goes through Anubis.
+//
 // It has no other policy and keeps no state. Started by scripts/run-server.ps1 when ANUBIS_ENABLED=true:
 //   EDGE_BIND=127.0.0.1:3000 EDGE_TARGET=http://127.0.0.1:3002 node server/edge.js
 import http from 'node:http';
@@ -75,13 +79,15 @@ const plain = (res, status, text) => {
   res.end(text);
 };
 
-export function createEdge({ target }) {
-  const to = new URL(target);
-  if (to.protocol !== 'http:') throw new Error('EDGE_TARGET must be an http:// address');
+// backend + trusted: see 4. above (trusted(req) says whether a request may skip the gateway).
+export function createEdge({ target, backend, trusted }) {
+  const to = new URL(target), direct = backend ? new URL(backend) : null;
+  if (to.protocol !== 'http:' || (direct && direct.protocol !== 'http:')) throw new Error('EDGE_TARGET must be an http:// address');
   const agent = new http.Agent({ keepAlive: true, maxSockets: 512 });
   const server = http.createServer((req, res) => {
     if (badPath(req.url)) return plain(res, 404, 'Not found');
-    const up = http.request({ host: to.hostname, port: to.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req), agent }, (reply) => {
+    const via = direct && trusted?.(req) ? direct : to;
+    const up = http.request({ host: via.hostname, port: via.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req), agent }, (reply) => {
       const headers = {};
       for (const [k, v] of Object.entries(reply.headers)) if (!DROP_REPLY.has(k)) headers[k] = v;
       res.writeHead(reply.statusCode || 502, headers);
@@ -102,5 +108,15 @@ export function createEdge({ target }) {
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const bind = process.env.EDGE_BIND || '127.0.0.1:3000', target = process.env.EDGE_TARGET || 'http://127.0.0.1:3002';
   const i = bind.lastIndexOf(':'), host = bind.slice(0, i), port = Number(bind.slice(i + 1));
-  createEdge({ target }).listen(port, host, () => console.log(`[edge] http://${bind} -> ${target}`));
+  // NewsMap's own port and admin ids from .env, for 4. above.
+  const { config } = await import('./config.js'), { identity } = await import('./sphere-auth.js');
+  const backend = `http://127.0.0.1:${config.port}`;
+  // Pinned to the PUBLIC_HOSTS name the request came in on; a guest assertion is refused (it goes through the check).
+  const trusted = (req) => {
+    const h = String(req.headers.host || '').toLowerCase();
+    if (!config.publicHosts.includes(h)) return false;
+    const p = identity(req.headers['x-sphere-auth'], null, { expectHost: h });
+    return Boolean(p && config.oauth.githubIds.includes(String(p.sub)));
+  };
+  createEdge({ target, backend, trusted }).listen(port, host, () => console.log(`[edge] http://${bind} -> ${target} (signed-in admins -> ${backend})`));
 }

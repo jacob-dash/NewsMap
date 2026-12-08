@@ -233,6 +233,6 @@
 
   for (const k of Object.keys(LAYERS)) show(k);
   renderLegend(); loadOverview(); loadFires();
-  setInterval(loadOverview, 5 * 60_000); setInterval(loadFires, 30 * 60_000);
+  setInterval(() => { if (!document.hidden) loadOverview(); }, 5 * 60_000); setInterval(() => { if (!document.hidden) loadFires(); }, 30 * 60_000); // a hidden tab does not poll
   NM.layerStatus ||= {}; Object.defineProperty(NM.layerStatus, 'context', { enumerable: true, get: () => ({ on: Object.keys(on).filter((k) => on[k]), fires: fires?.length || 0, hazards: overview.hazards.length, launches: overview.launches.length }) });
 })();

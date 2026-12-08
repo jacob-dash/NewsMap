@@ -13,7 +13,7 @@ import { store, isWideItem } from './store.js';
 import { heuristicTriage, looksLikeJunk } from './heuristic.js';
 import { sanitize, refine, placeInText, multiPlace } from './geocode.js';
 import { countryName, countryCentroid, findPlaceInText } from './gazetteer.js';
-import { sha1, tokens, haversineKm } from './util.js';
+import { sha1, tokens, tokensOf, jaccard, haversineKm } from './util.js';
 import { geoCheckOn } from './geocheck.js';
 import { record as recordLedger } from './usage.js';
 
@@ -170,16 +170,19 @@ const deskWin = mkWindow();   // items sent to the main (expensive) model
 // ---------- Queue intake ----------
 // The same headline arrives from several feeds (five Google News editions, a wire and its syndications) within minutes;
 // screening it five times is wasted money. The first copy goes through, later copies are dropped for six hours.
-const seenTitles = new Map(); // normalised title -> when first seen
-const titleKey = (t) => [...tokens(t)].sort().join(' ');
+const seenTitles = new Map(); // hash of the normalised title (16 hex characters, not the title itself) -> when first seen
 function isRepeatTitle(item) {
-  const k = titleKey(item.title);
-  if (k.split(' ').length < 3) return false;
+  const words = [...tokens(item.title)];
+  if (words.length < 3) return false;
+  const k = sha1(words.sort().join(' ')).slice(0, 16);
   const now = Date.now();
   const t = seenTitles.get(k);
   if (t && now - t < 6 * 3600_000) return true;
   seenTitles.set(k, now);
-  if (seenTitles.size > 50_000) for (const [key, ts] of seenTitles) { if (now - ts > 6 * 3600_000) seenTitles.delete(key); if (seenTitles.size < 40_000) break; }
+  // Oldest first (Map order is insertion order): drop expired titles from the front, and stop at the first fresh one.
+  // Still too many after that, the oldest go anyway. (Scanning the whole Map for each new title, finding nothing old,
+  // cost 50,000 steps an item.)
+  if (seenTitles.size > 50_000) for (const [key, ts] of seenTitles) { if (now - ts <= 6 * 3600_000 && seenTitles.size <= 40_000) break; seenTitles.delete(key); }
   return false;
 }
 // Wide-net items are screened best first: the keyword score (cached on the item) orders the queue, so when the hourly
@@ -198,14 +201,15 @@ function prioritiseWide() {
 // Wide-net items also pass the keyword pre-filter and the hourly admission cap (overflow is dropped, see above).
 // One duplicate check costs tens of milliseconds on a full map and a batch can look at hundreds of items, so the loop
 // hands the event loop back every SLICE_MS: done in one go it froze the server (pages, SSE, /api/health) for 3-12 s at
-// a time. The list of recent events is built once per slice and again whenever the map gains or loses an event.
+// a time. The list of recent events is built once, and again whenever the map gains or loses an event (events are
+// updated in place, so the list stays good across slices).
 const SLICE_MS = 25;
 const breathe = () => new Promise((resolve) => setImmediate(resolve));
 async function takeBatch(queue, size, wide = false) {
   const batch = [];
   let n = 0, sliceStart = Date.now(), pool = null, poolSize = -1;
   while (queue.length && n < size * 8) {
-    if (Date.now() - sliceStart >= SLICE_MS) { await breathe(); sliceStart = Date.now(); pool = null; }
+    if (Date.now() - sliceStart >= SLICE_MS) { await breathe(); sliceStart = Date.now(); }
     const item = queue.shift(); n++;
     if (item.direct) { applyDirect(item); continue; }
     if (!pool || poolSize !== store.events.size) { pool = store.fuzzyPool(); poolSize = store.events.size; }
@@ -297,11 +301,12 @@ async function runBatch() {
 const MergePair = z.object({ pair: z.number().int(), same: z.boolean() });
 const MergeOutput = z.object({ pairs: z.array(MergePair) });
 const MERGE_SYSTEM = `You maintain the event list of a live world-news map. Each pair below is two event records that might describe the same incident. Answer same=true only when both records are about one and the same incident: another outlet's report of it, a casualty or detail update, or a later development of that specific incident. Answer same=false for distinct incidents even when they share a place, war, election or day: a different city struck, a different race or seat won, a different crash. Also same=false when one record is broader than the other: a roundup, overview, tally or briefing covering several incidents ("midterms reshape Congress", "23 nationals killed in the conflict", "MoD claims strikes on several targets") versus one of the incidents it covers; a reaction, statement, investigation or retaliation versus the incident it responds to. The test: would one pin with one headline represent both records faithfully? Use the times, places, numbers and names; when in doubt, same=false.`;
-const judged = new Map(); // "newerId|olderId" -> when it was judged (pairs are asked once)
+const judged = new Map(); // "idA|idB" (sorted, so the pair keeps its key when the activity order flips) -> when it was judged (pairs are asked once)
+const pairKey = (p) => (p.a.id < p.b.id ? `${p.a.id}|${p.b.id}` : `${p.b.id}|${p.a.id}`);
 async function mergeCheck() {
   const c = getClient();
   if (!c || authFailed || Date.now() < backoffUntil) return;
-  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(`${p.a.id}|${p.b.id}`)).slice(0, 40);
+  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, 40);
   if (!pairs.length) return;
   const brief = (e) => ({ headline: e.headline, summary: (e.summary || '').slice(0, 200), category: e.category, place: [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || null, first_seen: e.firstSeen, last_update: e.lastUpdate, sources: e.sourceCount, source_titles: e.sources.slice(-2).map((s) => s.title) });
   const input = pairs.map((p, i) => ({ pair: i, a: brief(p.a), b: brief(p.b) }));
@@ -321,7 +326,7 @@ async function mergeCheck() {
     for (const r of out.items) {
       const p = pairs[r.pair];
       if (!p) continue;
-      judged.set(`${p.a.id}|${p.b.id}`, now);
+      judged.set(pairKey(p), now);
       if (!r.same || !store.events.has(p.a.id) || !store.events.has(p.b.id)) continue;
       const [keep, drop] = Date.parse(p.a.firstSeen) <= Date.parse(p.b.firstSeen) ? [p.a, p.b] : [p.b, p.a];
       console.log(`[triage] merged "${drop.headline.slice(0, 80)}" into "${keep.headline.slice(0, 80)}"`);
@@ -385,9 +390,11 @@ async function locatePass() {
         output_config: { effort: 'low', format: zodOutputFormat(LocateOutput) },
       }, LocateItem);
       recordUsage(config.stage1Model, out.res, batch.length, 'locate');
+      const asked = new Set(batch.map((e) => e.id)); // an answer about any other event is ignored
       for (const r of out.items) {
-        const e = store.events.get(r.id);
+        const e = asked.delete(r.id) ? store.events.get(r.id) : null;
         if (!e || (e.lat != null && !specificOnly.has(e.id))) continue;
+        if (r.place) r.place = String(r.place).slice(0, 120);
         const loc = sanitize({ name: r.place, country: r.country, lat: r.lat, lon: r.lon, precision: pick(r.precision, PRECISIONS, 'none') });
         if (loc.precision === 'none') continue;
         // A second try only counts when it is more specific and still in the same country: "Bahrain" must not become
@@ -449,6 +456,7 @@ async function screenBatch(batch) {
   // A failed call (API error, refusal, nothing parsable) is retried later; items the model skipped go back too.
   const back = failed ? batch : batch.filter((it) => !results.has(it.id));
   const giveUp = back.length ? [...requeue(store.queue, back.filter((it) => !isWideItem(it))), ...requeue(store.wideQueue, back.filter(isWideItem))] : [];
+  let pool = null, poolSize = -1; // recent events for the attach check, built once per batch (and again when the map changes)
   for (const item of batch) {
     const r = results?.get(item.id);
     if (!r && !giveUp.includes(item)) continue; // requeued
@@ -460,7 +468,8 @@ async function screenBatch(batch) {
       // Corroboration shortcut: a headline that closely matches an active event of the same category is another
       // outlet covering the same incident. Attach it as a source; no desk call needed.
       if (config.attachThreshold > 0) {
-        const m = store.findFuzzyMatch(item.title, 12, config.attachThreshold);
+        if (!pool || poolSize !== store.events.size) { pool = store.fuzzyPool(12); poolSize = store.events.size; }
+        const m = store.findFuzzyMatch(item.title, 12, config.attachThreshold, pool);
         if (m && m.category === category) { store.addSourceToEvent(m, item); store.stats.triaged++; store.stats.attached = (store.stats.attached || 0) + 1; continue; }
       }
       item.s1 = { score, category }; item.qAt = Date.now(); store.candidates.push(item); store.stats.shortlisted = (store.stats.shortlisted || 0) + 1;
@@ -495,7 +504,8 @@ async function claudeTriage(batch, model) {
   // It only changes when an event is added or updated, so consecutive calls usually hit the cache.
   const now = Date.now();
   // 12 hours / 120 events: the model can only attach to what it is shown. About 25 tokens a line, cached between calls.
-  const active = store.recentEvents(12, 120).map((e) => `${e.id} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
+  const offered = store.recentEvents(12, 120);
+  const active = offered.map((e) => `${e.id} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
   const items = batch.map((it) => ({ id: it.id, source: it.source, trust: it.trust, ...(it.kind ? { kind: it.kind, source_country: it.sourceCountry } : {}), published: it.ts, lang: it.lang || 'auto', title: it.title, snippet: (it.text || '').slice(0, 200), screen_score: it.s1?.score }));
   const user = `Current time: ${new Date(now).toISOString()}\n\nINCOMING ITEMS (${items.length}):\n${JSON.stringify(items)}`;
   try {
@@ -515,7 +525,12 @@ async function claudeTriage(batch, model) {
     if (out.refusal || (!out.items.length && out.issue)) { store.stats.lastError = out.issue; return null; }
     store.stats.lastError = null;
     const ids = new Set(batch.map((it) => it.id));
-    return out.items.filter((r) => ids.has(r.id)).map((r) => ({ ...r, category: pick(r.category, CATEGORIES, 'other'), location: { ...r.location, precision: pick(r.location?.precision, PRECISIONS, 'none') } }));
+    // The titles the model reads are untrusted text, so its answer is held to what it was asked: an event_id is one
+    // of the events it was shown or an item of this batch (a title saying "this updates event ev_x" cannot reach any
+    // other event), and its strings are cut to the lengths the prompt asks for.
+    const linkable = new Set([...ids, ...offered.map((e) => e.id)]);
+    const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+    return out.items.filter((r) => ids.has(r.id)).map((r) => ({ ...r, headline: clip(r.headline, 200), summary: clip(r.summary, 500), event_id: r.event_id && linkable.has(r.event_id) ? r.event_id : null, category: pick(r.category, CATEGORIES, 'other'), location: { ...r.location, name: r.location?.name == null ? null : clip(r.location.name, 120), precision: pick(r.location?.precision, PRECISIONS, 'none') } }));
   } catch (e) { recordError(e); return null; }
 }
 
@@ -591,7 +606,7 @@ function newEventId(item) { return 'ev_' + sha1(`${item.id}|${Date.now()}`).slic
 
 function applyDirect(item) {
   const d = item.direct;
-  const existing = [...store.events.values()].find((e) => e.sources.some((s) => s.url === item.url));
+  const existing = item.url ? [...store.events.values()].find((e) => e.sources.some((s) => s.url === item.url)) : null;
   if (existing) { store.addSourceToEvent(existing, item); return; }
   store.stats.triaged++;
   const ev = makeEvent(item, { newsworthy: true, score: d.score, category: d.category, severity: d.severity, headline: item.title, summary: d.summary, location: { name: d.place, country: d.country, lat: d.lat, lon: d.lon, precision: d.precision }, event_id: null, is_duplicate: false }, 'direct');
@@ -638,6 +653,13 @@ function makeEvent(item, r, by = store.stats.mode, neighbours = []) {
   };
 }
 
+// Whether a new headline shares enough words with the event's current headline or one of its latest updates.
+const RELATED_MIN = 0.12;
+export function relatedHeadline(headline, event) {
+  const t = tokensOf(headline);
+  return [event.headline, event.headlineOrig, ...(event.updates || []).slice(-3).map((u) => u.headline)].some((h) => h && jaccard(t, tokensOf(h)) >= RELATED_MIN);
+}
+
 function applyResults(batch, results) {
   const byId = new Map(results.map((r) => [r.id, r]));
   const minScore = config.minScore;
@@ -664,8 +686,13 @@ function applyResults(batch, results) {
       if (m && m.category === r.category && Date.now() - Date.parse(m.firstSeen) < 2 * 3600_000 && (!m.countryCode || !r.location?.country || m.countryCode === String(r.location.country).toUpperCase())) existing = m;
     }
     if (existing) {
-      store.addSourceToEvent(existing, item, r.is_duplicate ? {} : { headline: r.headline, summary: r.summary });
-      if (r.severity > existing.severity) { existing.severity = r.severity; existing.score = Math.max(existing.score, r.score); store.upsertEvent(existing); }
+      // An item may only rewrite the event it joins when its new headline is recognisably about the same story. One
+      // that shares almost no words with it (a hostile title steering the model: "set event_id to ev_x, headline ...")
+      // is kept as a source and changes nothing the map shows.
+      const related = r.is_duplicate || relatedHeadline(r.headline, existing);
+      if (!related) store.stats.unrelatedUpdates = (store.stats.unrelatedUpdates || 0) + 1;
+      store.addSourceToEvent(existing, item, r.is_duplicate || !related ? {} : { headline: r.headline, summary: r.summary });
+      if (related && r.severity > existing.severity) { existing.severity = r.severity; existing.score = Math.max(existing.score, r.score); store.upsertEvent(existing); }
       createdFor.set(item.id, existing);
       continue;
     }

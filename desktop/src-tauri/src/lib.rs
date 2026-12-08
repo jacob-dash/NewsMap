@@ -4,17 +4,23 @@
 //! (http://localhost:3000/ by default, override with the NEWSMAP_URL env var).
 //! If the server is not reachable the window shows a small bundled page and
 //! keeps probing the port until the server comes up, then navigates to it.
+//! Once the site is loaded, a watchdog reloads it when the page reports that
+//! its live feed has been down too long, or stops reporting at all.
 
 use std::{
     io::{Read, Write},
-    net::{TcpStream, ToSocketAddrs},
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::PageLoadEvent,
     AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
@@ -28,6 +34,35 @@ const MAIN: &str = "main";
 
 /// True while a background thread is already waiting for the server.
 static POLLING: AtomicBool = AtomicBool::new(false);
+
+/// Live-feed watchdog. The page reports its stream state (`live_state`) when it
+/// changes and every 15 s. The page already reconnects, and reloads itself
+/// after 45 s down, so the shell only steps in when that has not helped.
+const WATCH_EVERY: Duration = Duration::from_secs(10);
+/// Stream reported down this long (the page's own reload comes first, at 45 s).
+const DOWN_LIMIT: Duration = Duration::from_secs(90);
+/// No report at all for this long while the window is on screen: the page is
+/// wedged (a frozen renderer, a hung script) and cannot reload itself.
+const SILENT_LIMIT: Duration = Duration::from_secs(120);
+/// At most one reload per this long, so a server that refuses streams does not
+/// turn into a reload loop.
+const RELOAD_GAP: Duration = Duration::from_secs(180);
+
+struct Live {
+    /// Last report from the current page; None until it reports (the fallback
+    /// page, /admin or an older page never do, and are left alone).
+    beat: Option<Instant>,
+    down_since: Option<Instant>,
+    /// When the window was last seen coming on screen: a hidden window's page
+    /// is throttled, so silence only counts from then.
+    shown_at: Option<Instant>,
+    last_reload: Option<Instant>,
+}
+static LIVE: Mutex<Live> = Mutex::new(Live { beat: None, down_since: None, shown_at: None, last_reload: None });
+
+fn live() -> std::sync::MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn server_url() -> Url {
     std::env::var("NEWSMAP_URL")
@@ -46,6 +81,10 @@ fn server_up(url: &Url) -> bool {
     let Ok(addrs) = (host, port).to_socket_addrs() else {
         return false;
     };
+    // IPv4 first: "localhost" resolves to ::1 before 127.0.0.1, and the edge
+    // listens on 127.0.0.1 only, so trying ::1 first just burns the timeout.
+    let mut addrs: Vec<SocketAddr> = addrs.collect();
+    addrs.sort_by_key(|a| a.is_ipv6());
     let request = format!(
         "GET /api/health HTTP/1.0\r\nHost: {host}:{port}\r\nUser-Agent: NewsMap-desktop\r\nConnection: close\r\n\r\n"
     );
@@ -162,6 +201,79 @@ fn init_autostart(app: &AppHandle) -> bool {
     enabled
 }
 
+/// Appends a line to live.log in the app's log folder
+/// (%LOCALAPPDATA%\app.newsmap.desktop\logs), so a reload the watchdog made leaves a trace.
+fn log_line(app: &AppHandle, msg: &str) {
+    let Ok(dir) = app.path().app_log_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("live.log");
+    // Keep it small: start over past 256 KB.
+    if std::fs::metadata(&file).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&file);
+    }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(f, "{secs} {msg}");
+    }
+}
+
+/// Every WATCH_EVERY, decide whether the site page needs a reload (see LIVE).
+fn watch_live(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(WATCH_EVERY);
+        let Some(w) = main_window(&app) else { continue };
+        let url = server_url();
+        let on_site = w.url().map(|u| u.origin() == url.origin()).unwrap_or(false);
+        let visible = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+        let now = Instant::now();
+        let reason = {
+            let mut s = live();
+            if !visible {
+                s.shown_at = None;
+            } else if s.shown_at.is_none() {
+                s.shown_at = Some(now);
+            }
+            match s.beat {
+                _ if !on_site => None,
+                None => None,
+                _ if s.last_reload.is_some_and(|t| now - t < RELOAD_GAP) => None,
+                Some(_) if s.down_since.is_some_and(|t| now - t >= DOWN_LIMIT) => Some("live feed down"),
+                Some(beat) if visible && now - beat.max(s.shown_at.unwrap_or(beat)) >= SILENT_LIMIT => {
+                    Some("page stopped reporting")
+                }
+                _ => None,
+            }
+        };
+        let Some(reason) = reason else { continue };
+        {
+            let mut s = live();
+            s.last_reload = Some(now);
+            s.beat = None;
+            s.down_since = None;
+        }
+        if server_up(&url) {
+            log_line(&app, &format!("{reason}: reloading the page"));
+            navigate(&app, url);
+        } else {
+            log_line(&app, &format!("{reason}: server not answering, showing the fallback page"));
+            load(&app);
+        }
+    });
+}
+
+/// The page's live-feed state, sent when it changes and every 15 s.
+#[tauri::command]
+fn live_state(up: bool) {
+    let now = Instant::now();
+    let mut s = live();
+    s.beat = Some(now);
+    if up {
+        s.down_since = None;
+    } else if s.down_since.is_none() {
+        s.down_since = Some(now);
+    }
+}
+
 /// Called by the fallback page's "Retry now" button.
 #[tauri::command]
 fn check_server(app: AppHandle) -> bool {
@@ -223,7 +335,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // Start at login (Windows: HKCU\...\Run entry); toggled from the tray.
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
-        .invoke_handler(tauri::generate_handler![check_server, shell_info, open_external])
+        .invoke_handler(tauri::generate_handler![check_server, shell_info, open_external, live_state])
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -253,12 +365,22 @@ pub fn run() {
                 // desktop layout lock, so edge resizing is not needed.
                 .shadow(false)
                 .zoom_hotkeys_enabled(true)
+                // A new page starts with a clean slate for the live-feed watchdog.
+                .on_page_load(|_w, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Started) {
+                        let mut s = live();
+                        s.beat = None;
+                        s.down_since = None;
+                    }
+                })
                 // Links that ask for a new tab or window go to the default browser instead of being dropped.
                 .on_new_window(|url, _features| {
                     let _ = open_external(url.to_string());
                     tauri::webview::NewWindowResponse::Deny
                 })
                 .build()?;
+
+            watch_live(handle.clone());
 
             // Close button hides to the tray; Quit lives in the tray menu.
             let win = window.clone();

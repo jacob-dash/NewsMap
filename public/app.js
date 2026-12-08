@@ -18,7 +18,7 @@
   // A small local overview stays visible while detailed network tiles arrive after a jump.
   const overviewPane = map.createPane('worldOverview');
   overviewPane.style.zIndex = '150'; overviewPane.style.pointerEvents = 'none';
-  for (const shift of [0]) L.imageOverlay('/map/world-dark.jpg', [[-85.05112878, -180 + shift], [85.05112878, 180 + shift]], { pane: 'worldOverview', interactive: false }).addTo(map);
+  L.imageOverlay('/map/world-dark.jpg', [[-85.05112878, -180], [85.05112878, 180]], { pane: 'worldOverview', interactive: false }).addTo(map);
   // Request the destination zoom only, rather than downloading each intermediate zoom during flights.
   const tileOptions = { maxZoom: 16, keepBuffer: 3, updateWhenIdle: false, updateWhenZooming: false, updateInterval: 150 };
   const esriDark = L.layerGroup([
@@ -514,11 +514,17 @@
   let gatewayCheck = 0;
   async function gatewayBlocked() {
     if (Date.now() - gatewayCheck < 15_000) return; gatewayCheck = Date.now();
-    try { const r = await fetch('/api/health', { cache: 'no-store' }); const j = await r.json(); if (typeof j.ok === 'boolean') reloadOnce(); } catch { /* server down: keep retrying quietly */ }
+    if (await serverAnswers()) reloadOnce(); // server down: keep retrying quietly
   }
+  async function serverAnswers() {
+    try { const r = await fetch('/api/health', { cache: 'no-store', signal: timeout(8000) }); const j = await r.json(); return typeof j.ok === 'boolean'; } catch { return false; }
+  }
+  // A request that never answers would leave resync() waiting for good (it runs one at a time), and with it the only
+  // way the page notices it needs a reload. So every one of them gives up after a while.
+  const timeout = (ms) => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
   async function getJSON(url) {
     // no-cache, not no-store: the browser revalidates, so an unchanged event list comes back as a 304 with no body.
-    const r = await fetch(url, { cache: 'no-cache' });
+    const r = await fetch(url, { cache: 'no-cache', signal: timeout(30_000) });
     if (/text\/html/i.test(r.headers.get('content-type') || '')) { gatewayBlocked(); throw new Error('not JSON'); }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
@@ -537,7 +543,7 @@
   let archiveSeq = 0;
   async function loadArchive() {
     const seq = ++archiveSeq;
-    for (const [id, ev] of state.events) if (ev.archived) { state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); }
+    for (const [id, ev] of state.events) if (ev.archived) dropEvent(id);
     feedList.innerHTML = '<div class="empty">Searching the archive…</div>';
     let j;
     try { const r = await fetch(`/api/archive?q=${encodeURIComponent(state.search)}&limit=300`); j = await r.json(); if (!r.ok || !Array.isArray(j.events)) throw new Error(j.error || `HTTP ${r.status}`); }
@@ -559,13 +565,13 @@
     setTimeout(() => { focusEvent(decoded); setActive(decoded, { scroll: true }); }, 300);
   }
 
-  let es = null, lastBeat = Date.now(), retryMs = 500, retryTimer = 0, offlineTimer = 0, fails = 0, needSync = false, syncing = false, syncTimer = 0, build = null, staleBuild = false;
+  let es = null, lastBeat = Date.now(), retryMs = 500, retryTimer = 0, offlineTimer = 0, fails = 0, needSync = false, syncing = false, syncTimer = 0, build = null, staleBuild = false, downSince = 0, upSince = 0;
   // Catch up after a gap: the events, then the sign-in state, then the add-on modules (they listen for nm:live).
   // Keeps trying until it works; a gateway check in the way is noticed by getJSON, which reloads the page.
   // Tells the signed-in add-ons (notes, firewall, desktop, vault) whether the session still holds. A failed check
   // changes nothing: being offline is not being signed out.
   async function announceAuth() {
-    try { const r = await fetch('/api/me'); if (!r.ok) return; const s = await r.json(); document.dispatchEvent(new CustomEvent('nm:auth', { detail: { authed: Boolean(s.authed) } })); } catch { /* offline */ }
+    try { const r = await fetch('/api/me', { signal: timeout(15_000) }); if (!r.ok) return; const s = await r.json(); document.dispatchEvent(new CustomEvent('nm:auth', { detail: { authed: Boolean(s.authed) } })); } catch { /* offline */ }
   }
   function resync() {
     clearTimeout(syncTimer); if (syncing) return; syncing = true;
@@ -575,10 +581,16 @@
   // A stream that drops is reopened at once and what was missed is fetched again, so a short drop needs no notice.
   // The "offline" chip is for a stream that has stayed down for several seconds.
   function streamDown() {
-    needSync = true;
+    needSync = true; if (!downSince) { downSince = Date.now(); upSince = 0; report(); }
     if (!offlineTimer && $('#liveDot').classList.contains('hidden')) offlineTimer = setTimeout(() => { offlineTimer = 0; $('#liveDot').classList.remove('hidden'); }, 6000);
   }
-  function streamUp() { clearTimeout(offlineTimer); offlineTimer = 0; fails = 0; retryMs = 500; lastBeat = Date.now(); $('#liveDot').classList.add('hidden'); }
+  function streamUp() { clearTimeout(offlineTimer); offlineTimer = 0; fails = 0; retryMs = 500; lastBeat = Date.now(); $('#liveDot').classList.add('hidden'); if (downSince) { downSince = 0; upSince = Date.now(); report(); } }
+  // The desktop shell (desktop/src-tauri) watches from outside: it reloads the window when the page says the stream has
+  // been down too long, or when the page stops reporting at all (a wedged page cannot reload itself). In a browser
+  // there is no shell and this does nothing.
+  const shell = window.__TAURI__?.core;
+  function report() { shell?.invoke('live_state', { up: !downSince }).catch(() => {}); }
+  if (shell) { report(); setInterval(report, 15_000); }
   function connect() {
     clearTimeout(retryTimer); es?.close();
     const mine = es = new EventSource('/api/stream'); lastBeat = Date.now();
@@ -609,6 +621,19 @@
   // A newer page is on the server: load it once nothing is open or being typed.
   const idle = () => !document.querySelector('.an-modal:not(.hidden)') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   setInterval(() => { if (staleBuild && idle()) reloadOnce(); }, 4000);
+  // The reconnects above have not brought the stream back, but the server answers: do what a refresh by hand did.
+  // Only while the page is on screen and nothing is open or being typed. If a reload does not help, the next one waits
+  // longer (45 s, 90 s, 3 min ... up to 15 min); a stream that stays up for 2 minutes resets that.
+  let healing = false;
+  const healStep = () => { try { return Number(sessionStorage.getItem('nm.healStep') || 0); } catch { return 0; } };
+  const setHealStep = (n) => { try { sessionStorage.setItem('nm.healStep', String(n)); } catch { /* private mode */ } };
+  setInterval(async () => {
+    if (upSince && Date.now() - upSince > 120_000 && healStep()) setHealStep(0);
+    const step = healStep();
+    if (healing || !downSince || document.hidden || !idle() || Date.now() - downSince < Math.min(45_000 * 2 ** step, 900_000)) return;
+    healing = true;
+    try { if (await serverAnswers() && downSince && idle()) { setHealStep(step + 1); reloadOnce(); } } finally { healing = false; }
+  }, 5000);
 
   function renderStatus(s) {
     state.lastStatus = s;
@@ -624,7 +649,7 @@
     state.archive = e.target.value === 'archive';
     if (state.archive) { state.hours = Infinity; loadArchive(); return; }
     state.hours = Number(e.target.value);
-    for (const [id, ev] of state.events) if (ev.archived) { state.events.delete(id); state.markers.get(id)?.remove(); state.markers.delete(id); }
+    for (const [id, ev] of state.events) if (ev.archived) dropEvent(id);
     if (state.hours > 24) loadEvents().then(applyFilters); else applyFilters();
   };
   $('#minSev').oninput = (e) => { state.minSev = Number(e.target.value); $('#minSevVal').textContent = state.minSev; applyFilters(); };
@@ -662,7 +687,9 @@
   function placeStr(ev) { const parts = [ev.place, ev.country && ev.country !== ev.place ? ev.country : '']; const s = parts.filter(Boolean).join(', '); return s || (ev.precision === 'global' ? 'Global' : 'Location unknown'); }
 
   // Refresh relative times, freshness pulses, and time-window expiry every 30 s.
-  setInterval(() => { for (const ev of state.events.values()) upsertMarker(ev); renderFeed(); }, 30_000);
+  const refreshAll = () => { for (const ev of state.events.values()) upsertMarker(ev); renderFeed(); };
+  setInterval(() => { if (!document.hidden) refreshAll(); }, 30_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
 
 
   // ---- Saved places: a named map view; while one is active the feed lists only what happened inside it ----
@@ -766,6 +793,9 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !storyModal.classList.contains('hidden')) { e.stopPropagation(); closeStory(); } }, true);
 
   loadEvents().catch((e) => { console.error(e); resync(); }).then(connect).then(openLinked);
-  // Small surface for add-on modules (traffic.js).
-  window.NewsMap = { map, $, esc, safeUrl, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
+  // The shared surface for the add-on scripts loaded after this one (traffic, anime, schedule, clipboard and the rest).
+  // /api/me once for every script that needs it at load (five used to ask separately); a failed ask is tried again next time.
+  let meOnce = null;
+  const me = () => (meOnce ||= fetch('/api/me').then((r) => r.json()).catch((e) => { meOnce = null; throw e; }));
+  window.NewsMap = { map, $, esc, safeUrl, me, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
 })();

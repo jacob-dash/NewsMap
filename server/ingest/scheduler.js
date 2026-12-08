@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config, DATA_DIR } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
-import { FETCHERS } from './fetchers.js';
+import { FETCHERS, feedSkips } from './fetchers.js';
 import { httpUrl, pLimit, hoursAgo, detachStrings } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
 import { withPollDeadline } from './network.js';
@@ -79,8 +79,10 @@ async function pollSource(s) {
     lastPollAt = new Date().toISOString();
     let fresh = 0;
     const minTs = Math.max(firstRunCutoff, hoursAgo(config.maxAgeHours));
-    for (const it of items) {
+    // Whatever a fetcher returns, one poll brings in a bounded number of items with bounded titles.
+    for (const it of items.slice(0, 500)) {
       if (store.hasSeen(it.id)) continue;
+      it.title = String(it.title || '').slice(0, 400);
       store.markSeen(it.id);
       if (Date.parse(it.ts) < minTs) continue;
       // Clamp future-dated items (bad clocks) to now.
@@ -103,7 +105,8 @@ async function pollSource(s) {
     const items2 = (h.items || 0) + fresh, shown = h.shown || 0;
     const quiet = (s.tier || 1) >= 3 && items2 >= QUIET_AFTER && shown === 0;
     if (quiet && !h.quiet) store.stats.quietSources = (store.stats.quietSources || 0) + 1;
-    store.setSourceHealth(s.id, { ok: h.ok + 1, streak: 0, lastOk: new Date().toISOString(), lastCount: items.length, lastFresh: fresh, ms: Date.now() - t0, error: null, autoDisabled: false, items: items2, shown, quiet });
+    // An unchanged feed (fetchers.js) comes back empty; it still holds what the last full poll counted.
+    store.setSourceHealth(s.id, { ok: h.ok + 1, streak: 0, lastOk: new Date().toISOString(), lastCount: items.unchanged ? (h.lastCount ?? 0) : items.length, lastFresh: fresh, ms: Date.now() - t0, error: null, autoDisabled: false, items: items2, shown, quiet });
     nextPoll.set(s.id, Date.now() + config.pollIntervals[s.tier] * (quiet ? QUIET_FACTOR : 1));
     return;
   } catch (e) {
@@ -146,4 +149,11 @@ export function startScheduler() {
   console.log(`[scheduler] ${sources.length} sources (tier1=${n(1)}, tier2=${n(2)}, tier3=${n(3)}, tier4=${n(4)}; telegram=${sources.filter((s) => s.type === 'telegram').length})`);
   const loop = async () => { try { await tick(); } catch (e) { console.error('[scheduler]', e); } setTimeout(loop, 3_000); };
   loop();
+  // How many RSS polls ended early because the feed had not changed (fetchers.js), once an hour.
+  let last = { ...feedSkips };
+  setInterval(() => {
+    const d = { notModified: feedSkips.notModified - last.notModified, sameBody: feedSkips.sameBody - last.sameBody, full: feedSkips.full - last.full };
+    last = { ...feedSkips };
+    console.log(`[scheduler] feeds last hour: ${d.full} parsed, ${d.notModified} not modified (304), ${d.sameBody} same body`);
+  }, 3600_000).unref();
 }

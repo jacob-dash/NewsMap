@@ -32,6 +32,18 @@ test('parseUrl reads 0neko (AniList id) and generic slug URLs', () => {
   assert.equal(parseUrl('https://0neko.cc/#/home'), null);
 });
 
+test('player window titles (the "[Window Video]" prefix) still parse', () => {
+  assert.deepEqual(parseTitle('[Window Video] Sousou no Frieren: Episode 5 — LibreWolf'), { title: 'Sousou no Frieren', episode: 5, season: null });
+});
+
+test('parseUrl reads AnimeViewer show and watch addresses', () => {
+  assert.deepEqual(parseUrl('https://anime.spherein.space/show/209219?ep=9'), { site: 'animeviewer', anilistId: 209219, episode: 9 });
+  assert.deepEqual(parseUrl('http://127.0.0.1:8796/show/209219?dub=1&ep=12'), { site: 'animeviewer', anilistId: 209219, episode: 12 });
+  assert.deepEqual(parseUrl('https://anime.spherein.space/watch?url=https%3A%2F%2Fx%2Fy&name=Frieren&ep=3'), { site: 'animeviewer', title: 'Frieren', episode: 3, season: null });
+  assert.equal(parseUrl('https://anime.spherein.space/show/195539'), null);
+  assert.equal(parseUrl('https://anime.spherein.space/calendar'), null);
+});
+
 test('similarity understands seasons, articles and punctuation', () => {
   assert.equal(similarity('Frieren: Beyond Journey’s End', 'Frieren: Beyond Journey\'s End'), 1);
   assert.ok(similarity('Sousou no Frieren', 'Sousou no Frieren') === 1);

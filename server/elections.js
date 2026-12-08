@@ -1,7 +1,7 @@
 // Elections layer: a calendar of elections happening now or soon, from Wikidata (CC0, keyless SPARQL endpoint).
 // Status is derived from the dates; live numbers are not available from a free global source, so the client shows
 // related headlines from the news pipeline next to each election instead.
-import { httpUrl } from './util.js';
+import { httpUrl, writeFileAtomic } from './util.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
@@ -44,7 +44,7 @@ const v = (row, k) => row[k]?.value;
 function parseRows(rows) {
   const byId = new Map();
   for (const r of rows) {
-    const id = v(r, 'item')?.split('/').pop(); if (!id) continue;
+    const id = v(r, 'item')?.split('/').pop(); if (!id || !/^Q\d{1,12}$/.test(id)) continue;
     const label = v(r, 'itemLabel') || id; if (/^Q\d+$/.test(label)) continue; // unlabeled items are noise
     const e = byId.get(id) || { id, label, dates: new Set(), types: new Set(), country: '', iso: '', juris: '', lat: null, lon: null, cap: null, article: '' };
     if (v(r, 'date')) e.dates.add(day(v(r, 'date')));
@@ -89,7 +89,7 @@ export async function refreshElections() {
     if (!list.length) throw new Error('Wikidata returned no elections');
     elections.list = list;
     elections.status.lastOk = new Date().toISOString(); elections.status.lastError = null; elections.status.count = list.length;
-    fs.promises.writeFile(FILE, JSON.stringify({ fetchedAt: elections.status.lastOk, list }, null, 1)).catch(() => {});
+    writeFileAtomic(FILE, JSON.stringify({ fetchedAt: elections.status.lastOk, list }, null, 1)).catch(() => {});
     log(`${list.length} elections (${list.filter((e) => e.level === 'national').length} national) in window`);
   } catch (e) {
     elections.status.lastError = String(e?.message || e).slice(0, 200);
@@ -119,10 +119,12 @@ export function electionsStatus() { return { ...elections.status, count: electio
 
 export function startElections() {
   if (!c.enabled) { log('disabled (ELECTIONS=false)'); return; }
+  let age = Infinity;
   try {
     const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    if (Array.isArray(saved.list)) { elections.list = saved.list; elections.status.count = saved.list.length; elections.status.lastOk = saved.fetchedAt || null; }
+    if (Array.isArray(saved.list)) { elections.list = saved.list.filter((e) => e && /^Q\d{1,12}$/.test(String(e.id))); elections.status.count = saved.list.length; elections.status.lastOk = saved.fetchedAt || null; age = Date.now() - Date.parse(saved.fetchedAt || 0) || Infinity; }
   } catch { /* first run */ }
-  refreshElections();
-  setInterval(refreshElections, c.refreshHours * 3600_000).unref();
+  // A restart does not re-run the two Wikidata queries (minutes of SPARQL) while the saved list is still fresh.
+  const every = c.refreshHours * 3600_000;
+  setTimeout(() => { refreshElections(); setInterval(refreshElections, every).unref(); }, Math.max(5_000, every - age)).unref();
 }

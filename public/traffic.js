@@ -116,7 +116,7 @@
     },
   });
   const layer = new Layer();
-  NM.trafficDraw = () => layer.draw(); NM.trafficCount = () => pts.length; // for perf.js
+  NM.trafficDraw = () => layer.draw(); NM.trafficCount = () => pts.length; // for diag.js (?perf=1)
   function syncLayer() {
     if (on.size && !map.hasLayer(layer)) layer.addTo(map);
     else if (!on.size && map.hasLayer(layer)) { map.removeLayer(layer); pts = []; hover = null; trail = null; }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isLocalRequest, isPrivateAddress } from '../server/auth.js';
+import { isLanRequest, isPrivateAddress } from '../server/auth.js';
 
 const req = (remoteAddress, headers = {}) => ({ socket: { remoteAddress }, headers });
 
@@ -12,23 +12,23 @@ test('private addresses', () => {
 });
 
 test('local requests', () => {
-  assert.equal(isLocalRequest(req('127.0.0.1')), true);
-  assert.equal(isLocalRequest(req('::ffff:192.168.1.30')), true);
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'x-forwarded-for': '192.168.1.30, 127.0.0.1' })), true);
-  assert.equal(isLocalRequest(req('127.0.0.1', { forwarded: 'for="[::1]";proto=https' })), true);
+  assert.equal(isLanRequest(req('127.0.0.1')), true);
+  assert.equal(isLanRequest(req('::ffff:192.168.1.30')), true);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'x-forwarded-for': '192.168.1.30, 127.0.0.1' })), true);
+  assert.equal(isLanRequest(req('127.0.0.1', { forwarded: 'for="[::1]";proto=https' })), true);
 });
 
 test('Cloudflare tunnel and other forwarded traffic is remote', () => {
   // cloudflared connects from loopback, so only the headers give it away.
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'cf-connecting-ip': '203.0.113.9', 'cf-ray': 'abc' })), false);
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'cf-ray': 'abc' })), false);
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'cdn-loop': 'cloudflare' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'cf-connecting-ip': '203.0.113.9', 'cf-ray': 'abc' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'cf-ray': 'abc' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'cdn-loop': 'cloudflare' })), false);
   // Even a faked private CF-Connecting-IP is remote.
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'cf-connecting-ip': '127.0.0.1' })), false);
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'x-forwarded-for': '203.0.113.9' })), false);
-  assert.equal(isLocalRequest(req('127.0.0.1', { 'x-forwarded-for': '192.168.1.2, 203.0.113.9' })), false);
-  assert.equal(isLocalRequest(req('127.0.0.1', { forwarded: 'for=203.0.113.9' })), false);
-  assert.equal(isLocalRequest(req('127.0.0.1', { forwarded: 'proto=https' })), false);
-  assert.equal(isLocalRequest(req('203.0.113.9')), false);
-  assert.equal(isLocalRequest(req(undefined)), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'cf-connecting-ip': '127.0.0.1' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'x-forwarded-for': '203.0.113.9' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { 'x-forwarded-for': '192.168.1.2, 203.0.113.9' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { forwarded: 'for=203.0.113.9' })), false);
+  assert.equal(isLanRequest(req('127.0.0.1', { forwarded: 'proto=https' })), false);
+  assert.equal(isLanRequest(req('203.0.113.9')), false);
+  assert.equal(isLanRequest(req(undefined)), false);
 });

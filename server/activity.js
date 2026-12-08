@@ -126,7 +126,3 @@ export function startActivity() {
   timer.unref();
 }
 
-export function stopActivity() {
-  clearTimeout(timer);
-  timer = null;
-}

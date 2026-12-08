@@ -96,9 +96,9 @@
       clearTimeout(timer); clearInterval(poll); poll = null;
       request?.abort(); request = null; data = null; mode = null; clear();
       if (map.hasLayer(layer)) map.removeLayer(layer);
-    } else { if (!map.hasLayer(layer)) layer.addTo(map); if (!poll) poll = setInterval(load, 5 * 60_000); }
+    } else { if (!map.hasLayer(layer)) layer.addTo(map); if (!poll) poll = setInterval(() => { if (!document.hidden) load(); }, 5 * 60_000); }
     if (!on || off.has('nightlife')) { clearInterval(barPoll); barPoll = null; barRequest?.abort(); barRequest = null; bars = null; }
-    else if (!barPoll) barPoll = setInterval(loadBars, 5 * 60_000);
+    else if (!barPoll) barPoll = setInterval(() => { if (!document.hidden) loadBars(); }, 5 * 60_000);
   }
   async function load() {
     syncActivity();

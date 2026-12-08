@@ -98,6 +98,14 @@ const activity = (e) => Date.parse(e.lastSeen || e.lastUpdate);
 
 // Token sets of an event's most recent source titles (capped: the fuzzy-match budget).
 const srcTokens = (e) => e.sources.slice(-10).map((src) => tokens(src.title));
+const FUZZY_SOURCES = 100;
+
+// The first entry and the newest ones stay. Without a cap one feed sending thousands of look-alike titles grew an
+// event, and the state file written every minute, without end; some events had collected over 400 headline updates.
+const MAX_SOURCES = 4000, MAX_UPDATES = 200;
+const FLUSH_MS = 60_000;
+const SAVE_BUF = Buffer.allocUnsafe(1 << 20); // reused by every save (see flush)
+const capList = (list, max) => { if (list.length > max) list.splice(1, list.length - max); };
 
 class Store extends EventEmitter {
   constructor() {
@@ -114,7 +122,9 @@ class Store extends EventEmitter {
     this.stats = { ingested: 0, triaged: 0, shown: 0, dropped: 0, apiCalls: 0, apiErrors: 0, inputTokens: 0, outputTokens: 0, cacheRead: 0, startedAt: new Date().toISOString(), lastTriageAt: null, lastError: null, mode: 'heuristic' };
     this.dirty = false;
     this.load();
-    setInterval(() => this.flush(), 30_000).unref();
+    // Once a minute: the state is ~30 MB of JSON (about 0.1 s of CPU and 30 MB of disk writes per save), and SIGINT/
+    // SIGTERM save it on the way out. Seen ids are appended in the same pass so the two files never disagree.
+    setInterval(() => this.flush(), FLUSH_MS).unref();
     setInterval(() => this.prune(), 10 * 60_000).unref();
     setInterval(() => { try { this.mergeDuplicates(); } catch (e) { console.error('[store] merge', e); } }, 2 * 60_000).unref();
     setTimeout(() => this.mergeDuplicates(), 2_000).unref();
@@ -180,7 +190,25 @@ class Store extends EventEmitter {
     const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(tmp, JSON.stringify({ events: [...this.events.values()], queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }));
+      // The state is ~30 MB of JSON. Building it as one string each save swung the heap by 60-90 MB; writing it 250
+      // events at a time still made 140 MB of garbage a minute (each joined piece, and the bytes each piece became on
+      // its way to the file: a fifth of everything this server allocated). Each event's JSON now goes straight into
+      // one buffer that every save reuses (SAVE_BUF), written out when full; the file is byte for byte the same.
+      const fd = fs.openSync(tmp, 'w');
+      try {
+        let used = 0;
+        const drain = () => { if (used) { fs.writeSync(fd, SAVE_BUF, 0, used); used = 0; } };
+        // A character is at most 3 bytes of UTF-8 per UTF-16 unit; a string too long for the buffer goes out by itself.
+        const put = (str) => {
+          if (str.length * 3 > SAVE_BUF.length - used) drain();
+          if (str.length * 3 > SAVE_BUF.length) fs.writeSync(fd, str); else used += SAVE_BUF.write(str, used);
+        };
+        put('{"events":[');
+        let first = true;
+        for (const e of this.events.values()) { if (!first) put(','); first = false; put(JSON.stringify(e)); }
+        put(`],${JSON.stringify({ queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }).slice(1)}`);
+        drain();
+      } finally { fs.closeSync(fd); }
       fs.renameSync(tmp, STATE_FILE);
       this.dirty = false;
     } catch (e) {
@@ -213,17 +241,23 @@ class Store extends EventEmitter {
 
   enqueue(item) {
     item.qAt = Date.now();
-    (isWideItem(item) ? this.wideQueue : this.queue).push(item);
+    const q = isWideItem(item) ? this.wideQueue : this.queue;
+    // A queue this long is a flood or a stalled desk, not news: the newest items are dropped and counted.
+    if (q.length >= 20_000) { this.stats.overflow = (this.stats.overflow || 0) + 1; return; }
+    q.push(item);
     this.stats.ingested++; this.dirty = true;
   }
   get queued() { return this.queue.length + this.wideQueue.length + this.candidates.length; }
 
+  // Newest activity first. Each event's time is parsed once: sorting on activity() parsed two dates per comparison
+  // (about 100,000 parses and 16 ms a call on a full map, and the triage loop calls this often).
   recentEvents(hours = 12, limit = 80) {
-    const cutoff = hoursAgo(hours);
-    return [...this.events.values()]
-      .filter((e) => activity(e) >= cutoff)
-      .sort((a, b) => activity(b) - activity(a))
-      .slice(0, limit);
+    const cutoff = hoursAgo(hours), hits = [];
+    for (const e of this.events.values()) { const t = activity(e); if (t >= cutoff) hits.push([t, e]); }
+    hits.sort((a, b) => b[0] - a[0]);
+    const out = new Array(Math.min(limit, hits.length));
+    for (let i = 0; i < out.length; i++) out[i] = hits[i][1];
+    return out;
   }
 
   listEvents(hours = 24) {
@@ -231,16 +265,22 @@ class Store extends EventEmitter {
     return [...this.events.values()].filter((e) => activity(e) >= cutoff);
   }
 
-  // Cheap local duplicate check: does this headline closely match a recent event's headline or any of its source titles?
+  // Cheap local duplicate check: does this headline closely match a recent event's headline or one of its newest
+  // FUZZY_SOURCES source titles? A story the world reports on carries thousands of titles; comparing every one cost
+  // three times the work (and the token cache) for matches the newest hundred and the headline already catch.
   // `pool` lets a caller checking many titles in a row build the list of recent events once (see fuzzyPool).
   fuzzyPool(hours = 24) { return this.recentEvents(hours, 400); }
   findFuzzyMatch(title, hours = 24, threshold = 0.6, pool = this.fuzzyPool(hours)) {
     const t = tokens(title);
     if (t.size < 3) return null;
+    // jaccard(t, b), with the title's words in an array: one title is compared with some 4,000 others, and walking a
+    // Set made a new iterator for each of them (the largest single source of garbage in this server).
+    const words = [...t], n = words.length;
+    const score = (b) => { if (!b.size) return 0; let inter = 0; for (let i = 0; i < n; i++) if (b.has(words[i])) inter++; return inter / (n + b.size - inter); };
     let best = null, bestScore = 0;
     for (const e of pool) {
-      let s = jaccard(t, tokensOf(e.headline));
-      for (const src of e.sources) s = Math.max(s, jaccard(t, tokensOf(src.title)));
+      let s = score(tokensOf(e.headline));
+      for (let i = Math.max(0, e.sources.length - FUZZY_SOURCES); i < e.sources.length; i++) { const x = score(tokensOf(e.sources[i].title)); if (x > s) s = x; }
       if (s > bestScore) { bestScore = s; best = e; }
     }
     return bestScore >= threshold ? best : null;
@@ -280,13 +320,17 @@ class Store extends EventEmitter {
 
   // Fold `drop` into `keep`: sources, updates, status; the newer headline wins; a missing location is filled in.
   mergeEvents(keep, drop) {
-    for (const src of drop.sources) if (!keep.sources.some((x) => x.url === src.url)) keep.sources.push(src);
+    // A source without a URL is never "the same" as another one on that ground alone.
+    const urls = new Set(keep.sources.map((x) => x.url).filter(Boolean));
+    for (const src of drop.sources) if (!src.url || !urls.has(src.url)) { keep.sources.push(src); if (src.url) urls.add(src.url); }
+    capList(keep.sources, MAX_SOURCES);
     keep.updates.push(...drop.updates);
     if (drop.headline && drop.headline !== keep.headline && !keep.updates.some((u) => u.headline === drop.headline)) {
       const last = drop.sources[drop.sources.length - 1] || {};
       keep.updates.push({ ts: drop.lastUpdate, headline: drop.headline, summary: drop.summary || '', source: last.name || '', url: last.url || '' });
-      keep.updates.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
     }
+    keep.updates.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts)); // two timelines interleave
+    capList(keep.updates, MAX_UPDATES);
     keep.sourceCount = new Set(keep.sources.map((x) => x.sourceId)).size;
     keep.maxTrust = Math.max(keep.maxTrust || 0, drop.maxTrust || 0);
     keep.severity = Math.max(keep.severity, drop.severity); keep.score = Math.max(keep.score, drop.score);
@@ -348,9 +392,11 @@ class Store extends EventEmitter {
   }
 
   addSourceToEvent(event, item, { headline, summary } = {}) {
-    if (event.sources.some((s) => s.url === item.url || s.sourceId === item.sourceId && s.title === item.title)) return event;
+    // An item without a URL (a bad link) is a duplicate only by outlet and title, never because another source lacks one too.
+    if (event.sources.some((s) => (item.url && s.url === item.url) || (s.sourceId === item.sourceId && s.title === item.title))) return event;
     const src = { sourceId: item.sourceId, name: item.source, title: item.title, url: item.url, ts: item.ts, trust: item.trust, kind: item.kind, country: item.sourceCountry, lang: item.lang || '' };
     event.sources.push(src);
+    capList(event.sources, MAX_SOURCES);
     this.creditSource(item.sourceId);
     translate(src.title, src.lang, (en) => { src.titleEn = en; this.dirty = true; this.emit('event.update', event); });
     event.sourceCount = new Set(event.sources.map((s) => s.sourceId)).size;
@@ -368,6 +414,7 @@ class Store extends EventEmitter {
         if (summary) event.summary = summary;
         event.lastUpdate = new Date(at).toISOString();
       } else event.updates.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
+      capList(event.updates, MAX_UPDATES);
     }
     event.maxTrust = Math.max(event.maxTrust || 0, item.trust);
     if (event.sourceCount >= 3 || (event.sourceCount >= 2 && event.maxTrust >= 3)) event.status = 'confirmed';

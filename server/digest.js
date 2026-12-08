@@ -2,6 +2,7 @@
 // scheduled Claude call outside triage, and it is small: about sixty event lines in, a few hundred words out. Nothing
 // a visitor does can trigger it; only the clock here and the signed-in refresh button. DIGEST=false turns it off.
 import fs from 'node:fs';
+import { writeFileAtomic } from './util.js';
 import path from 'node:path';
 import { llmClient, llmName } from './llm.js';
 import { config, DATA_DIR } from './config.js';
@@ -130,6 +131,8 @@ export function trimBullets(text, n) {
 
 let digest = null;
 try { digest = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* none yet */ }
+// A brief saved by an older version may still hold links; new ones are cleaned when written (generateDigest).
+if (digest?.text) digest.text = plainBrief(digest.text);
 let running = null, lastError = null, lastTry = 0;
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -167,6 +170,8 @@ export function buildContext(hours, limit, events = store.listEvents(hours)) {
 
 export function getDigest() { return { enabled: config.digest.enabled && Boolean(config.apiKey), hour: config.digest.hour, digest, error: lastError }; }
 
+export function plainBrief(t) { return String(t || '').slice(0, 12_000).replace(/!?\[([^\]\n]{0,300})\]\([^)\s]{0,2000}\)/g, '$1').replace(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi, ''); } // a declaration: also used while the module loads
+
 export function generateDigest() {
   if (running) return running;
   running = (async () => {
@@ -181,11 +186,13 @@ export function generateDigest() {
     });
     const booked = recordLedger(config.digest.model, 'digest', msg.usage, 1);
     store.stats.inputTokens += msg.usage.input_tokens || 0; store.stats.outputTokens += msg.usage.output_tokens || 0;
-    const text = trimBullets(msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim(), ctx.groups);
+    // The brief is written from untrusted headlines and shown as markdown: a link in it is not ours, so [text](url)
+    // is reduced to its text and bare addresses are dropped.
+    const text = plainBrief(trimBullets(msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim(), ctx.groups));
     if (msg.stop_reason === 'refusal' || !text) throw new Error(`The model returned no brief (${msg.stop_reason})`);
     digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: config.digest.model, cost: booked.cost };
     lastError = null;
-    await fs.promises.writeFile(FILE, JSON.stringify(digest)).catch((e) => console.warn(`[digest] cannot save: ${e.message}`));
+    await writeFileAtomic(FILE, JSON.stringify(digest)).catch((e) => console.warn(`[digest] cannot save: ${e.message}`));
     console.log(`[digest] brief written from ${ctx.count} events${booked.cost != null ? ` ($${booked.cost.toFixed(4)})` : ''}`);
     return digest;
   })().catch((e) => { lastError = e.message; console.warn(`[digest] failed: ${e.message}`); throw e; }).finally(() => { running = null; });

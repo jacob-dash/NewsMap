@@ -224,7 +224,9 @@ test('CSP: no inline <style> on NewsMap pages except a hashed block; HSTS on the
 
 // ---- 4. javascript: links from feed data ----
 test('feed-driven links and pictures accept only http(s) addresses', () => {
-  for (const file of ['app.js', 'schedule.js']) {
+  // schedule.js and the other add-ons take esc and safeUrl from app.js (window.NewsMap) rather than keeping copies.
+  assert.match(fs.readFileSync(new URL('../public/schedule.js', import.meta.url), 'utf8'), /const \{ esc, safeUrl \} = window\.NewsMap/);
+  for (const file of ['app.js']) {
     const src = fs.readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
     const esc = src.match(/(?:function esc\(s\)|const esc = \(s\) =>)[^\n]*/)[0];
     const safe = src.match(/(?:function safeUrl\(s\)|const safeUrl = \(s\) =>)[^\n]*/)[0];

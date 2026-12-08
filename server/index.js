@@ -9,14 +9,14 @@ import { config, DATA_DIR } from './config.js';
 import { store, searchArchive } from './store.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
-import { startGeoCheck } from './geocheck.js';
-import { resumeTranslate } from './translate.js';
+import { startGeoCheck, geoCheckStatus } from './geocheck.js';
+import { resumeTranslate, translateStatus } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
-import { requireAuth, logout, me, oauthStart, oauthCallback, prepareAuth } from './auth.js';
+import { requireAuth, isAuthed, logout, me, oauthStart, oauthCallback, prepareAuth } from './auth.js';
 import { ensureNotesKey } from './notes-key.js';
-import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound } from './security.js';
+import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound, isLocalRequest, siteOrigin } from './security.js';
 import { healthRoute, eventListRoute, streamSlots } from './public-feeds.js';
 import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
@@ -36,11 +36,13 @@ import { desktopRoutes } from './routes/desktop.js';
 import { startContext, contextStatus } from './context.js';
 import { startWallFeed, wallFeedStatus } from './wallfeed.js';
 import { startNova, novaStatus } from './nova.js';
+import { startAnimeSite, animeSiteStatus } from './animesite.js';
 import { startDiscord, discordStatus } from './discord.js';
 import { startMuteKey } from './mutekey.js';
 import { startActivity } from './activity.js';
 import { startClipboard } from './clipboard.js';
 import { startTunnel, tunnelStatus } from './tunnel.js';
+import { startSites, sitesStatus } from './sites.js';
 import { clipboardRoutes } from './routes/clipboard.js';
 import { clients, broadcast, openStream, pingAll } from './stream.js';
 
@@ -63,16 +65,19 @@ app.use(express.static(path.join(here, '..', 'public'), { etag: false, maxAge: 0
 app.get('/admin', (_req, res) => res.sendFile(path.join(here, '..', 'public', 'admin.html')));
 // Shareable event link: /e/<id> serves the map with the event focused, with title tags for link previews.
 const indexHtml = fs.readFileSync(path.join(here, '..', 'public', 'index.html'), 'utf8');
+// Archive scans share one budget across the internet. This PC and a signed-in user have their per-client limit only,
+// so a handful of visitors spending the shared budget cannot take the archive away from its owner.
+const archiveBudget = (req) => isLocalRequest(req) || isAuthed(req) || allowAttempt('archive-global', 120, 60_000);
 const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // An id that is not live is looked up in the archive, which reads every day file: limited like /api/archive.
 app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   const id = String(req.params.id).slice(0, 40);
   let ev = store.events.get(id);
   // Only an id that could be one is looked up on disk, and every address together shares one budget for it.
-  if (!ev && /^[\w-]{1,40}$/.test(id) && allowAttempt('archive-global', 120, 60_000)) ev = (await searchArchive({ id, limit: 1 }).catch(() => []))[0];
+  if (!ev && /^[\w-]{1,40}$/.test(id) && archiveBudget(req)) ev = (await searchArchive({ id, limit: 1 }).catch(() => []))[0];
   const title = ev ? ev.headline : 'News';
   const desc = ev ? `${ev.summary || ''} ${ev.place ? `(${ev.place}${ev.country && ev.country !== ev.place ? `, ${ev.country}` : ''})` : ''}`.trim() : 'Live world news map';
-  const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${config.publicUrl}/e/${id}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
+  const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${siteOrigin(req)}/e/${encodeURIComponent(id)}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
   // Relative asset paths become absolute so they resolve from /e/<id>.
   // A function as the replacement, so "$'" or "$&" in a headline is inserted as text rather than as a replace pattern.
   const head = `<title>${escHtml(title)}</title>${meta}`;
@@ -93,7 +98,7 @@ healthRoute(app, () => {
 });
 // Past events (older than the live window) from data/archive: ?q=words&from=YYYY-MM-DD&to=YYYY-MM-DD&id=ev_x&limit=200
 app.get('/api/archive', async (req, res) => {
-  if (!allowAttempt('archive-global', 120, 60_000)) return res.set('Retry-After', '60').status(429).json({ error: 'The archive is busy. Try again in a minute.' });
+  if (!archiveBudget(req)) return res.set('Retry-After', '60').status(429).json({ error: 'The archive is busy. Try again in a minute.' });
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
   const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
   try {
@@ -105,7 +110,7 @@ app.post('/api/logout', logout);
 app.get('/api/me', me);
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
-// Rendering benchmark results from public/perf.js (open /?perf=1 in the browser under test).
+// Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { fs.promises.writeFile(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
 animeRoutes(app); // before /auth/:provider, which would otherwise claim /auth/anilist
 clipboardRoutes(app);
@@ -160,7 +165,7 @@ function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), discord: discordStatus(), tunnel: tunnelStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
   };
 }
@@ -217,12 +222,17 @@ startDesktop();
 startContext();
 startWallFeed();
 startNova();
+startAnimeSite();
+startSites();
 startDiscord();
 startMuteKey();
 startActivity();
 startClipboard();
 startUsageLog();
 startMemoryGuard(() => store.flush());
+// A crash (uncaught exception) saves the state on the way out too. Here rather than in store.js, so a test that
+// imports the store never writes to the real data folder.
+process.on('exit', () => store.flush());
 startFetchPoolSweep();
 const server = app.listen(config.port, config.bindHost, () => {
   console.log(`NewsMap listening on http://localhost:${config.port}`);

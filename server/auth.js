@@ -9,6 +9,10 @@
 // A sign-in sets an HttpOnly cookie carrying a signed, expiring session (HMAC-SHA256 with a key derived from
 // SESSION_SECRET, generated on first start). Every request checks the session's account id against ADMIN_GITHUB_IDS
 // again, so taking an id off the list locks that account out at once, whatever cookie it holds.
+//
+// The spherein.space gateway (signed in at auth.spherein.space with GitHub + a security key) adds X-Sphere-Auth to
+// each request it passes on. A header that verifies for the request's own Host, for an id in ADMIN_GITHUB_IDS, counts
+// as a session for that request only: no cookie is set, and signing out of NewsMap does not end it.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -16,6 +20,7 @@ import { config } from './config.js';
 import { persistEnv } from './settings.js';
 import { isRevoked, revokeSession } from './session-revocations.js';
 import { allowInlineStyle } from './security.js';
+import { identity } from './sphere-auth.js';
 
 const COOKIE = 'nm_auth', OAUTH_COOKIE = 'nm_oauth';
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
@@ -90,7 +95,9 @@ export function isPrivateAddress(addr) {
   if (net.isIPv6(a)) return a === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(a) || /^fe[89ab][0-9a-f]?:/.test(a);
   return false;
 }
-export function isLocalRequest(req) {
+// This PC or the local network (private addresses), with no proxy or tunnel in between. Not the same as security.js
+// isLocalRequest, which is this PC only.
+export function isLanRequest(req) {
   const h = req.headers || {};
   if (REMOTE_HEADERS.some((k) => h[k] !== undefined)) return false;
   if (!isPrivateAddress(req.socket?.remoteAddress)) return false;
@@ -103,18 +110,34 @@ export function isLocalRequest(req) {
   }
   return hops.every((x) => isPrivateAddress(x));
 }
-const localAllowed = (req) => !config.loginLocalOnly || isLocalRequest(req);
+const localAllowed = (req) => !config.loginLocalOnly || isLanRequest(req);
 // LOGIN_REMOTE=github: a request addressed to a PUBLIC_HOSTS name may sign in too.
 const reachable = (req) => localAllowed(req) || (config.loginRemoteGithub && Boolean(publicHost(req)));
 const REMOTE_MSG = 'Sign-in is only available from the local network.';
 
+// The gateway's word for this request (see the top of this file). i: 0, so it never counts as a fresh sign-in.
+// The assertion must name the PUBLIC_HOSTS name this request came in on (news or the vault, never the other one),
+// and on any other name (localhost, the LAN) it means nothing.
+// Guest links: a guest's assertion carries the owner's id with amr ["guest"]. On NewsMap's names a guest is just an
+// anonymous visitor (null). Only the vault's name takes them, marked guest: true, and routes/vault.js keeps them to
+// reading an already unlocked library. An assertion without amr counts as a guest there.
+export function sphereSession(req) {
+  const host = publicHost(req);
+  if (!host) return null;
+  const vault = Boolean(config.vault.host) && host === config.vault.host;
+  const p = identity(req.headers?.['x-sphere-auth'], null, { expectHost: host, guests: vault });
+  if (!p || !allowed(String(p.sub))) return null;
+  const guest = !Array.isArray(p.amr) || p.amr.includes('guest');
+  return { u: guest ? 'guest' : String(p.login || p.sub).slice(0, 40), v: 'github', g: String(p.sub), i: 0, e: p.exp * 1000, sphere: true, ...(guest ? { guest: true } : {}) };
+}
 export function session(req) {
   if (!authEnabled() || !reachable(req)) return null;
-  const token = cookies(req)[COOKIE]; if (!token || isRevoked(token)) return null;
-  const s = verify(token);
-  return s && s.v === 'github' && typeof s.u === 'string' && allowed(s.g) ? s : null;
+  const token = cookies(req)[COOKIE];
+  const s = token && !isRevoked(token) ? verify(token) : null;
+  return s && s.v === 'github' && typeof s.u === 'string' && allowed(s.g) ? s : sphereSession(req);
 }
-export function isAuthed(req) { return Boolean(session(req)); }
+// A guest (vault name only, see sphereSession) is never signed in as far as NewsMap is concerned.
+export function isAuthed(req) { const s = session(req); return Boolean(s && !s.guest); }
 export function requireAuth(req, res, next) {
   if (!authEnabled()) return res.status(503).json({ error: 'GitHub sign-in is not configured: set OAUTH_GITHUB_CLIENT_ID, its secret and ADMIN_GITHUB_IDS in .env' });
   if (!reachable(req)) return res.status(403).json({ error: REMOTE_MSG });
@@ -123,14 +146,15 @@ export function requireAuth(req, res, next) {
 }
 export async function logout(req, res) {
   const current = session(req);
-  if (current) await revokeSession(cookies(req)[COOKIE], current.e);
+  if (current && !current.sphere) await revokeSession(cookies(req)[COOKIE], current.e);
   setCookie(req, res, COOKIE, '', { maxAge: 0 }); res.json({ ok: true });
 }
 export function me(req, res) {
-  const s = session(req), here = reachable(req);
+  const found = session(req), s = found?.guest ? null : found, here = reachable(req);
   // "signIn": whether sign-in is offered here at all (also on a PUBLIC_HOSTS name with LOGIN_REMOTE=github).
   // "local": whether this request really comes from this PC or the local network; a tunnel visitor never is.
-  res.json({ enabled: authEnabled(), local: isLocalRequest(req), signIn: here, authed: Boolean(s), user: s ? { name: s.u, via: s.v } : null, password: false, providers: here && authEnabled() ? ['github'] : [] });
+  // "sphere": a spherein.space name, where the gateway in front also offers its own sign-in at /.sphere/login.
+  res.json({ enabled: authEnabled(), local: isLanRequest(req), signIn: here, authed: Boolean(s), user: s ? { name: s.u, via: s.sphere ? 'spherein.space' : s.v } : null, password: false, providers: here && authEnabled() ? ['github'] : [], sphere: here && authEnabled() && /\.spherein\.space$/.test(publicHost(req)) });
 }
 
 // ---- GitHub OAuth2 (authorization code) ----

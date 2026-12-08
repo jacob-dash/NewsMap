@@ -56,11 +56,14 @@ const notice = (res, status, text) => res.status(status).set('Cache-Control', 'n
 // Forwards one request to the engine. The caller has already checked the session. Only what the engine needs is
 // passed along: no cookies, no client address, no Origin. The marker header is what the engine accepts from its
 // own addon; a browser page cannot set it across sites.
-export const proxyVault = (req, res) => proxyVaultAt(req, res, PREFIX);
+export const proxyVault = (req, res, opts) => proxyVaultAt(req, res, PREFIX, typeof opts === 'object' ? opts : {});
 // prefix '' when the vault is the whole site (its own public name): its pages then need no rewriting.
-export function proxyVaultAt(req, res, prefix) {
+// autoWake: the caller (routes/vault.js) lets this page shell start the lock screen's unlock without a click.
+// guest: a guest-link holder's read. The engine then doesn't count it as use, so a guest browsing an open library
+// can't hold the idle lock off.
+export function proxyVaultAt(req, res, prefix, { autoWake = false, guest = false } = {}) {
   if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
-  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1' };
+  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1', ...(guest ? { 'x-vault-guest': '1' } : {}) };
   for (const h of ['range', 'if-range']) if (req.headers[h]) headers[h] = req.headers[h];
   let body = null;
   if (req.method === 'POST') {
@@ -77,7 +80,8 @@ export function proxyVaultAt(req, res, prefix) {
       r.on('data', (c) => { size += c.length; if (size > 512 * 1024) { up.destroy(); return; } parts.push(c); });
       r.on('end', () => {
         const page = Buffer.concat(parts).toString('utf8');
-        const html = !prefix ? page : page.replace(/\b(href|src)="\/(?!\/)/g, `$1="${prefix}/`).replace('<html lang="en">', `<html lang="en" data-base="${prefix}">`);
+        let html = !prefix ? page : page.replace(/\b(href|src)="\/(?!\/)/g, `$1="${prefix}/`).replace('<html lang="en">', `<html lang="en" data-base="${prefix}">`);
+        if (autoWake) html = html.replace('<html lang="en"', '<html lang="en" data-wake="auto"');
         res.status(r.statusCode).set('Cache-Control', 'no-store').type('html').send(html);
       });
       return;
@@ -152,7 +156,10 @@ async function lockState() {
   return known;
 }
 // The vault's owner: a GitHub session carrying one of the allowed numeric account ids (a login name is not trusted).
-export const isVaultOwner = (s) => s?.v === 'github' && typeof s.g === 'string' && config.vault.githubIds.includes(s.g);
+// A guest-link holder's gateway assertion carries the owner's id too (marked guest): never the owner.
+export const isVaultOwner = (s) => s?.v === 'github' && !s.guest && typeof s.g === 'string' && config.vault.githubIds.includes(s.g);
+// The engine's lock state, as NewsMap last saw it (a few seconds old at most). Throws when the engine is down.
+export const vaultLockState = () => lockState();
 // 'open' (go ahead) or 'locked' (not the owner, or GitHub unlock not set up yet: the vault shows its passphrase
 // screen). The request itself also counts as use in the vault, which keeps the idle lock away.
 export async function openForGithub(session) {
@@ -165,4 +172,11 @@ export async function openForGithub(session) {
     .catch((e) => { console.warn(`[vault] GitHub unlock failed: ${e.message}`); return 'locked'; })
     .finally(() => { opening = null; known = null; });
   return opening;
+}
+// The lock screen's "open it" button (POST .../api/vault/wake): tries the GitHub unlock, then answers with the
+// engine's state as /api/vault/state would.
+export async function wakeForGithub(session) {
+  await openForGithub(session);
+  known = null;
+  return lockState();
 }

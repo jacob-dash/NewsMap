@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
-import { haversineKm, httpUrl } from './util.js';
+import { haversineKm, httpUrl, writeFileAtomic } from './util.js';
 import { shipsNear } from './traffic.js';
 import { fetchPublic, readBytes } from './ingest/network.js';
 
@@ -37,7 +37,7 @@ function feed(name, every, fetcher, { delay = 0, after } = {}) {
     try {
       const value = await fetcher();
       set(value); st.lastOk = new Date().toISOString(); st.lastError = null;
-      fs.promises.writeFile(file, JSON.stringify({ at: st.lastOk, data: value })).catch(() => {});
+      writeFileAtomic(file, JSON.stringify({ at: st.lastOk, data: value })).catch(() => {});
     } catch (e) { st.lastError = String(e?.message || e).slice(0, 160); log(`${name} failed: ${st.lastError}`); }
   };
   // A due check once a minute rather than one long timer: Node cannot hold a timer longer than about 24 days (it
@@ -286,7 +286,8 @@ export async function cameraImage(id, kind = 'image') {
     // address, and the body is cut off while it streams rather than after it has all been held in memory.
     const r = await fetchPublic(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(15_000) });
     const type = r.headers.get('content-type') || '';
-    if (!r.ok || !/^(image\/|video\/mp4)/.test(type)) { await r.body?.cancel().catch(() => {}); throw new Error(`camera answered ${r.status} ${type}`); }
+    // Raster pictures and mp4 only: an SVG is a document that can carry script, and this answer is served from our origin.
+    if (!r.ok || !/^(image\/(jpeg|png|gif|webp)|video\/mp4)\s*(;|$)/i.test(type)) { await r.body?.cancel().catch(() => {}); throw new Error(`camera answered ${r.status} ${type}`); }
     const body = await readBytes(r, (kind === 'video' ? 12 : 4) * 1024 * 1024);
     const shot = { at: Date.now(), type: type.split(';')[0], body };
     keepShot(url, shot);

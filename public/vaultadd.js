@@ -2,7 +2,7 @@
    open right now in every browser on this PC (not history or bookmarks) for nhentai and xvideos pages the vault
    does not hold yet and offers to queue them; the vault does the downloading. Signed-in users only. */
 (() => {
-  const $ = (s) => document.querySelector(s);
+  const { $ } = window.NewsMap; // app.js loads first
   const btn = $('#vaultAddBtn'); if (!btn) return;
   let pop = null, shown = false, run = 0;
 
@@ -12,7 +12,7 @@
   }
   // A temporary vault outage must not make the action disappear. Opening it reports errors.
   const check = (authed) => setShown(authed);
-  fetch('/api/me').then((r) => r.json()).then((s) => check(Boolean(s.authed))).catch(() => {});
+  window.NewsMap.me().then((s) => check(Boolean(s.authed))).catch(() => {});
   document.addEventListener('nm:auth', (e) => check(Boolean(e.detail?.authed)));
 
   function close() { run++; pop?.remove(); pop = null; btn.classList.remove('on'); }

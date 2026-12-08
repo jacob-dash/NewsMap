@@ -85,7 +85,7 @@
   // Every 30 seconds in the background, every 5 while the panel is open.
   function pace() { clearInterval(timer); timer = authed ? setInterval(refresh, modal.classList.contains('hidden') ? 30_000 : 5000) : null; }
   function setAuthed(on) { authed = on; if (!on) { data = null; close(); } paintButton(); pace(); if (on) refresh(); }
-  fetch('/api/me').then((r) => r.json()).then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
+  window.NewsMap.me().then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
   document.addEventListener('nm:auth', (e) => { if (Boolean(e.detail?.authed) !== authed) setAuthed(Boolean(e.detail?.authed)); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   document.addEventListener('nm:live', () => { if (authed) refresh(); });

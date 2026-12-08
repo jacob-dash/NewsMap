@@ -2,7 +2,48 @@
 import { config } from '../config.js';
 import { isAuthed, requireAuth, session } from '../auth.js';
 import { rateLimit } from '../security.js';
-import { proxyVault, proxyVaultAt, openForGithub, isVaultOwner, browserFinds, addBrowserFinds } from '../vault.js';
+import { proxyVault, proxyVaultAt, wakeForGithub, isVaultOwner, vaultLockState, browserFinds, addBrowserFinds } from '../vault.js';
+
+// Unlocking. Nothing a plain GET does opens a locked vault: only the lock screen's own POST to /api/vault/wake, from
+// the vault's own page (same Origin, Sec-Fetch-Site same-origin), asks for the GitHub unlock. A link, a redirect, an
+// <img> or a form on another site (a sibling *.spherein.space page included) can neither unlock it nor change
+// anything in it. Reading and watching still count as use in the engine, which keeps the idle lock away.
+const WAKE = '/api/vault/wake';
+const isRead = (req) => req.method === 'GET' || req.method === 'HEAD';
+// A write (or the wake) the vault's own page made: the browser says so with Origin and Sec-Fetch-Site. `origin`: the
+// exact origin expected; without it, the request's own Host (behind sameOrigin, which already pins that to ours).
+export function ownWrite(req, origin) {
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin') return false;
+  const o = String(req.headers.origin || '');
+  if (!o) return false;
+  if (origin) return o === origin;
+  try { return new URL(o).host === String(req.headers.host || '').toLowerCase(); } catch { return false; }
+}
+// The page shell opened by the owner straight from the address bar, a bookmark or the vault itself may start the lock
+// screen's wake on its own; one reached from another site waits for a click or key press in the vault.
+const autoWake = (req) => [undefined, 'none', 'same-origin'].includes(req.headers['sec-fetch-site']);
+const refuse = (res, status, error) => res.status(status).set('Cache-Control', 'no-store').json({ error });
+const wake = (req, res, s) => {
+  res.set('Cache-Control', 'no-store');
+  wakeForGithub(s).then((st) => res.json(st), () => refuse(res, 502, 'The vault is not running'));
+};
+
+// Guest links (vault name only): the library may be read while the owner has it open, nothing else. No unlock, no
+// writes of any kind (adding, favourites, deleting, settings, passphrase, lock), no queue, stats or lock state.
+const GUEST_READ = /^\/api\/(?:(?:galleries|videos)(?:\/\d{1,12})?|tags|suggest)\/?$/;
+export const guestMay = (req) => isRead(req) && (!req.path.startsWith('/api/') || GUEST_READ.test(req.path));
+async function guest(req, res, proxy) {
+  if (!guestMay(req)) return refuse(res, 403, 'Guests can only browse the library');
+  // The page shell and its files are not library content. Everything else only while the vault is already open (the
+  // engine refuses it when locked as well; this is the second lock).
+  if (req.path.startsWith('/api/') || req.path.startsWith('/media/')) {
+    let st = null;
+    try { st = await vaultLockState(); } catch { /* not running: the proxy says so */ }
+    if (st?.mode === 'locked') return refuse(res, 403, 'The vault is locked. Only its owner can open it.');
+  }
+  proxy();
+}
 
 export function vaultRoutes(app) {
   if (!config.vault.dir) return;
@@ -21,19 +62,14 @@ export function vaultRoutes(app) {
       if (req.method === 'GET' && req.accepts(['json', 'html']) === 'html') return res.redirect(`/admin?next=${encodeURIComponent(req.originalUrl)}`);
       return res.status(401).json({ error: 'login required' });
     }
-    const go = () => (req.method !== 'GET' && req.method !== 'HEAD' ? writes(req, res, next) : next());
-    // The owner's GitHub session opens it here too; any other session gets the passphrase screen.
+    if (isRead(req)) return next();
+    if (!ownWrite(req)) return refuse(res, 403, 'Cross-site request refused');
     const s = session(req);
-    if (!isVaultOwner(s) || !isAction(req)) return go();
-    openForGithub(s).then(go, go);
-  }, proxyVault);
+    // The owner's GitHub session opens it here too; any other session gets the passphrase screen.
+    if (req.method === 'POST' && req.path === WAKE) return writes(req, res, () => wake(req, res, s));
+    writes(req, res, next);
+  }, (req, res) => proxyVault(req, res, { autoWake: isVaultOwner(session(req)) && autoWake(req), guest: !!session(req)?.guest }));
 }
-
-// Whether a request is something the owner did. The vault's page polls a few endpoints by itself (queue, stats,
-// status, lock state); those must not unlock it, or an open tab would undo the idle lock with nobody there. The
-// lock screen marks a real click or key press with ?wake=1.
-const BACKGROUND = /^\/api\/(status|stats|queue|vault\/state)\/?$/;
-const isAction = (req) => !(req.method === 'GET' && BACKGROUND.test(req.path)) || req.query?.wake === '1';
 
 // Sends a browser to GitHub sign-in and back; an API call gets a 401 that the vault's page turns into the same.
 function signIn(req, res) {
@@ -50,13 +86,14 @@ function refused(req, res) {
 
 // The vault's own public name (VAULT_HOST): the vault is the whole site and nothing of NewsMap is reachable there
 // but GitHub sign-in. Only the owner's GitHub account (VAULT_GITHUB_IDS, by numeric id) gets in; a password or
-// Google session, or any other GitHub account, does not, even from this PC. Every request from the owner unlocks a
-// locked vault and counts as use, so opening a doujin, turning a page or playing a video keeps it open. Installed
-// before NewsMap's static files and routes, which would otherwise answer /, /app.js and /api/... on this name.
+// Google session, or any other GitHub account, does not, even from this PC. A guest link (the gateway's guest
+// assertion) may read the library while it is open, nothing more (see guest above). Installed before NewsMap's static
+// files and routes, which would otherwise answer /, /app.js and /api/... on this name.
 export function vaultHostGate(app) {
   if (!config.vault.dir || !config.vault.host) return;
   if (!config.loginRemoteGithub) console.warn('[vault] VAULT_HOST is set but LOGIN_REMOTE=github is not: nobody can sign in there');
   const writes = rateLimit('vault-write', 120);
+  const origin = `https://${config.vault.host}`;
   app.use((req, res, next) => {
     if (String(req.headers.host || '').toLowerCase() !== config.vault.host) return next();
     res.set('X-Robots-Tag', 'noindex, nofollow');
@@ -64,9 +101,11 @@ export function vaultHostGate(app) {
     const s = session(req);
     // Signed in with GitHub before sessions carried the account id: once more, then it is known.
     if (s?.v !== 'github' || !s.g) return signIn(req, res);
+    if (s.guest) return guest(req, res, () => proxyVaultAt(req, res, ''));
     if (!isVaultOwner(s)) { console.log(`[vault] refused GitHub account ${s.u} (${s.g}) on ${config.vault.host}`); return refused(req, res); }
-    const proxy = () => (req.method !== 'GET' && req.method !== 'HEAD' ? writes(req, res, () => proxyVaultAt(req, res, '')) : proxyVaultAt(req, res, ''));
-    if (!isAction(req)) return proxy();
-    openForGithub(s).then(proxy, proxy);
+    if (isRead(req)) return proxyVaultAt(req, res, '', { autoWake: autoWake(req) });
+    if (!ownWrite(req, origin)) return refuse(res, 403, 'Cross-site request refused');
+    if (req.method === 'POST' && req.path === WAKE) return writes(req, res, () => wake(req, res, s));
+    writes(req, res, () => proxyVaultAt(req, res, ''));
   });
 }

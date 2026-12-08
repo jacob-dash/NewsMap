@@ -20,6 +20,7 @@ import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound, isLocal
 import { healthRoute, eventListRoute, streamSlots } from './public-feeds.js';
 import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
+import { llmAvailable, llmStatus } from './llm.js';
 import { startWatch } from './watch.js';
 import { startAnime, animeStatus } from './anime.js';
 import { animeRoutes } from './routes/anime.js';
@@ -91,7 +92,7 @@ healthRoute(app, () => {
   const problems = [];
   if (stale(lastPoll, 15)) problems.push('no source polled in 15 min');
   if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt || store.stats.startedAt, 30)) problems.push('triage has not run in 30 min');
-  if (t.mode === 'heuristic' && config.apiKey) problems.push(t.reason);
+  if (t.mode === 'heuristic' && llmAvailable()) problems.push(t.reason);
   // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
   const tunnel = tunnelStatus().state;
   return { problems, details: { tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
@@ -159,7 +160,7 @@ setInterval(pingAll, 20000).unref();
 
 function statusPayload() {
   return {
-    now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: Boolean(config.apiKey),
+    now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
     traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },

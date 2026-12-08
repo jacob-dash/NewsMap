@@ -4,11 +4,10 @@
 import fs from 'node:fs';
 import { writeFileAtomic } from './util.js';
 import path from 'node:path';
-import { llmClient, llmName } from './llm.js';
+import { askModel, llmAvailable } from './llm.js';
 import { config, DATA_DIR } from './config.js';
 import { store } from './store.js';
 import { countryName, findPlaceInText } from './gazetteer.js';
-import { record as recordLedger } from './usage.js';
 
 const FILE = path.join(DATA_DIR, 'digest.json');
 // The brief is grouped here, not left to the model: small models asked to "merge the same story" still list every
@@ -168,32 +167,30 @@ export function buildContext(hours, limit, events = store.listEvents(hours)) {
   return { count: top.length, groups: groups.length, text: `WINDOW: last ${hours} hours · ${top.length} events in ${groups.length} groups (severity 1-5; times are UTC month-day hour:minute; "N src" = source count; [tags] mark official channels)\n\nEVENT DATA:\n${block || '(no events in this window)'}` };
 }
 
-export function getDigest() { return { enabled: config.digest.enabled && Boolean(config.apiKey), hour: config.digest.hour, digest, error: lastError }; }
+export function getDigest() { return { enabled: config.digest.enabled && llmAvailable(), hour: config.digest.hour, digest, error: lastError }; }
 
 export function plainBrief(t) { return String(t || '').slice(0, 12_000).replace(/!?\[([^\]\n]{0,300})\]\([^)\s]{0,2000}\)/g, '$1').replace(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi, ''); } // a declaration: also used while the module loads
 
 export function generateDigest() {
   if (running) return running;
   running = (async () => {
-    if (!config.apiKey) throw Object.assign(new Error(`No ${llmName()} API key is configured`), { status: 503 });
+    if (!llmAvailable()) throw Object.assign(new Error('No model is configured (no Claude and no gateway)'), { status: 503 });
     const ctx = buildContext(24, 60);
     if (ctx.count < 5) throw Object.assign(new Error('Too few events for a brief yet'), { status: 409 });
-    const client = llmClient({ maxRetries: 1, timeout: 60_000 });
-    const msg = await client.messages.create({
-      // Haiku writes this without thinking; other models think regardless, so the cap leaves room for that.
-      model: config.digest.model, max_tokens: 2000, system: SYSTEM, ...(/claude-haiku/.test(config.digest.model) ? { thinking: { type: 'disabled' } } : {}),
-      messages: [{ role: 'user', content: `Current time: ${new Date().toISOString()}\n\n${ctx.text}\n\nWrite the brief: the opening sentence, then exactly ${ctx.groups} bullets, one per group.` }],
+    // The brief tier: CLAUDE_BRIEF_MODEL (Opus) while today's Claude spend is under CLAUDE_BRIEF_DAILY_USD, which sits
+    // above the pipeline's cap, so the brief is still written by Claude on a day the pipeline has gone to the gateway.
+    const msg = await askModel({
+      stage: 'digest', tier: 'brief', maxTokens: 6000, effort: 'medium', thinking: 'auto', timeoutMs: 300_000, system: SYSTEM,
+      prompt: `Current time: ${new Date().toISOString()}\n\n${ctx.text}\n\nWrite the brief: the opening sentence, then exactly ${ctx.groups} bullets, one per group.`,
     });
-    const booked = recordLedger(config.digest.model, 'digest', msg.usage, 1);
-    store.stats.inputTokens += msg.usage.input_tokens || 0; store.stats.outputTokens += msg.usage.output_tokens || 0;
     // The brief is written from untrusted headlines and shown as markdown: a link in it is not ours, so [text](url)
     // is reduced to its text and bare addresses are dropped.
-    const text = plainBrief(trimBullets(msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim(), ctx.groups));
-    if (msg.stop_reason === 'refusal' || !text) throw new Error(`The model returned no brief (${msg.stop_reason})`);
-    digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: config.digest.model, cost: booked.cost };
+    const text = plainBrief(trimBullets(String(msg.text || '').trim(), ctx.groups));
+    if (msg.refusal || !text) throw new Error(`The model returned no brief${msg.refusal ? ' (refusal)' : ''}`);
+    digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: msg.model, cost: msg.cost };
     lastError = null;
     await writeFileAtomic(FILE, JSON.stringify(digest)).catch((e) => console.warn(`[digest] cannot save: ${e.message}`));
-    console.log(`[digest] brief written from ${ctx.count} events${booked.cost != null ? ` ($${booked.cost.toFixed(4)})` : ''}`);
+    console.log(`[digest] brief written from ${ctx.count} events on ${msg.model}${msg.cost != null ? ` ($${msg.cost.toFixed(4)})` : ''}`);
     return digest;
   })().catch((e) => { lastError = e.message; console.warn(`[digest] failed: ${e.message}`); throw e; }).finally(() => { running = null; });
   return running;
@@ -203,7 +200,7 @@ export function startDigest() {
   if (!config.digest.enabled) return;
   // Once a day, the first check after DIGEST_HOUR local time. A failure is retried hourly, never in a tight loop.
   const tick = () => {
-    if (!config.apiKey || new Date().getHours() < config.digest.hour || digest?.day === localDay() || Date.now() - lastTry < 3600_000) return;
+    if (!llmAvailable() || new Date().getHours() < config.digest.hour || digest?.day === localDay() || Date.now() - lastTry < 3600_000) return;
     lastTry = Date.now();
     generateDigest().catch(() => {});
   };

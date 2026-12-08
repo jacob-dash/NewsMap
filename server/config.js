@@ -8,23 +8,37 @@ export const DATA_DIR = path.join(ROOT, 'data');
 
 const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v != null ? n : d; };
 
-function modelKey() {
-  const gateway = (process.env.OMNIROUTE_API_KEY || '').trim();
-  if (gateway) return gateway;
-  return /^(1|true|yes|on)$/i.test(process.env.NEWSMAP_ANTHROPIC_API || '') ? (process.env.ANTHROPIC_API_KEY || '').trim() : '';
+const usd = (v, d) => Math.max(0, num(v, d));
+// CLAUDE_MODE: cli (the Claude Code CLI on the Claude plan; the default), api (ANTHROPIC_API_KEY, billed), off.
+// The older NEWSMAP_ANTHROPIC_API=true means api.
+function claudeMode() {
+  const m = (process.env.CLAUDE_MODE || '').trim().toLowerCase();
+  if (['cli', 'api', 'off'].includes(m)) return m;
+  return /^(1|true|yes|on)$/i.test(process.env.NEWSMAP_ANTHROPIC_API || '') ? 'api' : 'cli';
 }
 
 export const config = {
   port: num(process.env.PORT, 3000),
   bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
   anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
-  // The key model calls use: the OmniRoute key (see llm.js). ANTHROPIC_API_KEY bills the API, so NewsMap only
-  // falls back to it with NEWSMAP_ANTHROPIC_API=true; without either, triage runs on heuristics. Claude work that should
-  // run on the Claude plan goes through the CLI instead (claudecli.js).
-  apiKey: modelKey(),
+  // Claude is the first choice for every model call, within a daily budget priced at API list prices; past it, or
+  // when Claude fails, calls go to the OmniRoute gateway (free NVIDIA models). See llm.js.
+  claude: {
+    mode: claudeMode(),
+    apiKey: (process.env.ANTHROPIC_API_KEY || '').trim(), // used only with CLAUDE_MODE=api
+    fastModel: (process.env.CLAUDE_FAST_MODEL || 'claude-haiku-5-5').trim(),
+    deskModel: (process.env.CLAUDE_DESK_MODEL || 'claude-haiku-5-5').trim(),
+    smartModel: (process.env.CLAUDE_SMART_MODEL || process.env.GEO_CHECK_MODEL || 'claude-sonnet-5-5').trim(),
+    briefModel: (process.env.CLAUDE_BRIEF_MODEL || 'claude-opus-5-5').trim(),
+    dailyUsd: usd(process.env.CLAUDE_DAILY_USD, 2.5),
+    briefUsd: usd(process.env.CLAUDE_BRIEF_DAILY_USD, 3),
+    smartUsd: usd(process.env.CLAUDE_SMART_DAILY_USD, 2),
+  },
+  // The OmniRoute gateway (llm.js): the fallback. Its key is OMNIROUTE_API_KEY.
+  apiKey: (process.env.OMNIROUTE_API_KEY || '').trim(),
   llm: {
     gateway: Boolean((process.env.OMNIROUTE_API_KEY || '').trim()),
-    key: modelKey(),
+    key: (process.env.OMNIROUTE_API_KEY || '').trim(),
     // The SDK appends /v1/messages, so a trailing /v1 is dropped.
     baseURL: (process.env.OMNIROUTE_BASE_URL || 'http://127.0.0.1:20128').trim().replace(/\/+$/, '').replace(/\/v1$/, ''),
   },
@@ -43,17 +57,19 @@ export const config = {
   // auth.js). Empty = nobody from outside this PC. Unlike a login, an id survives a rename and cannot be taken over by
   // whoever registers the old name.
   adminGithubIds: (process.env.ADMIN_GITHUB_IDS || '').split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
-  model: (process.env.TRIAGE_MODEL || 'claude-opus-5-5').trim(),
+  // Gateway models (used when Claude is over budget or failing): TRIAGE_MODEL for the trusted desk lane, STAGE1_MODEL for
+  // the screen and small jobs, DESK_MODEL_WIDE for the wide-net desk lane.
+  model: (process.env.TRIAGE_MODEL || 'newsmap-desk').trim(),
   // Two-stage triage. Stage 1 screens every headline on a cheap model (thinking off, tiny schema); only the shortlist
-  // reaches the main model (TRIAGE_MODEL) for the full verdict, up to DESK_ITEMS_PER_HOUR (overflow is fully triaged on
-  // the cheap model instead).
-  stage1Model: (process.env.STAGE1_MODEL || process.env.WIDE_NET_MODEL || 'claude-haiku-5-5').trim(),
-  stage1BatchSize: num(process.env.STAGE1_BATCH_SIZE, 80),
+  // reaches the desk for the full verdict. On the gateway the trusted lane is capped at DESK_ITEMS_PER_HOUR (overflow is
+  // fully triaged on DESK_MODEL_WIDE instead).
+  stage1Model: (process.env.STAGE1_MODEL || process.env.WIDE_NET_MODEL || 'newsmap-screen').trim(),
+  stage1BatchSize: num(process.env.STAGE1_BATCH_SIZE, 120),
   stage1MinScore: num(process.env.STAGE1_MIN_SCORE, 60),
   deskItemsPerHour: num(process.env.DESK_ITEMS_PER_HOUR, 250),
   // Hybrid desk: shortlist items from trusted sources (wires, majors, official channels: trust >= 2) go to TRIAGE_MODEL;
   // items from the wide net (trust 1) get the same full triage on this cheaper model.
-  deskModelWide: (process.env.DESK_MODEL_WIDE || 'claude-haiku-5-5').trim(),
+  deskModelWide: (process.env.DESK_MODEL_WIDE || 'newsmap-screen').trim(),
   // Shortlisted items whose headline closely matches an active event of the same category are attached as a source
   // without a desk call (Jaccard on title tokens; 0 disables).
   attachThreshold: Number(process.env.ATTACH_THRESHOLD ?? 0.5),
@@ -81,7 +97,7 @@ export const config = {
   // Hard cost cap: at most this many tier 3/4 items per hour go to Claude; overflow is dropped (counted as `capped`).
   wideNetClaudePerHour: num(process.env.WIDE_NET_CLAUDE_PER_HOUR, 3000),
   triageIntervalMs: 12_000,
-  triageBatchSize: num(process.env.DESK_BATCH_SIZE, 30),
+  triageBatchSize: num(process.env.DESK_BATCH_SIZE, 40),
   // Live traffic overlays (flights via OpenSky, military via adsb.lol, ships via aisstream.io). See README.
   traffic: {
     enabled: (process.env.TRAFFIC ?? 'true') !== 'false',
@@ -130,11 +146,11 @@ export const config = {
   // Create a client at anilist.co/settings/developer with redirect URL <PUBLIC_URL>/auth/callback.
   // Figure releases: the MyFigureCollection profile to read (set on the admin page) and how often.
   mfc: { user: (process.env.MFC_USER || '').trim(), refreshHours: Math.max(1, num(process.env.MFC_REFRESH_HOURS, 12)), currency: (process.env.MFC_CURRENCY || 'USD').trim().toUpperCase().slice(0, 3) },
-  // Morning brief: one small Claude call a day (see digest.js).
+  // Morning brief: one Claude call a day (see digest.js), on CLAUDE_BRIEF_MODEL within CLAUDE_BRIEF_DAILY_USD.
   digest: {
     enabled: (process.env.DIGEST ?? 'true') !== 'false',
     hour: Math.min(23, Math.max(0, num(process.env.DIGEST_HOUR, 7))),
-    model: (process.env.DIGEST_MODEL || process.env.STAGE1_MODEL || 'claude-haiku-5-5').trim(),
+    model: (process.env.DIGEST_MODEL || process.env.STAGE1_MODEL || 'newsmap-screen').trim(), // gateway fallback; Claude: CLAUDE_BRIEF_MODEL
   },
   anime: {
     enabled: (process.env.ANIME ?? 'true') !== 'false',
@@ -180,7 +196,7 @@ export const config = {
     wallPort: num(process.env.STREAMWALL_PORT, 8791),
     marketPort: num(process.env.MARKETWALL_PORT, 8792),
     pickStreams: (process.env.STREAMWALL_AI ?? 'true') !== 'false',
-    pickModel: (process.env.STREAMWALL_MODEL || process.env.STAGE1_MODEL || 'claude-haiku-5-5').trim(),
+    pickModel: (process.env.STREAMWALL_MODEL || process.env.STAGE1_MODEL || 'newsmap-screen').trim(), // gateway fallback; Claude: CLAUDE_FAST_MODEL
   },
   // Firewall panel: netguard is a separate program that watches this PC's outbound traffic (see netguard.js).
   // NETGUARD_DIR is its folder; empty turns the panel off. NETGUARD_PAGE is netguard's own dashboard, where the

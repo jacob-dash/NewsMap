@@ -13,6 +13,9 @@ export class ClaudeCliError extends Error {}
 function ownEnvKeys() {
   try { return new Set(Object.keys(dotenv.parse(fs.readFileSync(path.join(process.cwd(), '.env')))).map((k) => k.toUpperCase())); } catch { return new Set(); }
 }
+// The CLI caches the whole prompt, the one-off part included, as 1-hour entries (2x the input price) and reads it back
+// at a tenth. NewsMap's prompts are mostly one-off (a batch of headlines) behind a short fixed part, so a plain read of
+// everything costs less: caching is off unless CLAUDE_CLI_CACHE=true.
 export function cliEnv(env = process.env, own = env === process.env ? ownEnvKeys() : new Set()) {
   const out = {};
   for (const [k, v] of Object.entries(env)) {
@@ -21,8 +24,21 @@ export function cliEnv(env = process.env, own = env === process.env ? ownEnvKeys
     if (K === 'CLAUDE_CONFIG_DIR' || !(K.startsWith('ANTHROPIC_') || K.startsWith('CLAUDE'))) out[k] = v;
   }
   out.DISABLE_AUTOUPDATER = '1';
+  if (!/^(1|true|yes|on)$/i.test(env.CLAUDE_CLI_CACHE || '')) out.DISABLE_PROMPT_CACHING = '1';
   return out;
 }
+
+// Each `claude -p` is a 200-300 MB process for a few seconds. At most this many at once (CLAUDE_CLI_CONCURRENCY,
+// default 2); the rest wait their turn.
+const MAX_RUNNING = Math.max(1, Number(process.env.CLAUDE_CLI_CONCURRENCY) || 2);
+let running = 0;
+const waiting = [];
+async function slot() {
+  if (running >= MAX_RUNNING) await new Promise((r) => waiting.push(r));
+  running++;
+  return () => { running--; waiting.shift()?.(); };
+}
+export const cliQueue = () => ({ running, waiting: waiting.length, max: MAX_RUNNING });
 
 // CLAUDE_CLI names the program; otherwise PATH, then where the native installer puts it.
 export function findClaude(env = process.env) {
@@ -48,11 +64,21 @@ export function parseResult(stdout) {
   let r;
   try { r = JSON.parse(String(stdout).trim().split('\n').pop()); } catch { throw new ClaudeCliError(`unreadable CLI output: ${String(stdout).slice(0, 160)}`); }
   if (r.is_error || r.subtype !== 'success') throw new ClaudeCliError(`Claude CLI: ${String(r.result || r.subtype || 'error').slice(0, 200)}`);
-  return { data: r.structured_output ?? null, text: r.result ?? '', usage: r.usage || null };
+  // modelUsage: per model, in case the CLI ever makes a side call on another model; each is priced on its own.
+  const models = Object.entries(r.modelUsage || {}).map(([model, m]) => ({ model, usage: {
+    input_tokens: m.inputTokens || 0, output_tokens: m.outputTokens || 0, cache_read_input_tokens: m.cacheReadInputTokens || 0,
+    cache_creation_input_tokens: m.cacheCreationInputTokens || 0, cache_creation: { ephemeral_1h_input_tokens: m.cacheCreationEphemeral1hInputTokens || 0 },
+  } }));
+  return { data: r.structured_output ?? null, text: r.result ?? '', usage: r.usage || null, models, stopReason: r.stop_reason || null };
 }
 
-export function askClaude({ prompt, timeoutMs = 300_000, run = spawn, exe = findClaude(), ...opts }) {
-  if (!exe) return Promise.reject(new ClaudeCliError('the Claude CLI is not installed'));
+export async function askClaude({ prompt, timeoutMs = 300_000, run = spawn, exe = findClaude(), ...opts }) {
+  if (!exe) throw new ClaudeCliError('the Claude CLI is not installed');
+  const done = await slot();
+  try { return await spawnClaude({ prompt, timeoutMs, run, exe, ...opts }); } finally { done(); }
+}
+
+function spawnClaude({ prompt, timeoutMs, run, exe, ...opts }) {
   return new Promise((resolve, reject) => {
     const child = run(exe, cliArgs(opts), { cwd: os.tmpdir(), env: cliEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';

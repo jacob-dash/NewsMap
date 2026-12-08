@@ -16,9 +16,9 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
   try {
     process.chdir(dir);
     process.env.DOTENV_CONFIG_PATH = path.join(dir, '.env');
-    const key = crypto.randomBytes(32);
-    process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'shared.key');
-    await fs.writeFile(process.env.SPHERE_AUTH_KEY_FILE, key.toString('hex'));
+    const pair = crypto.generateKeyPairSync('ed25519');
+    process.env.SPHERE_AUTH_PUBLIC_KEY_FILE = path.join(dir, 'signing.pub');
+    await fs.writeFile(process.env.SPHERE_AUTH_PUBLIC_KEY_FILE, pair.publicKey.export({ type: 'spki', format: 'pem' }));
     await fs.writeFile('.env', 'SESSION_SECRET=s\nADMIN_GITHUB_IDS=42\nPUBLIC_HOSTS=news.spherein.space,other.example.test\n');
     const auth = await import('../server/auth.js');
     const security = await import('../server/security.js');
@@ -34,10 +34,10 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
       const r = http.request({ host: '127.0.0.1', port: p, path: route, method, headers }, (res) => { let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: b })); });
       r.on('error', reject); r.end(body);
     });
-    const mint = (claims, k = key) => {
+    const mint = (claims, k = pair.privateKey) => {
       const now = Math.floor(Date.now() / 1000);
       const body = Buffer.from(JSON.stringify({ sub: '42', login: 'Owner', host: 'news.spherein.space', amr: ['github', 'hwk'], iat: now, exp: now + 60, ...claims })).toString('base64url');
-      return `v1.${body}.${crypto.createHmac('sha256', k).update(`v1.${body}`).digest('base64url')}`;
+      return `v2.${body}.${crypto.sign(null, Buffer.from(`v2.${body}`), k).toString('base64url')}`;
     };
     const TUNNEL = { Host: 'news.spherein.space', 'cf-ray': 'abc', 'cf-connecting-ip': '203.0.113.9' };
 
@@ -52,23 +52,11 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
     assert.equal(ok.headers['set-cookie'], undefined, 'no NewsMap cookie is issued');
     assert.deepEqual(JSON.parse((await get(port, '/api/me', { ...TUNNEL, 'X-Sphere-Auth': mint() })).body).user, { name: 'Owner', via: 'spherein.space' });
 
-    // v2 (Ed25519, the gateway's newer signature) is taken as well, so the gateway can switch news and vault to it.
-    const pair = crypto.generateKeyPairSync('ed25519');
-    process.env.SPHERE_AUTH_PUBLIC_KEY_FILE = path.join(dir, 'signing.pub');
-    await fs.writeFile(process.env.SPHERE_AUTH_PUBLIC_KEY_FILE, pair.publicKey.export({ type: 'spki', format: 'pem' }));
-    const mint2 = (claims, k = pair.privateKey) => {
-      const now = Math.floor(Date.now() / 1000);
-      const body = Buffer.from(JSON.stringify({ sub: '42', login: 'Owner', host: 'news.spherein.space', amr: ['github', 'hwk'], iat: now, exp: now + 60, ...claims })).toString('base64url');
-      return `v2.${body}.${crypto.sign(null, Buffer.from(`v2.${body}`), k).toString('base64url')}`;
-    };
-    assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': mint2() })).status, 200, 'v2 owner');
-    assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': mint2({}, crypto.generateKeyPairSync('ed25519').privateKey) })).status, 401, 'v2 other key');
-
     // A guest link on news is an anonymous visitor: no private route (notes, clipboard, desktop, digest refresh, the
-    // admin actions, source toggles all sit behind requireAuth), and /api/me says signed out. v1 and v2 alike.
+    // admin actions, source toggles all sit behind requireAuth), and /api/me says signed out.
     for (const p of ['/api/notes', '/api/clipboard', '/api/status', '/api/desktop']) app.get(p, auth.requireAuth, (_req, res) => res.json({ secret: true }));
     for (const p of ['/api/digest/refresh', '/api/admin/ai/resume', '/api/sources/x/enabled', '/api/desktop/x/start']) app.post(p, auth.requireAuth, (_req, res) => res.json({ ok: true }));
-    for (const token of [mint({ login: 'guest', amr: ['guest'] }), mint2({ login: 'guest', amr: ['guest'] }), mint({ amr: undefined }), mint({ amr: 'hwk' })]) {
+    for (const token of [mint({ login: 'guest', amr: ['guest'] }), mint({ login: 'guest', amr: ['guest', 'member'] }), mint({ amr: undefined }), mint({ amr: 'hwk' })]) {
       const g = { ...TUNNEL, 'X-Sphere-Auth': token };
       for (const p of ['/private', '/api/notes', '/api/clipboard', '/api/status', '/api/desktop']) assert.equal((await get(port, p, g)).status, 401, p);
       for (const p of ['/api/digest/refresh', '/api/admin/ai/resume', '/api/sources/x/enabled', '/api/desktop/x/start'])
@@ -84,13 +72,14 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
       ['minted for another host', mint({ host: 'vault.spherein.space' })],
       ['an id off the list', mint({ sub: '43' })],
       ['expired', mint({ iat: 1, exp: 2 })],
-      ['signed with another key', mint({}, crypto.randomBytes(32))],
-      ['garbage', 'v1.e30.AAAA'],
+      ['signed with another key', mint({}, crypto.generateKeyPairSync('ed25519').privateKey)],
+      ['relabelled as the retired v1', mint().replace(/^v2/, 'v1')],
+      ['garbage', 'v2.e30.AAAA'],
     ]) assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': token })).status, 401, why);
     // No key file: the header means nothing.
-    process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'missing.key');
+    process.env.SPHERE_AUTH_PUBLIC_KEY_FILE = path.join(dir, 'missing.pub');
     assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': mint() })).status, 401);
-    process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'shared.key');
+    process.env.SPHERE_AUTH_PUBLIC_KEY_FILE = path.join(dir, 'signing.pub');
 
     // The edge: a verified admin goes straight to the backend, everything else to the gateway (Anubis).
     const hits = [];

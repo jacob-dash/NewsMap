@@ -1,33 +1,33 @@
-// Two-stage Claude triage.
-//   Stage 1 "screen" (cheap model, thinking off, tiny schema): every headline → keep / drop + rough score. ~80 tokens per item.
-//   Stage 2 "desk"   (main model, full schema): only the shortlist → final verdict, severity, headline, geocoding, clustering.
+// Two-stage triage (Claude first, the gateway past the daily budget; see llm.js).
+//   Stage 1 "screen" (fast tier, thinking off): every headline, one short line each; the answer lists only the keepers.
+//   Stage 2 "desk"   (desk tier, full schema): only the shortlist → final verdict, severity, headline, geocoding,
+//                    clustering; the answer lists only what goes on the map.
+// Items and events are named by short indices ("12", "e7") in prompts and answers: a 40-character hash id costs about
+// 25 tokens each time it is read or written, and output costs five times input.
 // Direct items (USGS/GDACS) and near-duplicate headlines never reach a model at all.
 import fs from 'node:fs';
 import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config, DATA_DIR } from './config.js';
-import { llmClient, llmName } from './llm.js';
+import { askModel, route, llmAvailable, llmName, NoModelError } from './llm.js';
 import { store, isWideItem } from './store.js';
 import { heuristicTriage, looksLikeJunk } from './heuristic.js';
 import { sanitize, refine, placeInText, multiPlace } from './geocode.js';
 import { countryName, countryCentroid, findPlaceInText } from './gazetteer.js';
 import { sha1, tokens, tokensOf, jaccard, haversineKm } from './util.js';
-import { geoCheckOn } from './geocheck.js';
-import { record as recordLedger } from './usage.js';
+import { geoCheckWillReview } from './geocheck.js';
 
 export const CATEGORIES = ['conflict', 'terror', 'disaster', 'accident', 'unrest', 'politics', 'security', 'crime', 'health', 'economy', 'other'];
 
 // ---------- Stage 1: screen ----------
 const ScreenItem = z.object({
-  id: z.string(),
-  keep: z.boolean(),
+  i: z.number().int(),
   score: z.number().int().min(0).max(100),
   // Plain string, mapped onto CATEGORIES afterwards: a stray label must never invalidate a whole batch.
   category: z.string().describe(`One of: ${CATEGORIES.join(', ')}`),
 });
-const ScreenOutput = z.object({ items: z.array(ScreenItem) });
+const ScreenOutput = z.object({ keep: z.array(ScreenItem) });
 
 const SCREEN_SYSTEM = `You screen headlines for a live world-news map (like Liveuamap, global). Decide for each item whether it is an actual event worth a pin on that map right now.
 
@@ -39,7 +39,10 @@ Titles come in any language and are often terse ("Kristerssons ministerbesked" =
 Be strict: when in doubt, drop. Tabloid or state-media items (trust 1) need a higher bar.
 Items may carry kind=government|military|state-media (official channels: presidencies, ministries, armed forces, state agencies). Keep official items when they announce or claim a concrete action or event (strikes, mobilisation, sanctions, arrests, test launches, border closures, ultimatums, declarations), including claims that may be propaganda: the map wants to see what each state is saying happened. Drop routine protocol: meetings, congratulations, ceremonies, speeches without a concrete action. Drop live tracking and alert chatter: "missiles/drones heading toward X", air-raid sirens, "threat of ballistic missiles", "all clear". A strike that actually hit something is an event; the tracking of it is not.
 score: 90-100 world-changing or mass casualty; 75-89 major; 60-74 clearly map-worthy; 40-59 marginal; <40 not for the map.
-Return one result per item, same ids, same order.`;
+
+Input: one item per line, "index | trust | official tag (kind, country) or - | source | title".
+Output: "keep" lists ONLY the items to keep, as {i: index, score, category}. Leave every other item out: an item you do not list is dropped. Most batches keep a small minority.`;
+const screenLine = (it, i) => `${i} | ${it.trust || 1} | ${it.kind ? `${it.kind}${it.sourceCountry ? ` ${it.sourceCountry}` : ''}` : '-'} | ${String(it.source || '').slice(0, 40)} | ${String(it.title || '').replace(/\s+/g, ' ').slice(0, 220)}`;
 
 // ---------- Stage 2: desk ----------
 // Labels are plain strings mapped onto the known sets afterwards (a stray value must never cost the whole batch); the
@@ -53,16 +56,15 @@ const Location = z.object({
   precision: z.string().describe(`One of: ${PRECISIONS.join(', ')}`),
 });
 const Result = z.object({
-  id: z.string(),
-  newsworthy: z.boolean(),
+  i: z.number().int(),
   score: z.number().int().min(0).max(100),
   category: z.string().describe(`One of: ${CATEGORIES.join(', ')}`),
   severity: z.number().int().min(1).max(5),
-  headline: z.string().describe('Tight, factual English headline, max 110 chars. Empty string if newsworthy=false.'),
-  summary: z.string().describe('One or two sentences, English, what happened, where, scale. Max 240 chars. Empty string if newsworthy=false.'),
-  location: Location,
-  event_id: z.string().nullable().describe('ID of an existing active event this item is about (an update, another outlet covering the same incident), else null'),
-  is_duplicate: z.boolean().describe('true if this is essentially the same report already represented by the event in event_id with no new information'),
+  event: z.string().nullable().describe('"e<n>": the active event this item is about; "i<n>": an earlier incoming item of this batch about the same incident; null: a new event'),
+  dup: z.boolean().describe('true if the item adds nothing new to the event in "event"'),
+  headline: z.string().optional().describe('Tight, factual English headline, max 110 chars. Leave out when dup=true.'),
+  summary: z.string().optional().describe('One or two sentences, English, what happened, where, scale. Max 220 chars. Leave out when dup=true.'),
+  location: Location.optional().describe('Leave out when dup=true.'),
 });
 const Output = z.object({ items: z.array(Result) });
 
@@ -94,51 +96,44 @@ Items may carry kind=government|military|state-media plus the source's country. 
 Place the pin where the EVENT is happening, not where the publisher is, not where a politician is talking about it (unless the statement itself is the event, then use the location of the speaker). Give the most specific place you can justify and set precision honestly: city (you know the city/town), region (province/state/front sector), country (only the country is known), global (no single place, e.g. a UN vote or markets), none (unknown). Provide lat/lon from your own knowledge for city/region/country precision; be as accurate as you can. For global/none, lat/lon null.
 
 ## Clustering
-You are given the list of currently active events. If an item is about the same incident as an active event (another outlet reporting it, a casualty update, a new development in the same unfolding situation), set event_id to that event's id. Set is_duplicate=true if it adds nothing new: a later article that retells the same facts in other words, a recap, a background piece or a reaction round-up is a duplicate, however recently it was published. This matters most for events that started more than a day ago (the hours-ago column is when the event started): there, is_duplicate=false is shown to the analyst as a separate follow-up entry, so reserve it for a real new fact (a new death toll, an arrest, a ruling, a retaliation). A new, distinct incident in the same war or place is a NEW event (event_id null): e.g. a strike on Kharkiv today is separate from yesterday's strike on Odesa. Ongoing situations get one event per distinct incident, not one per war.
-Incoming items can also be about each other: when two or more INCOMING items report the same incident and no active event matches, give the first one event_id null and give each later one event_id = the first item's id (the incoming item id). Never create two events for one incident.
+You are given the list of currently active events. If an item is about the same incident as an active event (another outlet reporting it, a casualty update, a new development in the same unfolding situation), set event to that event's ref ("e12"). Set dup=true if it adds nothing new: a later article that retells the same facts in other words, a recap, a background piece or a reaction round-up is a duplicate, however recently it was published. This matters most for events that started more than a day ago (the hours-ago column is when the event started): there, dup=false is shown to the analyst as a separate follow-up entry, so reserve it for a real new fact (a new death toll, an arrest, a ruling, a retaliation). A new, distinct incident in the same war or place is a NEW event (event null): e.g. a strike on Kharkiv today is separate from yesterday's strike on Odesa. Ongoing situations get one event per distinct incident, not one per war.
+Incoming items can also be about each other: when two or more INCOMING items report the same incident and no active event matches, give the first one event null and give each later one event = "i" + the first item's index ("i3"). Never create two events for one incident.
+
+## Input
+INCOMING ITEMS: one JSON object per line: i (index), src, trust, kind and src_country (official channels only), age_min (minutes since publication), title, snippet, s1 (the screen's score).
+ACTIVE EVENTS: one per line, "ref | hours since it started | category | place | headline".
 
 ## Output
-Return one result per input item, same ids, in the same order. For newsworthy=false items keep it minimal: headline and summary empty strings, location all null with precision "none", event_id null. Headlines: English, factual, specific, present tense, no clickbait, no source name, include place and scale ("Russian missile strike kills 12 in Kharkiv apartment block"). Summaries: English, 1-2 sentences, the concrete facts. Translate non-English items.`;
-
-// Thinking control per model. The desk schema is structured output with no tools, so for Sonnet 5.5 `between_tools`
-// means no thinking at all; Haiku accepts `disabled` outright; Opus always thinks (effort is its only lever).
-function thinkingFor(model, stage = 'desk') {
-  if (/claude-sonnet-5-5/.test(model)) return { thinking: { type: 'between_tools' } };
-  // Haiku: no thinking for the yes/no screen; adaptive (cheap on Haiku) for desk work, where geocoding and clustering benefit.
-  if (/claude-haiku/.test(model)) return stage === 'screen' ? { thinking: { type: 'disabled' } } : {};
-  return {};
-}
+"items" lists ONLY the items that belong on the map (newsworthy, score ${config.minScore} or more). Leave every other item out: an item you do not list is dropped. For dup=true give only i, score, category, severity, event and dup (the event keeps its own headline and place). Otherwise also headline, summary and location. Headlines: English, factual, specific, present tense, no clickbait, no source name, include place and scale ("Russian missile strike kills 12 in Kharkiv apartment block"). Summaries: English, 1-2 sentences, the concrete facts. Translate non-English items.`;
 
 // ---------- Structured calls ----------
-// Every structured call goes through `create` and is validated item by item. The SDK's parse helper rejects a whole
-// response over one bad field (a desk batch of 30 was lost to a single invalid category), and the raw text is gone
-// with it. Here the good items are kept, the bad ones counted, and the caller decides what to retry.
-async function structured(c, params, itemSchema, key = 'items') {
-  const res = await c.messages.create(params);
-  if (res.stop_reason === 'refusal') return { res, items: [], bad: 0, refusal: true, issue: `refusal: ${res.stop_details?.category || ''}` };
-  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-  let data = null;
-  try { data = JSON.parse(text); } catch { const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a >= 0 && b > a) { try { data = JSON.parse(text.slice(a, b + 1)); } catch { /* truncated */ } } }
+// Every structured call is validated item by item. A whole-response parse rejects everything over one bad field (a
+// desk batch of 30 was lost to a single invalid category). Here the good items are kept, the bad ones counted, and the
+// caller decides what to retry.
+async function structured(req, itemSchema, key = 'items') {
+  const out = await askModel(req);
+  noteCall(out, req.items || 1);
+  if (out.refusal) return { out, items: [], bad: 0, refusal: true, issue: 'refusal' };
+  const data = out.data;
   const list = Array.isArray(data?.[key]) ? data[key] : [];
   const items = [], issues = [];
   for (const raw of list) { const r = itemSchema.safeParse(raw); if (r.success) items.push(r.data); else issues.push(`${r.error.issues[0]?.path?.join('.') || '?'}: ${r.error.issues[0]?.message || 'invalid'}`); }
-  if (!data) issues.push(`unparsable output (stop_reason=${res.stop_reason})`);
-  if (issues.length) console.warn(`[triage] ${issues.length} invalid item(s) in a ${params.model} answer: ${issues[0]}`);
-  return { res, items, bad: issues.length, issue: issues[0] || null, refusal: false };
+  if (!data || !Array.isArray(data[key])) issues.push(`unparsable output${out.truncated ? ' (cut off)' : ''}`);
+  if (issues.length) console.warn(`[triage] ${issues.length} invalid item(s) in a ${out.model} answer: ${issues[0]}`);
+  return { out, items, bad: issues.length, issue: issues[0] || null, refusal: false, ok: Boolean(data && Array.isArray(data[key])) };
 }
 const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
 
-// ---------- Client / status ----------
-const getClient = () => llmClient({ maxRetries: 2, timeout: 120_000 });
-
+// ---------- Status ----------
 let busy = false, backoffUntil = 0, backoffLabel = '', authFailed = false, lastKey = '';
 
 export function triageStatus() {
-  const key = config.apiKey;
-  if (!key) return { mode: 'heuristic', reason: 'no API key configured' };
-  if (authFailed && lastKey === key) return { mode: 'heuristic', reason: 'API key rejected (authentication error)' };
+  if (!llmAvailable()) return { mode: 'heuristic', reason: 'no Claude (CLI or API) and no gateway configured' };
+  const r = route('desk');
+  if (authFailed && lastKey === config.apiKey && r?.provider !== 'claude') return { mode: 'heuristic', reason: 'gateway key rejected (authentication error)' };
   if (Date.now() < backoffUntil) return { mode: 'backoff', label: backoffLabel, reason: `${store.stats.lastError || 'API error'}; retrying ${new Date(backoffUntil).toISOString().slice(11, 16)}Z` };
-  return { mode: 'claude', model: config.model };
+  if (!r) return { mode: 'backoff', label: 'no model', reason: 'nothing to call right now' };
+  return { mode: 'claude', model: r.model, provider: r.provider };
 }
 export function resetAuth() { authFailed = false; backoffUntil = 0; }
 // The admin page's "Retry now": drop the pause and try a batch straight away, so the answer says whether the API
@@ -155,8 +150,9 @@ export function startTriage() {
     setTimeout(loop, config.triageIntervalMs);
   };
   loop();
+  // Every five minutes: a pair waits a little longer, and one call judges what used to take five.
   setTimeout(() => mergeCheck(), 20_000).unref();
-  setInterval(() => mergeCheck(), 60_000).unref();
+  setInterval(() => mergeCheck(), 5 * 60_000).unref();
   setTimeout(() => locatePass(), 30_000).unref();
   setTimeout(() => recheckPlacements(), 10_000).unref();
   setInterval(() => locatePass(), 2 * 60_000).unref();
@@ -271,11 +267,12 @@ async function runBatch() {
         if (b.length) jobs.push(screenBatch(b));
       }
     }
-    // Stage 2: desk. Two lanes with the same batching rule (never send 1-2 items; the context makes each call
-    // expensive): trusted sources on the main model, wide-net items on the cheaper desk model.
+    // Stage 2: desk. Never send 1-2 items (the active-events context makes each call expensive). On Claude one lane
+    // takes everything; on the gateway, trusted sources go to TRIAGE_MODEL and wide-net items to DESK_MODEL_WIDE.
     const isTrusted = (it) => (it.trust || 1) >= 2;
-    for (const [lane, model] of [[isTrusted, config.model], [(it) => !isTrusted(it), config.deskModelWide]]) {
-      const pool = store.candidates.filter(lane);
+    const lanes = route('desk')?.provider === 'claude' ? [[() => true, 'trusted']] : [[isTrusted, 'trusted'], [(it) => !isTrusted(it), 'wide']];
+    for (const [inLane, lane] of lanes) {
+      const pool = store.candidates.filter(inLane);
       const due2 = pool.length >= config.deskMinBatch || (pool.length > 0 && now - oldest(pool) >= config.deskMaxWaitMs);
       if (!due2) continue;
       const p2 = pool.length > 60 ? 2 : 1;
@@ -284,7 +281,7 @@ async function runBatch() {
         if (!b.length) break;
         const ids = new Set(b.map((it) => it.id));
         store.candidates = store.candidates.filter((it) => !ids.has(it.id));
-        jobs.push(deskBatch(b, model));
+        jobs.push(deskBatch(b, lane));
       }
     }
     await Promise.all(jobs);
@@ -298,36 +295,30 @@ async function runBatch() {
 // Loosely similar pairs go to the cheap model instead: same incident or not. Every minute, each pair judged once;
 // a busy day is a few dozen pairs, a fraction of a cent. 24-hour window: a long-running event whose headline moved on
 // (an election night rolling into its results) can still be matched against a fresh event for the same result.
-const MergePair = z.object({ pair: z.number().int(), same: z.boolean() });
-const MergeOutput = z.object({ pairs: z.array(MergePair) });
-const MERGE_SYSTEM = `You maintain the event list of a live world-news map. Each pair below is two event records that might describe the same incident. Answer same=true only when both records are about one and the same incident: another outlet's report of it, a casualty or detail update, or a later development of that specific incident. Answer same=false for distinct incidents even when they share a place, war, election or day: a different city struck, a different race or seat won, a different crash. Also same=false when one record is broader than the other: a roundup, overview, tally or briefing covering several incidents ("midterms reshape Congress", "23 nationals killed in the conflict", "MoD claims strikes on several targets") versus one of the incidents it covers; a reaction, statement, investigation or retaliation versus the incident it responds to. The test: would one pin with one headline represent both records faithfully? Use the times, places, numbers and names; when in doubt, same=false.`;
+const MergeOutput = z.object({ same: z.array(z.number().int()) });
+const MERGE_SYSTEM = `You maintain the event list of a live world-news map. Each pair below is two event records that might describe the same incident. Reply with "same": the numbers of the pairs where both records are about one and the same incident; leave every other pair out. Same incident means: another outlet's report of it, a casualty or detail update, or a later development of that specific incident. Distinct incidents are not the same even when they share a place, war, election or day: a different city struck, a different race or seat won, a different crash. Nor is a pair where one record is broader than the other: a roundup, overview, tally or briefing covering several incidents ("midterms reshape Congress", "23 nationals killed in the conflict", "MoD claims strikes on several targets") versus one of the incidents it covers; a reaction, statement, investigation or retaliation versus the incident it responds to. The test: would one pin with one headline represent both records faithfully? Use the times, places, numbers and names; when in doubt, leave the pair out.`;
 const judged = new Map(); // "idA|idB" (sorted, so the pair keeps its key when the activity order flips) -> when it was judged (pairs are asked once)
 const pairKey = (p) => (p.a.id < p.b.id ? `${p.a.id}|${p.b.id}` : `${p.b.id}|${p.a.id}`);
 async function mergeCheck() {
-  const c = getClient();
-  if (!c || authFailed || Date.now() < backoffUntil) return;
-  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, 40);
+  if (!llmAvailable() || Date.now() < backoffUntil) return;
+  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, 60);
   if (!pairs.length) return;
-  const brief = (e) => ({ headline: e.headline, summary: (e.summary || '').slice(0, 200), category: e.category, place: [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || null, first_seen: e.firstSeen, last_update: e.lastUpdate, sources: e.sourceCount, source_titles: e.sources.slice(-2).map((s) => s.title) });
-  const input = pairs.map((p, i) => ({ pair: i, a: brief(p.a), b: brief(p.b) }));
+  const hhmm = (t) => String(t || '').slice(5, 16).replace('T', ' ');
+  const brief = (e) => ({ headline: e.headline, summary: (e.summary || '').slice(0, 160), category: e.category, place: [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || null, first: hhmm(e.firstSeen), last: hhmm(e.lastUpdate), sources: e.sourceCount, titles: e.sources.slice(-2).map((s) => String(s.title || '').slice(0, 140)) });
+  const input = pairs.map((p, i) => JSON.stringify({ pair: i, a: brief(p.a), b: brief(p.b) })).join('\n');
   try {
     store.stats.apiCalls++;
-    const out = await structured(c, {
-      model: config.stage1Model,
-      max_tokens: 2000,
-      ...thinkingFor(config.stage1Model, 'screen'),
-      system: [{ type: 'text', text: MERGE_SYSTEM, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content: `Current time: ${new Date().toISOString()}\n\n${JSON.stringify(input)}` }],
-      output_config: { effort: 'low', format: zodOutputFormat(MergeOutput) },
-    }, MergePair, 'pairs');
-    recordUsage(config.stage1Model, out.res, pairs.length, 'merge');
+    const out = await askModel({ stage: 'merge', tier: 'fast', items: pairs.length, system: MERGE_SYSTEM, maxTokens: 1000,
+      prompt: `Current time (UTC): ${hhmm(new Date().toISOString())}\n\n${input}`, schema: MergeOutput });
+    noteCall(out, pairs.length);
+    const same = MergeOutput.safeParse(out.data);
+    if (!same.success) { console.warn(`[triage] merge check: unreadable answer from ${out.model}`); return; }
     const now = Date.now();
+    for (const p of pairs) judged.set(pairKey(p), now);
     let merged = 0;
-    for (const r of out.items) {
-      const p = pairs[r.pair];
-      if (!p) continue;
-      judged.set(pairKey(p), now);
-      if (!r.same || !store.events.has(p.a.id) || !store.events.has(p.b.id)) continue;
+    for (const n of new Set(same.data.same)) {
+      const p = pairs[n];
+      if (!p || !store.events.has(p.a.id) || !store.events.has(p.b.id)) continue;
       const [keep, drop] = Date.parse(p.a.firstSeen) <= Date.parse(p.b.firstSeen) ? [p.a, p.b] : [p.b, p.a];
       console.log(`[triage] merged "${drop.headline.slice(0, 80)}" into "${keep.headline.slice(0, 80)}"`);
       store.mergeEvents(keep, drop); merged++;
@@ -343,17 +334,16 @@ async function mergeCheck() {
 // second chance every two minutes: first the gazetteer on the English headline and summary, then the cheap model for
 // the rest, in one batch. Each event is tried at most once every six hours.
 const LocateItem = z.object({
-  id: z.string(),
+  i: z.number().int(),
   place: z.string().nullable().describe('City, town, region or country name, else null'),
   country: z.string().nullable().describe('ISO 3166-1 alpha-2 code, else null'),
   lat: z.number().nullable(), lon: z.number().nullable(),
   precision: z.string().describe(`One of: ${PRECISIONS.join(', ')}`),
 });
 const LocateOutput = z.object({ items: z.array(LocateItem) });
-const LOCATE_SYSTEM = `You place news events on a world map. For each event (headline, summary, outlet and the outlet's country) give the most specific place the text and your knowledge justify: the city or town where it happened, else the region, else the country, with lat/lon from your own knowledge. Place the EVENT, not the outlet and not a politician commenting on it. precision "global" for things with no single place (markets, a worldwide company, a UN vote); "none" only when the text gives no clue at all. Do not assume the outlet's country unless the text supports it.`;
+const LOCATE_SYSTEM = `You place news events on a world map. For each event (headline, summary, outlet and the outlet's country) give the most specific place the text and your knowledge justify: the city or town where it happened, else the region, else the country, with lat/lon from your own knowledge. Place the EVENT, not the outlet and not a politician commenting on it. precision "global" for things with no single place (markets, a worldwide company, a UN vote); "none" only when the text gives no clue at all. Do not assume the outlet's country unless the text supports it. Answer with the event's number i; leave out events with no clue at all.`;
 async function locatePass() {
-  const c = getClient();
-  if (!c || authFailed || Date.now() < backoffUntil) return;
+  if (!llmAvailable() || Date.now() < backoffUntil) return;
   const now = Date.now();
   // Unmapped events, plus country-level pins that recheckPlacements() queued for one more try at a specific place.
   const todo = store.recentEvents(24 * 14, 50000).filter((e) => !e.geoFixed && (e.relocate || (e.lat == null && e.precision !== 'global' && Date.now() - Date.parse(e.firstSeen) < 24 * 3600_000 && !(e.locateTried && now - e.locateTried < 6 * 3600_000))));
@@ -378,21 +368,13 @@ async function locatePass() {
   const batch = rest.slice(0, 40);
   for (const e of batch) if (e.relocate || e.locateModelOnly) { delete e.relocate; delete e.locateModelOnly; store.upsertEvent(e); }
   if (batch.length) {
-    const input = batch.map((e) => { const s = e.sources[0] || {}; return { id: e.id, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }; });
+    const input = batch.map((e, i) => { const s = e.sources[0] || {}; return JSON.stringify({ i, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }); }).join('\n');
     try {
       store.stats.apiCalls++;
-      const out = await structured(c, {
-        model: config.stage1Model,
-        max_tokens: 4000,
-        ...thinkingFor(config.stage1Model, 'screen'),
-        system: [{ type: 'text', text: LOCATE_SYSTEM, cache_control: { type: 'ephemeral' } }],
-        messages: [{ role: 'user', content: JSON.stringify(input) }],
-        output_config: { effort: 'low', format: zodOutputFormat(LocateOutput) },
-      }, LocateItem);
-      recordUsage(config.stage1Model, out.res, batch.length, 'locate');
-      const asked = new Set(batch.map((e) => e.id)); // an answer about any other event is ignored
+      const out = await structured({ stage: 'locate', tier: 'fast', items: batch.length, system: LOCATE_SYSTEM, prompt: input, schema: LocateOutput, maxTokens: 4000 }, LocateItem);
+      const asked = new Set(batch.map((e, i) => i)); // one answer per event, and only about the events asked
       for (const r of out.items) {
-        const e = asked.delete(r.id) ? store.events.get(r.id) : null;
+        const e = asked.delete(r.i) ? store.events.get(batch[r.i].id) : null;
         if (!e || (e.lat != null && !specificOnly.has(e.id))) continue;
         if (r.place) r.place = String(r.place).slice(0, 120);
         const loc = sanitize({ name: r.place, country: r.country, lat: r.lat, lon: r.lon, precision: pick(r.precision, PRECISIONS, 'none') });
@@ -409,16 +391,18 @@ async function locatePass() {
 }
 
 // ---------- API helpers ----------
-function recordUsage(model, res, n, stage) {
-  const u = res.usage || {};
+// Pipeline counters for the admin page (the priced ledger itself is written by askModel).
+function noteCall(out, n) {
+  const u = out.usage || {}, model = out.model;
   store.stats.inputTokens += u.input_tokens || 0; store.stats.outputTokens += u.output_tokens || 0; store.stats.cacheRead += u.cache_read_input_tokens || 0; store.stats.cacheWrite = (store.stats.cacheWrite || 0) + (u.cache_creation_input_tokens || 0);
   const pm = (store.stats.perModel ||= {}); const m = (pm[model] ||= { calls: 0, items: 0, inputTokens: 0, outputTokens: 0, cacheRead: 0 });
   m.calls++; m.items += n; m.inputTokens += u.input_tokens || 0; m.outputTokens += u.output_tokens || 0; m.cacheRead += u.cache_read_input_tokens || 0;
-  recordLedger(model, stage, u, n);
+  if (out.provider === 'gateway') lastKey = config.apiKey;
 }
 let lastErrorLogged = '';
 function recordError(e) {
   store.stats.apiErrors++;
+  if (e instanceof NoModelError) { backoffUntil = Date.now() + 60_000; backoffLabel = 'no model'; store.stats.lastError = e.message; return; }
   if (e instanceof Anthropic.AuthenticationError) { authFailed = true; store.stats.lastError = `authentication error: check the ${llmName()} API key`; console.error('[triage] auth error'); }
   else if (e instanceof Anthropic.RateLimitError) { backoffUntil = Date.now() + 60_000; backoffLabel = 'rate limited'; store.stats.lastError = 'rate limited, backing off 60s'; }
   // The Console's monthly spend limit comes back as a 400. Nothing will change for minutes at least, so retry every
@@ -432,36 +416,30 @@ function recordError(e) {
 
 // ---------- Stage 1 ----------
 async function screenBatch(batch) {
-  const c = getClient();
-  let results = null, failed = !c;
-  if (c) {
-    lastKey = config.apiKey;
-    // Title only: the headline decides nearly every screen verdict, and the snippet doubled the token bill.
-    const items = batch.map((it) => ({ id: it.id, src: it.source, trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), title: it.title }));
-    try {
-      store.stats.apiCalls++;
-      const out = await structured(c, {
-        model: config.stage1Model,
-        max_tokens: 6000,
-        ...thinkingFor(config.stage1Model, 'screen'),
-        system: [{ type: 'text', text: SCREEN_SYSTEM, cache_control: { type: 'ephemeral' } }],
-        messages: [{ role: 'user', content: JSON.stringify(items) }],
-        output_config: { effort: 'low', format: zodOutputFormat(ScreenOutput) },
-      }, ScreenItem);
-      recordUsage(config.stage1Model, out.res, batch.length, 'screen');
-      if (out.refusal || (!out.items.length && out.issue)) { store.stats.lastError = out.issue; failed = true; }
-      else { results = new Map(out.items.map((r) => [r.id, r])); store.stats.lastError = null; }
-    } catch (e) { recordError(e); failed = true; }
-  }
-  // A failed call (API error, refusal, nothing parsable) is retried later; items the model skipped go back too.
-  const back = failed ? batch : batch.filter((it) => !results.has(it.id));
+  let results = null, failed = false, answeredUpTo = batch.length - 1;
+  // Title only, one line per item: the headline decides nearly every screen verdict, and the snippet doubled the bill.
+  try {
+    store.stats.apiCalls++;
+    const out = await structured({ stage: 'screen', tier: 'fast', items: batch.length, system: SCREEN_SYSTEM, prompt: batch.map(screenLine).join('\n'), schema: ScreenOutput, maxTokens: 4000 }, ScreenItem, 'keep');
+    if (out.refusal || !out.ok) { store.stats.lastError = out.issue; failed = true; }
+    else {
+      results = new Map(out.items.filter((r) => r.i >= 0 && r.i < batch.length).map((r) => [r.i, r]));
+      // Cut off mid-answer: the items after the last one listed were never judged.
+      if (out.out.truncated) answeredUpTo = Math.max(-1, ...results.keys());
+      store.stats.lastError = null;
+    }
+  } catch (e) { recordError(e); failed = true; }
+  // An item the answer does not list was dropped by the model. A failed call (API error, refusal, nothing parsable) is
+  // retried later, and so are the items a cut-off answer never reached.
+  const back = failed ? batch : batch.slice(answeredUpTo + 1);
   const giveUp = back.length ? [...requeue(store.queue, back.filter((it) => !isWideItem(it))), ...requeue(store.wideQueue, back.filter(isWideItem))] : [];
   let pool = null, poolSize = -1; // recent events for the attach check, built once per batch (and again when the map changes)
-  for (const item of batch) {
-    const r = results?.get(item.id);
-    if (!r && !giveUp.includes(item)) continue; // requeued
+  for (const [i, item] of batch.entries()) {
+    const unanswered = failed || i > answeredUpTo;
+    if (unanswered && !giveUp.includes(item)) continue; // requeued
+    const r = unanswered ? null : results.get(i);
     let keep, score, category;
-    if (r) { keep = r.keep; score = r.score; category = pick(r.category, CATEGORIES, 'other'); }
+    if (!unanswered) { keep = Boolean(r); score = r?.score || 0; category = pick(r?.category, CATEGORIES, 'other'); }
     else { const h = heuristicTriage(item); keep = h.newsworthy; score = h.score; category = h.category; }
     store.stats.screened = (store.stats.screened || 0) + 1;
     if (keep && score >= config.stage1MinScore) {
@@ -480,57 +458,59 @@ async function screenBatch(batch) {
 }
 
 // ---------- Stage 2 ----------
-async function deskBatch(batch, wanted = config.model) {
-  // The main model handles its lane up to a hard hourly cap; overflow runs the same full triage on the cheap desk model.
-  let model = wanted;
-  if (wanted === config.model) {
+async function deskBatch(batch, lane = 'trusted') {
+  // On the gateway, TRIAGE_MODEL handles the trusted lane up to a hard hourly cap; overflow runs the same full triage on
+  // DESK_MODEL_WIDE. (Claude takes one lane, within the daily budget instead.)
+  if (lane === 'trusted' && route('desk', lane)?.provider === 'gateway') {
     if (deskWin.count() + batch.length <= config.deskItemsPerHour) for (let i = 0; i < batch.length; i++) deskWin.mark();
-    else { model = config.deskModelWide; store.stats.deskOverflow = (store.stats.deskOverflow || 0) + batch.length; }
+    else { lane = 'wide'; store.stats.deskOverflow = (store.stats.deskOverflow || 0) + batch.length; }
   }
-  const results = await claudeTriage(batch, model);
-  // Items without a verdict (API error, refusal, skipped or invalid in the answer) wait for another desk run; after two
-  // misses they are dropped rather than placed by keywords.
-  const got = new Set((results || []).map((r) => r.id));
-  const missing = batch.filter((it) => !got.has(it.id));
+  const verdict = await deskCall(batch, lane);
+  // A failed call (API error, refusal, unreadable answer) leaves every item without a verdict, and a cut-off answer the
+  // items after the last one it reached: those wait for another desk run, and after two misses they are dropped rather
+  // than placed by keywords. An item a complete answer leaves out was dropped by the model.
+  const answered = verdict ? batch.slice(0, verdict.answeredUpTo + 1) : [];
+  const missing = verdict ? batch.slice(verdict.answeredUpTo + 1) : batch;
   if (missing.length) { const dropped = requeue(store.candidates, missing); store.stats.triaged += dropped.length; store.stats.dropped += dropped.length; }
-  if (results?.length) applyResults(batch.filter((it) => got.has(it.id)), results);
+  if (answered.length) applyResults(answered, verdict.results);
 }
 
-async function claudeTriage(batch, model) {
-  const c = getClient();
-  if (!c) return null;
-  lastKey = config.apiKey;
-  // Active events go in a second, cached system block as compact lines: "id | hours-ago | category | place | headline".
-  // It only changes when an event is added or updated, so consecutive calls usually hit the cache.
+async function deskCall(batch, lane) {
   const now = Date.now();
-  // 12 hours / 120 events: the model can only attach to what it is shown. About 25 tokens a line, cached between calls.
+  // Active events as compact lines, "e<n> | hours-ago | category | place | headline". 12 hours / 120 events: the model
+  // can only attach to what it is shown; about 25 tokens a line.
   const offered = store.recentEvents(12, 120);
-  const active = offered.map((e) => `${e.id} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
-  const items = batch.map((it) => ({ id: it.id, source: it.source, trust: it.trust, ...(it.kind ? { kind: it.kind, source_country: it.sourceCountry } : {}), published: it.ts, lang: it.lang || 'auto', title: it.title, snippet: (it.text || '').slice(0, 200), screen_score: it.s1?.score }));
-  const user = `Current time: ${new Date(now).toISOString()}\n\nINCOMING ITEMS (${items.length}):\n${JSON.stringify(items)}`;
+  const active = offered.map((e, n) => `e${n + 1} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
+  const lines = batch.map((it, i) => JSON.stringify({ i, src: String(it.source || '').slice(0, 40), trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), age_min: Math.max(0, Math.round((now - Date.parse(it.ts)) / 60_000)) || 0, title: it.title, snippet: (it.text || '').replace(/\s+/g, ' ').slice(0, 200), s1: it.s1?.score })).join('\n');
+  const prompt = `ACTIVE EVENTS (hours since start, relative to now):\n${active || '(none)'}\n\nINCOMING ITEMS (${batch.length}):\n${lines}`;
   try {
     store.stats.apiCalls++;
-    const out = await structured(c, {
-      model,
-      max_tokens: 16000,
-      ...thinkingFor(model),
-      system: [
-        { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
-        { type: 'text', text: `ACTIVE EVENTS (for clustering; hours-ago is relative to the current time given in the message):\n${active || '(none)'}`, cache_control: { type: 'ephemeral' } },
-      ],
-      messages: [{ role: 'user', content: user }],
-      output_config: { effort: 'low', format: zodOutputFormat(Output) },
-    }, Result);
-    recordUsage(model, out.res, batch.length, model === config.model ? 'desk' : 'desk-wide');
-    if (out.refusal || (!out.items.length && out.issue)) { store.stats.lastError = out.issue; return null; }
+    // Thinking stays on (adaptive, low effort) for the desk: clustering and geocoding are where it pays.
+    const out = await structured({ stage: lane === 'wide' ? 'desk-wide' : 'desk', tier: 'desk', lane, items: batch.length, system: SYSTEM, prompt, schema: Output, maxTokens: 16000, thinking: 'auto' }, Result);
+    if (out.refusal || !out.ok) { store.stats.lastError = out.issue; return null; }
     store.stats.lastError = null;
-    const ids = new Set(batch.map((it) => it.id));
-    // The titles the model reads are untrusted text, so its answer is held to what it was asked: an event_id is one
-    // of the events it was shown or an item of this batch (a title saying "this updates event ev_x" cannot reach any
-    // other event), and its strings are cut to the lengths the prompt asks for.
-    const linkable = new Set([...ids, ...offered.map((e) => e.id)]);
+    // The titles the model reads are untrusted text, so its answer is held to what it was asked: an event ref is one
+    // of the events it was shown or an earlier item of this batch (a title saying "this updates event e3" can reach
+    // only what the model was shown anyway), and its strings are cut to the lengths the prompt asks for.
     const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
-    return out.items.filter((r) => ids.has(r.id)).map((r) => ({ ...r, headline: clip(r.headline, 200), summary: clip(r.summary, 500), event_id: r.event_id && linkable.has(r.event_id) ? r.event_id : null, category: pick(r.category, CATEGORIES, 'other'), location: { ...r.location, name: r.location?.name == null ? null : clip(r.location.name, 120), precision: pick(r.location?.precision, PRECISIONS, 'none') } }));
+    const ref = (s, i) => {
+      const m = /^([ei])(\d+)$/.exec(String(s || '').trim());
+      if (!m) return null;
+      const n = Number(m[2]);
+      return m[1] === 'e' ? offered[n - 1]?.id || null : n < i ? batch[n].id : null;
+    };
+    const seen = new Set();
+    const results = out.items.filter((r) => r.i >= 0 && r.i < batch.length && !seen.has(r.i) && seen.add(r.i)).map((r) => {
+      const loc = r.location || {};
+      return {
+        id: batch[r.i].id, newsworthy: true, score: r.score, severity: r.severity, category: pick(r.category, CATEGORIES, 'other'),
+        headline: clip(r.headline, 200), summary: clip(r.summary, 500), event_id: ref(r.event, r.i), is_duplicate: Boolean(r.dup && ref(r.event, r.i)),
+        location: { name: loc.name == null ? null : clip(loc.name, 120), country: loc.country ?? null, lat: loc.lat ?? null, lon: loc.lon ?? null, precision: pick(loc.precision, PRECISIONS, 'none') },
+        model: out.out.model,
+      };
+    });
+    const answeredUpTo = out.out.truncated ? Math.max(-1, ...out.items.map((r) => r.i)) : batch.length - 1;
+    return { results, answeredUpTo };
   } catch (e) { recordError(e); return null; }
 }
 
@@ -626,9 +606,9 @@ function conflictingCity(place, lat, lon, cc, text) {
 }
 function deskLocation(item, r, neighbours = []) {
   const l = r.location || {};
-  // With the geo check on (geocheck.js), a strong model reviews every pin a minute later: keep the desk's answer. The
+  // When the review (geocheck.js) will look at this pin a few minutes later: keep the desk's answer. The
   // guard below threw away right answers ("Russia summons envoys" at Moscow, because the text names Benghazi).
-  if (!l.name || !['city', 'region'].includes(l.precision) || item.direct || geoCheckOn()) return l;
+  if (!l.name || !['city', 'region'].includes(l.precision) || item.direct || geoCheckWillReview({ deskModel: r.model, score: r.score })) return l;
   const text = `${r.headline || ''} ${r.summary || ''}`;
   if (placeInText(l.name, `${text} ${item.title || ''}`)) return l;
   const why = neighbours.some((n) => placeInText(l.name, n) && coreWordsHit(l.name, n)) ? 'another item in the batch names it'
@@ -647,7 +627,7 @@ function makeEvent(item, r, by = store.stats.mode, neighbours = []) {
   return {
     id: newEventId(item), headline: r.headline || item.title, summary: r.summary || '', category: r.category, severity: r.severity, score: r.score,
     lat: mapped ? loc.lat : null, lon: mapped ? loc.lon : null, place: loc.name || '', country: loc.country || '', countryCode: loc.countryCode || '', precision: loc.precision, approx: (mapped && loc.approx) || undefined, locateModelOnly: l.modelOnly || undefined,
-    createdAt: Date.now(), firstSeen: item.ts, lastUpdate: item.ts, lastSeen: item.ts, status: 'new', maxTrust: item.trust, sourceCount: 1, direct: by === 'direct', triagedBy: by,
+    createdAt: Date.now(), firstSeen: item.ts, lastUpdate: item.ts, lastSeen: item.ts, status: 'new', maxTrust: item.trust, sourceCount: 1, direct: by === 'direct', triagedBy: by, deskModel: r.model || undefined,
     sources: [{ sourceId: item.sourceId, name: item.source, title: item.title, url: item.url, ts: item.ts, trust: item.trust, kind: item.kind, country: item.sourceCountry, lang: item.lang || '' }],
     updates: [],
   };

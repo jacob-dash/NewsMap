@@ -35,7 +35,7 @@ NewsMap watches more than 4,000 news sources around the clock. Claude ranks ever
 | **Elections and happenings** | Upcoming and live elections worldwide, plus what's on tonight in each city: concerts, club nights, sports, festivals. |
 | **Anime tracker** | A weekly airing calendar with AniList sync. NewsMap detects which episode you're watching in your browser or media player and updates your progress automatically. |
 | **Desktop app** | A lightweight Tauri shell with a tray icon, native notifications, start at login and remembered window size and position. |
-| **Cheap to run** | A two-stage Claude pipeline, batching and hourly caps keep the whole news desk at about **$1–2 a day**, or free on NVIDIA models through [OmniRoute](#routing-through-omniroute-free-models). |
+| **Cheap to run** | A two-stage Claude pipeline with compact prompts and a hard daily budget (default **$2.50 a day**). Past the budget, calls go to free NVIDIA models through [OmniRoute](#routing-through-omniroute-free-models). |
 
 ---
 
@@ -45,7 +45,7 @@ NewsMap watches more than 4,000 news sources around the clock. Claude ranks ever
 flowchart LR
     A["4,000+ sources<br/>RSS · Telegram · Google News<br/>USGS · GDACS · officials"] --> B["Scheduler<br/>tiered polling, dedupe"]
     B --> C["Stage 1 · Claude Haiku<br/>fast headline screen"]
-    C --> D["Desk · Claude Sonnet<br/>score, rewrite, geocode, cluster"]
+    C --> D["Desk · Claude Haiku<br/>score, rewrite, geocode, cluster"]
     D --> E["Event store<br/>one pin per incident"]
     E -- "Server-Sent Events" --> F["Live map and feed"]
     G["Flights · Military · Ships"] --> F
@@ -53,9 +53,10 @@ flowchart LR
 
 1. **Ingest.** Sources are polled in tiers: wire services and breaking-news channels every 60 seconds, major world desks every 3 minutes, and a wide net of thousands of regional outlets every 10–30 minutes. Failing feeds back off automatically.
 2. **Screen.** A cheap, fast model (Claude Haiku) reads every headline and drops the noise: sports, product launches, celebrity news.
-3. **Desk.** Headlines that pass go to Claude Sonnet in batches, along with the stories already on the map. For each item the model returns a structured verdict: newsworthiness score, category, severity from 1 to 5, a rewritten English headline and summary, coordinates, and whether it updates an existing event.
-4. **Cluster.** Several outlets reporting the same incident become one event that moves from *new* to *developing* to *confirmed* as independent sources corroborate it. Statements from governments and state media are labeled as claims, never treated as fact.
-5. **Stream.** Events are pushed to the browser in real time over Server-Sent Events.
+3. **Desk.** Headlines that pass go to Claude Haiku in batches, along with the stories already on the map. For each item the model returns a structured verdict: newsworthiness score, category, severity from 1 to 5, a rewritten English headline and summary, coordinates, and whether it updates an existing event.
+4. **Review.** Claude Sonnet checks the pins and wording of the top stories, and every pin a fallback model placed.
+5. **Cluster.** Several outlets reporting the same incident become one event that moves from *new* to *developing* to *confirmed* as independent sources corroborate it. Statements from governments and state media are labeled as claims, never treated as fact.
+6. **Stream.** Events are pushed to the browser in real time over Server-Sent Events.
 
 Earthquakes (USGS M5+) and disaster alerts (GDACS) arrive with coordinates and go straight onto the map without a model call.
 
@@ -166,18 +167,20 @@ Wildfires, storm tracks, volcanoes, rocket launches, shipping chokepoints, GPS i
 
 The news desk is built to be cheap without losing judgment:
 
-- **Two-stage cascade.** Claude Haiku screens every headline in under 100 tokens. Only the shortlist reaches Claude Sonnet.
-- **Trust lanes.** Wires, major outlets and official channels go to Sonnet. Low-trust wide-net items go to Haiku.
+- **Two-stage cascade.** Claude Haiku screens every headline as one short line. Only the shortlist reaches the desk.
+- **Compact answers.** Items and events are named by short numbers, not 40-character ids, and the screen and desk list only what they keep. Output costs five times input, so most of the saving is there.
+- **Daily budget.** Every Claude call is priced at API list rates, also when it runs on the Claude plan through the Claude Code CLI. Today's spend is checked before each call: the Sonnet review stops at `CLAUDE_SMART_DAILY_USD` ($2.00), the pipeline moves to the OmniRoute gateway at `CLAUDE_DAILY_USD` ($2.50), and the morning brief keeps Claude up to `CLAUDE_BRIEF_DAILY_USD` ($3.00). The day is the UTC day.
+- **Models per job.** Haiku for the screen, desk, merge check, translations and the stream wall; Sonnet for the review; Opus for the morning brief, once a day.
 - **Local first.** Near-duplicate headlines are merged locally, and a story that's already on the map is attached as a corroborating source without another model call.
 - **Multilingual pre-filter.** Wide-net items must pass a keyword filter covering about 30 languages before any API call.
 - **Hard caps.** Hourly limits on wide-net and desk items put a ceiling on the bill.
 - **Usage ledger.** `/admin` shows tokens, calls and estimated cost per stage for today, yesterday and the last 7 days, plus a monthly projection.
 
-With the full source list, the pipeline runs at a few million tokens, about **$1–2 a day**.
+With the full source list the pipeline stays under the $2.50 budget on most days (see `/admin` for the live figure).
 
 ### Routing through OmniRoute (free models)
 
-NewsMap can send every model call through a local [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway instead of the Anthropic API, so free providers do the work. It works well on **NVIDIA's free API** ([build.nvidia.com](https://build.nvidia.com)). That API allows about 40 requests a minute and publishes no daily token cap. NewsMap averages about 3 calls a minute, roughly 20M tokens a day.
+NewsMap falls back to a local [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway when the day's Claude budget is spent or a Claude call fails, so free providers do the work. It works well on **NVIDIA's free API** ([build.nvidia.com](https://build.nvidia.com)). That API allows about 40 requests a minute and publishes no daily token cap. NewsMap averages about 3 calls a minute, roughly 20M tokens a day.
 
 **Setup (Windows)**
 
@@ -205,7 +208,7 @@ NewsMap can send every model call through a local [OmniRoute](https://github.com
    STAGE1_MODEL=newsmap-screen
    DESK_MODEL_WIDE=newsmap-screen
    ```
-   Restart with `npm run restart`. `ANTHROPIC_API_KEY` is never used unless `NEWSMAP_ANTHROPIC_API=true` is also set, so it can stay in `.env` for other tools. The geo check runs on the Claude plan through the Claude Code CLI (`server/claudecli.js`).
+   These name the gateway models used past the Claude budget. Restart with `npm run restart`. `ANTHROPIC_API_KEY` is used only with `CLAUDE_MODE=api`, so it can stay in `.env` for other tools.
 
 **What changes on the gateway path** (all in `server/llm.js`)
 
@@ -227,7 +230,7 @@ NewsMap can send every model call through a local [OmniRoute](https://github.com
 
 - Nemotron judges, geocodes and clusters less well than Sonnet and Haiku.
 - NVIDIA describes its free API as being for development and prototyping, so it could throttle you or change the terms.
-- When the gateway fails, triage pauses and retries; it doesn't fall back to Claude.
+- When a Claude call fails, Claude is set aside for 2 to 30 minutes and the gateway takes the calls. When the gateway fails too, triage pauses and retries.
 - `/admin` prices only Claude models, so gateway calls show tokens but no cost.
 - When a provider fails, OmniRoute can answer a call with a model from a different provider.
 
@@ -327,9 +330,11 @@ All settings live in `.env`. See [`.env.example`](.env.example) for the full ann
 
 | Variable | Purpose |
 |---|---|
-| `ANTHROPIC_API_KEY` | Direct Claude API triage, only together with `NEWSMAP_ANTHROPIC_API=true` (bills the API; OmniRoute is the default) |
-| `OMNIROUTE_API_KEY` / `OMNIROUTE_BASE_URL` | Route model calls through a local OmniRoute gateway instead (see [Routing through OmniRoute](#routing-through-omniroute-free-models)) |
-| `TRIAGE_MODEL` / `STAGE1_MODEL` | Models for the desk and the screening stage |
+| `CLAUDE_MODE` | `cli` (default: the Claude Code CLI on the Claude plan), `api` (uses `ANTHROPIC_API_KEY`, billed), or `off` |
+| `CLAUDE_DAILY_USD` / `CLAUDE_BRIEF_DAILY_USD` / `CLAUDE_SMART_DAILY_USD` | Daily Claude budget for the pipeline, the morning brief and the Sonnet review (2.50 / 3.00 / 2.00) |
+| `CLAUDE_FAST_MODEL` / `CLAUDE_DESK_MODEL` / `CLAUDE_SMART_MODEL` / `CLAUDE_BRIEF_MODEL` | Claude models per job (Haiku / Haiku / Sonnet / Opus) |
+| `OMNIROUTE_API_KEY` / `OMNIROUTE_BASE_URL` | The fallback gateway (see [Routing through OmniRoute](#routing-through-omniroute-free-models)) |
+| `TRIAGE_MODEL` / `STAGE1_MODEL` / `DESK_MODEL_WIDE` | Gateway models for the desk, the screen and the wide-net desk lane |
 | `MIN_SCORE` | Newsworthiness threshold for the map (0–100) |
 | `AISSTREAM_API_KEY` | Enables live ship tracking |
 | `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` | Faster flight updates |

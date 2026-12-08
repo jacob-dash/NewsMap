@@ -1,16 +1,32 @@
-// One place where model clients are made. With OMNIROUTE_API_KEY set calls go to a local OmniRoute gateway (its
-// Anthropic-compatible /v1/messages), which routes each model name (a combo such as `newsmap-screen`, or
-// `provider/model`) to whatever providers are configured there. Straight to Anthropic with ANTHROPIC_API_KEY only when
-// NEWSMAP_ANTHROPIC_API=true (config.js): that bills the API, not the Claude plan.
+// Every model call goes through askModel(): Claude first, the OmniRoute gateway (free NVIDIA models) as the fallback.
+//
+// Routing, per call:
+//  1. Claude while today's priced Claude spend (usage.js, UTC day) is under the cap for the call's tier:
+//     CLAUDE_DAILY_USD (default 2.50) for the pipeline, CLAUDE_BRIEF_DAILY_USD (3.00) for the morning brief, and
+//     CLAUDE_SMART_DAILY_USD (2.00) for the optional Sonnet review (geocheck.js), so the review stops first and leaves
+//     the rest of the budget to the desk. Claude runs through the Claude Code CLI (CLAUDE_MODE=cli, the default: the
+//     Claude plan) or straight on the API (CLAUDE_MODE=api with ANTHROPIC_API_KEY). CLI calls are booked at API list
+//     prices, so the cap means the same thing on both.
+//  2. Otherwise, or when a Claude call fails, the gateway model for that tier (TRIAGE_MODEL, STAGE1_MODEL, ...). A tier
+//     with no gateway model (the review) is skipped.
+//
+// Tiers: fast (screen, merge, locate, translate, stream wall; Haiku), desk (the full verdict; Haiku), smart (the pin
+// and headline review; Sonnet), brief (the morning brief; Opus).
 //
 // OmniRoute forwards `output_config.format` to Anthropic but drops it when it translates for OpenAI-style providers,
-// so through the gateway the JSON Schema is also written into the system prompt, and `messages.parse` reads the
-// answer leniently (code fences, prose around the object) instead of failing the whole call.
+// so through the gateway the JSON Schema is also written into the system prompt, and the answer is read leniently
+// (code fences, prose around the object) instead of failing the whole call.
 import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config } from './config.js';
+import { askClaude, findClaude, cliQueue } from './claudecli.js';
+import { record, spentToday } from './usage.js';
+
+export class NoModelError extends Error {}
 
 export const llmGateway = () => config.llm.gateway;
-export const llmName = () => (config.llm.gateway ? 'OmniRoute' : 'Anthropic');
+export const llmName = () => (claudeReady() ? 'Claude' : config.llm.gateway ? 'OmniRoute' : 'model');
 
 // The JSON text in a model answer: as is, without ``` fences, or the outermost {...}.
 export function jsonText(text) {
@@ -19,6 +35,7 @@ export function jsonText(text) {
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
   return a >= 0 && b > a ? t.slice(a, b + 1) : t;
 }
+const parseJson = (text) => { try { return JSON.parse(jsonText(text)); } catch { return null; } };
 
 function withSchema(params) {
   const f = params.output_config?.format;
@@ -54,16 +71,149 @@ function wrap(raw) {
 }
 
 const clients = new Map();
-// A client for the current settings; cached per key/endpoint/options, so a changed key gets a fresh one.
+// A gateway client for the current settings; cached per key/endpoint/options, so a changed key gets a fresh one.
 export function llmClient({ maxRetries = 2, timeout = 60_000 } = {}) {
   const { key, baseURL, gateway } = config.llm;
-  if (!key) return null;
-  const id = `${gateway}|${baseURL}|${key}|${maxRetries}|${timeout}`;
+  if (!key || !gateway) return null;
+  const id = `${baseURL}|${key}|${maxRetries}|${timeout}`;
   let c = clients.get(id);
-  if (!c) {
-    const raw = new Anthropic({ apiKey: key, maxRetries, timeout, ...(gateway ? { baseURL } : {}) });
-    c = gateway ? wrap(raw) : raw;
-    clients.set(id, c);
-  }
+  if (!c) { c = wrap(new Anthropic({ apiKey: key, maxRetries, timeout, baseURL })); clients.set(id, c); }
   return c;
+}
+
+// ---------- Routing ----------
+let cliFound = null, cliCheckedAt = 0;
+function claudeReady() {
+  const c = config.claude;
+  if (c.mode === 'api') return Boolean(c.apiKey);
+  if (c.mode !== 'cli') return false;
+  if (Date.now() - cliCheckedAt > 10 * 60_000) { cliFound = findClaude(); cliCheckedAt = Date.now(); }
+  return Boolean(cliFound);
+}
+const gatewayReady = () => Boolean(config.llm.gateway && config.llm.key);
+
+const claudeModelFor = (tier) => ({ fast: config.claude.fastModel, desk: config.claude.deskModel, smart: config.claude.smartModel, brief: config.claude.briefModel })[tier];
+const gatewayModelFor = (tier, lane) => ({ fast: config.stage1Model, desk: lane === 'wide' ? config.deskModelWide : config.model, smart: null, brief: config.digest.model })[tier];
+const capFor = (tier) => (tier === 'brief' ? config.claude.briefUsd : tier === 'smart' ? config.claude.smartUsd : config.claude.dailyUsd);
+
+// A failing Claude (the CLI logged out, the plan's limit hit, an outage) is set aside for a while and the gateway takes
+// the calls: 2, 5, 15, then 30 minutes.
+const PAUSES = [2, 5, 15, 30].map((m) => m * 60_000);
+let fails = 0, pausedUntil = 0, lastClaudeError = null;
+function claudeFailed(e) {
+  lastClaudeError = String(e?.message || e).slice(0, 200);
+  pausedUntil = Date.now() + PAUSES[Math.min(fails, PAUSES.length - 1)];
+  fails++;
+  console.warn(`[llm] Claude call failed (${lastClaudeError}); using the gateway until ${new Date(pausedUntil).toISOString().slice(11, 16)}Z`);
+}
+
+// Where a call of this tier would go right now: { provider: 'claude' | 'gateway', model } or null (nothing to call).
+export function route(tier, lane) {
+  if (claudeReady() && Date.now() >= pausedUntil && spentToday() < capFor(tier)) return { provider: 'claude', model: claudeModelFor(tier) };
+  const g = gatewayReady() ? gatewayModelFor(tier, lane) : null;
+  return g ? { provider: 'gateway', model: g } : null;
+}
+export const llmAvailable = () => claudeReady() || gatewayReady();
+export const onClaude = (model) => /^claude-/.test(String(model || ''));
+
+export function llmStatus() {
+  const spent = spentToday();
+  const r = (tier, lane) => route(tier, lane)?.model || null;
+  return {
+    claude: { mode: config.claude.mode, ready: claudeReady(), pausedUntil: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null, lastError: lastClaudeError, cli: config.claude.mode === 'cli' ? cliQueue() : null },
+    gateway: gatewayReady(),
+    spentToday: Math.round(spent * 10000) / 10000,
+    caps: { pipeline: config.claude.dailyUsd, brief: config.claude.briefUsd, review: config.claude.smartUsd },
+    routes: { fast: r('fast'), desk: r('desk'), deskWide: r('desk', 'wide'), review: r('smart'), brief: r('brief') },
+  };
+}
+
+// ---------- Calls ----------
+// Thinking per model. `off`: none where the model allows it (Haiku: disabled; Sonnet 5.5: between_tools, which is no
+// thinking for a call without tools). Opus always thinks; effort is its only lever.
+function thinkingParam(model, thinking) {
+  if (thinking !== 'off') return {};
+  if (/claude-haiku/.test(model)) return { thinking: { type: 'disabled' } };
+  if (/claude-sonnet-5-5/.test(model)) return { thinking: { type: 'between_tools' } };
+  return {};
+}
+
+const textOf = (res) => (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+
+let apiClient = null, apiKeyUsed = '';
+function anthropicApi() {
+  if (!apiClient || apiKeyUsed !== config.claude.apiKey) { apiClient = new Anthropic({ apiKey: config.claude.apiKey, maxRetries: 2, timeout: 180_000 }); apiKeyUsed = config.claude.apiKey; }
+  return apiClient;
+}
+
+async function viaApi({ model, system, cacheSystem, prompt, schema, maxTokens, effort, thinking }) {
+  const params = {
+    model, max_tokens: maxTokens,
+    system: system.map((text, i) => ({ type: 'text', text, ...(i < cacheSystem ? { cache_control: { type: 'ephemeral' } } : {}) })),
+    messages: [{ role: 'user', content: prompt }],
+    output_config: { effort, ...(schema ? { format: zodOutputFormat(schema) } : {}) },
+    ...thinkingParam(model, thinking),
+  };
+  // Sonnet 5.5 and Opus 5.5 can decline (stop_reason "refusal") on war and terror headlines; the server-side fallback
+  // re-runs such a request on another Claude model inside the same call.
+  const res = /claude-(sonnet|opus)-5-5|claude-fable/.test(model)
+    ? await anthropicApi().beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' })
+    : await anthropicApi().messages.create(params);
+  const text = textOf(res);
+  return { model: res.model || model, text, data: schema ? parseJson(text) : null, usages: [{ model: res.model || model, usage: res.usage }], truncated: res.stop_reason === 'max_tokens', refusal: res.stop_reason === 'refusal' };
+}
+
+// The CLI has no switch for thinking, and Haiku thinks adaptively even at low effort: about 3,000 thinking tokens on a
+// 100-headline screen. Told the job is quick triage it thinks none (measured 2026-12-08: 3,140 -> 0 thinking tokens,
+// 19 s -> 7 s, the same items kept), so calls that want thinking off get this line.
+const NO_THINKING = 'This is quick triage: judge each item at a glance and answer directly, without deliberating item by item.';
+
+async function viaCli({ model, system, prompt, schema, effort, thinking, timeoutMs }) {
+  // The CLI takes text only; pictures (the stream wall's frames) are left out and the text decides.
+  const text = Array.isArray(prompt) ? prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : prompt;
+  const sys = thinking === 'off' && !/claude-opus/.test(model) ? [...system, NO_THINKING] : system;
+  const res = await askClaude({ model, system: sys.join('\n\n'), schema: schema ? z.toJSONSchema(schema) : null, effort, prompt: text, timeoutMs });
+  const usages = res.models?.length ? res.models : [{ model, usage: res.usage }];
+  return { model, text: res.text, data: schema ? (res.data ?? parseJson(res.text)) : null, usages, truncated: res.stopReason === 'max_tokens', refusal: res.stopReason === 'refusal' };
+}
+
+async function viaGateway({ model, system, cacheSystem, prompt, schema, maxTokens, effort, timeoutMs }) {
+  const c = llmClient({ maxRetries: 2, timeout: Math.min(timeoutMs, 180_000) });
+  if (!c) throw new NoModelError('no gateway configured');
+  const res = await c.messages.create({
+    model, max_tokens: maxTokens,
+    system: system.map((text, i) => ({ type: 'text', text, ...(i < cacheSystem ? { cache_control: { type: 'ephemeral' } } : {}) })),
+    messages: [{ role: 'user', content: prompt }],
+    output_config: { effort, ...(schema ? { format: zodOutputFormat(schema) } : {}) },
+  });
+  const text = textOf(res);
+  return { model, text, data: schema ? parseJson(text) : null, usages: [{ model, usage: res.usage }], truncated: res.stop_reason === 'max_tokens', refusal: res.stop_reason === 'refusal' };
+}
+
+// One model call. Returns { provider, model, data (parsed JSON when a schema was given), text, truncated, refusal,
+// cost (USD, null on the gateway) }. Throws NoModelError when nothing can take it (no Claude within budget and no gateway
+// model for the tier), or the provider's error when the last option failed.
+//   system: string or array of strings, stable first; cacheSystem: how many leading blocks to mark cacheable (API).
+//   items: how many things the call covers (for the ledger's per-item numbers).
+export async function askModel({ stage, tier = 'fast', lane, system, cacheSystem = 1, prompt, schema, maxTokens = 8000, effort = 'low', thinking = 'off', items = 1, timeoutMs = 240_000 }) {
+  const req = { system: [].concat(system || []).filter(Boolean), cacheSystem, prompt: Array.isArray(prompt) ? prompt : String(prompt ?? ''), schema, maxTokens, effort, thinking, timeoutMs };
+  const r = route(tier, lane);
+  if (!r) throw new NoModelError(tier === 'smart' ? 'the Claude review budget is used up for today' : 'no model available (no Claude and no gateway)');
+  let out = null, provider = r.provider;
+  if (r.provider === 'claude') {
+    try {
+      out = await (config.claude.mode === 'api' ? viaApi : viaCli)({ ...req, model: r.model });
+      fails = 0;
+    } catch (e) {
+      if (e instanceof Anthropic.BadRequestError) throw e; // our request is wrong; another provider will not fix it
+      claudeFailed(e);
+      const g = gatewayReady() ? gatewayModelFor(tier, lane) : null;
+      if (!g) throw e;
+      provider = 'gateway'; r.model = g;
+    }
+  }
+  if (!out) out = await viaGateway({ ...req, model: r.model });
+  let cost = provider === 'claude' ? 0 : null;
+  for (const u of out.usages) { const booked = record(u.model, stage, u.usage, items); if (cost != null && booked.cost != null) cost += booked.cost; }
+  return { provider, model: out.model, data: out.data, text: out.text, truncated: out.truncated, refusal: out.refusal, cost, usage: out.usages[0]?.usage || null };
 }

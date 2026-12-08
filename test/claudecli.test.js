@@ -8,7 +8,7 @@ import { cliEnv, cliArgs, parseResult, askClaude, ClaudeCliError } from '../serv
 
 test('the CLI never sees an API key or a parent Claude Code session', () => {
   const env = cliEnv({ ANTHROPIC_API_KEY: 'sk-ant-x', ANTHROPIC_BASE_URL: 'http://gw', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CONFIG_DIR: 'C:/c', PATH: 'C:/bin', OMNIROUTE_API_KEY: 'k' });
-  assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'OMNIROUTE_API_KEY', 'PATH']);
+  assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'DISABLE_PROMPT_CACHING', 'OMNIROUTE_API_KEY', 'PATH']);
 });
 
 test('the call has no tools, settings or session, and the schema loses its $schema tag', () => {
@@ -50,8 +50,15 @@ test('askClaude sends the prompt on stdin with a clean environment', async () =>
   await assert.rejects(askClaude({ prompt: 'x', model: 'm', exe: 'c', run: fakeSpawn('', 1) }), /exited 1/);
 });
 
-test('geocheck has no API key path left', () => {
+test('geocheck calls models only through the budgeted router', () => {
   const src = fs.readFileSync(new URL('../server/geocheck.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /ANTHROPIC_API_KEY|@anthropic-ai\/sdk|new Anthropic/);
-  assert.match(src, /askClaude/);
+  assert.doesNotMatch(src, /ANTHROPIC_API_KEY|@anthropic-ai\/sdk|new Anthropic|askClaude/);
+  assert.match(src, /askModel\(\{[^}]*tier: 'smart'/);
+});
+
+test('CLI caching stays off unless asked for, and per-model usage is read', () => {
+  assert.equal(cliEnv({ PATH: 'p', CLAUDE_CLI_CACHE: 'true' }, new Set()).DISABLE_PROMPT_CACHING, undefined);
+  const r = parseResult(JSON.stringify({ subtype: 'success', result: 'x', stop_reason: 'end_turn', modelUsage: { 'claude-haiku-5-5': { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 5, cacheCreationInputTokens: 30, cacheCreationEphemeral1hInputTokens: 30 } } }));
+  assert.deepEqual(r.models, [{ model: 'claude-haiku-5-5', usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 5, cache_creation_input_tokens: 30, cache_creation: { ephemeral_1h_input_tokens: 30 } } }]);
+  assert.equal(r.stopReason, 'end_turn');
 });

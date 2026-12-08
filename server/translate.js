@@ -1,16 +1,14 @@
 // English translation for the non-English text that reaches the screen. The desk already writes event headlines and
 // summaries in English; what is left is raw outlet titles in the source list, keyword-mode headlines, and the names
-// of concerts and club nights. Those go to the cheap model in batches (up to 60 strings, every 20 s), each string
+// of concerts and club nights. Those go to the fast tier (llm.js) in batches (up to 100 strings, every 90 s), each string
 // once: results are cached on disk (data/translations.json), so a restart or a happenings refresh costs nothing.
 // A full day is a few thousand short strings, a few cents.
 import fs from 'node:fs';
 import { writeFileAtomicSync } from './util.js';
 import path from 'node:path';
-import { llmClient } from './llm.js';
+import { askModel, llmAvailable } from './llm.js';
 import { z } from 'zod';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { config, DATA_DIR } from './config.js';
-import { record as recordLedger } from './usage.js';
+import { DATA_DIR } from './config.js';
 
 const FILE = path.join(DATA_DIR, 'translations.json');
 const MAX_CACHE = 30_000;
@@ -39,9 +37,8 @@ export function needsTranslation(text, lang = '') {
   return NON_LATIN.test(text) || LATIN_ACCENTS.test(text);
 }
 
-const SYSTEM = `You translate short news headlines and event names into natural, concise English, as a wire editor would write them. Keep proper names, places, numbers, dates and the exact meaning; add nothing, drop nothing, no quotation marks around the result, no source name appended. Transliterate names the usual English way (Kyiv, Xi Jinping, Hezbollah). If an item is already English, return it exactly unchanged.`;
+const SYSTEM = `You translate short news headlines and event names into natural, concise English, as a wire editor would write them. Keep proper names, places, numbers, dates and the exact meaning; add nothing, drop nothing, no quotation marks around the result, no source name appended. Transliterate names the usual English way (Kyiv, Xi Jinping, Hezbollah). Input: one item per line, "index | text". Answer with {i, en} for each item that is not already English; leave English items out.`;
 const Output = z.object({ items: z.array(z.object({ i: z.number().int(), en: z.string() })) });
-const thinking = (m) => (/claude-haiku/.test(m) ? { thinking: { type: 'disabled' } } : /claude-sonnet-5-5/.test(m) ? { thinking: { type: 'between_tools' } } : {});
 
 const queue = new Map(); // text -> callbacks waiting for it
 let timer = null, busy = false, backoffUntil = 0;
@@ -54,16 +51,17 @@ export function translate(text, lang, cb) {
   if (!t || t.length > 400) return;
   const hit = cache.get(t);
   if (hit !== undefined) { if (hit && hit !== t) cb(hit); return; }
-  if (!config.apiKey || !needsTranslation(t, lang)) return;
+  if (!llmAvailable() || !needsTranslation(t, lang)) return;
   const waiting = queue.get(t);
   if (waiting) { waiting.push(cb); return; }
   queue.set(t, [cb]);
-  if (queue.size >= 60) run(); else if (!timer) timer = setTimeout(run, 20_000);
+  if (queue.size >= BATCH) run(); else if (!timer) timer = setTimeout(run, 90_000);
 }
 
-// At most this many calls an hour (60 strings each). A flood of look-alike titles attached to one event used to
+const BATCH = 100;
+// At most this many calls an hour (BATCH strings each). A flood of look-alike titles attached to one event used to
 // queue a translation each and run call after call with no ceiling.
-const MAX_CALLS_PER_HOUR = Math.max(1, Number(process.env.TRANSLATE_CALLS_PER_HOUR) || 120);
+const MAX_CALLS_PER_HOUR = Math.max(1, Number(process.env.TRANSLATE_CALLS_PER_HOUR) || 40);
 let calls = [];
 async function run() {
   clearTimeout(timer); timer = null;
@@ -72,29 +70,25 @@ async function run() {
   calls = calls.filter((t) => t > hourAgo);
   if (calls.length >= MAX_CALLS_PER_HOUR) {
     // Over the ceiling: what is waiting beyond one batch is dropped (not cached, so it is asked again when next seen).
-    for (const k of [...queue.keys()].slice(60)) queue.delete(k);
+    for (const k of [...queue.keys()].slice(BATCH)) queue.delete(k);
     timer = setTimeout(run, Math.max(5_000, calls[0] + 3600_000 - Date.now())); return;
   }
   calls.push(Date.now());
   if (Date.now() < backoffUntil) { timer = setTimeout(run, backoffUntil - Date.now() + 1000); return; }
   busy = true;
-  const entries = [...queue.entries()].slice(0, 60);
+  const entries = [...queue.entries()].slice(0, BATCH);
   for (const [k] of entries) queue.delete(k);
   try {
-    const client = llmClient({ maxRetries: 2, timeout: 60_000 });
-    const res = await client.messages.parse({
-      model: config.stage1Model,
-      max_tokens: 6000,
-      ...thinking(config.stage1Model),
-      system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content: JSON.stringify(entries.map(([text], i) => ({ i, text }))) }],
-      output_config: { effort: 'low', format: zodOutputFormat(Output) },
-    });
-    recordLedger(config.stage1Model, 'translate', res.usage, entries.length);
-    const by = new Map((res.parsed_output?.items || []).map((r) => [r.i, String(r.en || '').trim()]));
+    const res = await askModel({ stage: 'translate', tier: 'fast', items: entries.length, system: SYSTEM, schema: Output, maxTokens: 8000,
+      prompt: entries.map(([text], i) => `${i} | ${text.replace(/\s+/g, ' ')}`).join('\n') });
+    const parsed = Output.safeParse(res.data);
+    if (!parsed.success) throw new Error(`unreadable answer from ${res.model}`);
+    const by = new Map(parsed.data.items.map((r) => [r.i, String(r.en || '').trim()]));
+    const complete = !res.truncated;
     entries.forEach(([text, cbs], i) => {
-      const en = by.get(i);
-      if (en === undefined) return; // left out of the answer: not cached, so a later request retries it
+      // Left out of a complete answer: already English. Left out of a cut-off one: not cached, asked again later.
+      const en = by.get(i) ?? (complete ? '' : undefined);
+      if (en === undefined) return;
       // A translation is about as long as its original. One that is many times longer is not a translation (the
       // strings are untrusted text and share a batch): the original stays.
       if (en.length > Math.max(120, text.length * 4)) { cache.set(text, ''); dirty = true; return; }

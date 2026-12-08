@@ -70,5 +70,5 @@ test('the brief carries no links of the model\'s making', () => {
 
 test('the CLI child gets none of the names NewsMap\'s own .env sets', () => {
   const env = cliEnv({ PATH: 'C:/bin', SESSION_SECRET: 's', OMNIROUTE_API_KEY: 'k', CLAUDE_CONFIG_DIR: 'C:/c', TEMP: 'C:/t' }, new Set(['SESSION_SECRET', 'OMNIROUTE_API_KEY', 'CLAUDE_CONFIG_DIR']));
-  assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'PATH', 'TEMP']);
+  assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'DISABLE_PROMPT_CACHING', 'PATH', 'TEMP']);
 });

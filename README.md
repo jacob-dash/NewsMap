@@ -268,9 +268,9 @@ Add your own feeds in `data/extra_sources.json`:
 
 Admin pages, account connections and personal data are behind sign-in:
 
-- GitHub sign-in only, for the account ids in `ADMIN_GITHUB_IDS`; no password
-- Rate limits on sign-in
-- HttpOnly, SameSite cookies; sign-out revokes the session server-side
+- No sign-in of its own (no password, no OAuth app, no session cookie): admin is this PC itself (localhost and the
+  desktop app), or the spherein.space gateway's signed-in owner (its signed `X-Sphere-Auth` header, for the account
+  ids in `ADMIN_GITHUB_IDS`)
 - Strict CSP, CSRF protection, Host header validation and no stack traces in responses
 
 Never expose the server publicly without setting `PUBLIC_URL` and, behind a proxy, `TRUST_PROXY`.

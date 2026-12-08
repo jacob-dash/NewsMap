@@ -38,12 +38,14 @@ test('vault: signed-in only, and the engine sees a clean request', async () => {
     server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     const base = `http://127.0.0.1:${server.address().port}`;
 
-    // No session: a page visit goes to the sign-in form, everything else is refused, and nothing reaches the engine.
-    let r = await fetch(`${base}/vault/g/5/`, { headers: { Accept: 'text/html' }, redirect: 'manual' });
+    // No session (a visitor through the tunnel; this PC itself would be the owner): a page visit goes to the sign-in
+    // form, everything else is refused, and nothing reaches the engine.
+    const TUNNEL = { 'CF-Ray': 'x', 'CF-Connecting-IP': '203.0.113.9' };
+    let r = await fetch(`${base}/vault/g/5/`, { headers: { ...TUNNEL, Accept: 'text/html' }, redirect: 'manual' });
     assert.equal(r.status, 302);
     assert.equal(r.headers.get('location'), `/admin?next=${encodeURIComponent('/vault/g/5/')}`);
     for (const [url, init] of [['/vault/api/galleries', {}], ['/vault/media/videos/1/video.mp4', {}], ['/vault/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"input":"1"}' }], ['/vault/api/galleries/1', { method: 'DELETE' }]]) {
-      r = await fetch(base + url, init);
+      r = await fetch(base + url, { ...init, headers: { ...TUNNEL, ...init.headers } });
       assert.equal(r.status, 401, url);
     }
     assert.equal(seen.length, 0);

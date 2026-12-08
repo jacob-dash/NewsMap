@@ -22,7 +22,7 @@
     <span class="admin-user dim small hidden" id="adminUser"></span>
     <a class="btn sm" href="/">← Map</a>
     <a class="btn sm hidden" id="vaultLink" href="/vault/">Vault</a>
-    <button class="btn sm hidden" id="logout">Sign out</button>
+    <a class="btn sm hidden" id="logout" href="/.sphere/portal" title="Your spherein.space account (sign out there)">Account</a>
   </header>
 
   <section class="login hidden" id="login">
@@ -50,9 +50,9 @@
       <div id="adminMetrics" class="admin-metrics"></div>
       <main id="adminBody"></main>
       <section id="securityOverview" class="card hidden">
-        <h4>Account security</h4><div class="security-setting"><div><h3>GitHub sign-in</h3><p>The only way in: the GitHub accounts listed by id in <code>ADMIN_GITHUB_IDS</code>. There is no password.</p></div><span class="security-badge">Enabled</span></div>
+        <h4>Account security</h4><div class="security-setting"><div><h3>spherein.space sign-in</h3><p>The only way in from outside this PC: the spherein.space gateway (GitHub and a security key), for the GitHub accounts listed by id in <code>ADMIN_GITHUB_IDS</code>. On this PC itself (localhost) no sign-in is needed. There is no password.</p></div><span class="security-badge">Enabled</span></div>
         <div class="security-setting"><div><h3>Browser verification</h3><p id="anubisDescription">Checking the Anubis gateway configuration.</p></div><span class="security-badge" id="anubisState">Checking</span></div>
-        <div class="security-setting"><div><h3>Session protection</h3><p>Signed, expiring cookies. Signing out revokes that session; removing an id from the allowlist locks that account out at once.</p></div><span class="security-badge">Enabled</span></div>
+        <div class="security-setting"><div><h3>Session protection</h3><p>NewsMap keeps no sessions: every request carries the gateway's signed assertion, valid for one minute and for this site's name only. Removing an id from the allowlist locks that account out at once.</p></div><span class="security-badge">Enabled</span></div>
       </section>
     </div>
   </div>

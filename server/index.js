@@ -14,7 +14,7 @@ import { resumeTranslate, translateStatus } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
-import { requireAuth, isAuthed, logout, me, oauthStart, oauthCallback, prepareAuth } from './auth.js';
+import { requireAuth, isAuthed, me, prepareAuth } from './auth.js';
 import { ensureNotesKey } from './notes-key.js';
 import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound, isLocalRequest, siteOrigin } from './security.js';
 import { healthRoute, eventListRoute, streamSlots } from './public-feeds.js';
@@ -106,17 +106,13 @@ app.get('/api/archive', async (req, res) => {
     res.json({ events, now: new Date().toISOString() });
   } catch (e) { res.status(e.status === 503 ? 503 : 500).json({ error: e.status === 503 ? e.message : 'The archive could not be searched' }); }
 });
-app.post('/api/logout', logout);
 app.get('/api/me', me);
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { fs.promises.writeFile(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
-animeRoutes(app); // before /auth/:provider, which would otherwise claim /auth/anilist
+animeRoutes(app);
 clipboardRoutes(app);
-// GitHub sign-in: /auth/github?next=/admin -> GitHub -> /auth/github/callback -> session cookie -> next
-app.get('/auth/:provider', rateLimit('oauth', 20), oauthStart);
-app.get('/auth/:provider/callback', rateLimit('oauth-callback', 20), oauthCallback);
 
 // ---- SSE ----
 // Who is listening and what happens when a listener cannot keep up: stream.js.

@@ -14,7 +14,7 @@ test("Nova's notes key", async () => {
   try {
     process.chdir(dir);
     process.env.DOTENV_CONFIG_PATH = path.join(dir, '.env');
-    await fs.writeFile('.env', 'SESSION_SECRET=s\nOAUTH_GITHUB_CLIENT_ID=gh\nOAUTH_GITHUB_CLIENT_SECRET=x\nADMIN_GITHUB_IDS=42\nLOGIN_REMOTE=github\nPUBLIC_HOSTS=news.example.test\n');
+    await fs.writeFile('.env', 'SESSION_SECRET=s\nADMIN_GITHUB_IDS=42\nPUBLIC_HOSTS=news.example.test\n');
     const { config } = await import('../server/config.js');
     const security = await import('../server/security.js');
     const { ensureNotesKey } = await import('../server/notes-key.js');
@@ -32,9 +32,13 @@ test("Nova's notes key", async () => {
     await new Promise((r) => server.once('listening', r));
     const port = server.address().port;
     config.publicUrl = `http://localhost:${port}`;
+    // A request from this PC is the owner already (auth.js thisPc). Sec-Fetch-Site: same-site keeps that rule out, so
+    // these requests test the key alone; the key itself does not look at that header.
     const send = (method, route, headers = {}, body) => new Promise((resolve, reject) => {
       const data = body === undefined ? undefined : JSON.stringify(body);
-      const r = http.request({ host: '127.0.0.1', port, path: route, method, headers: { Host: `localhost:${port}`, ...(data ? { 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
+      const all = { Host: `localhost:${port}`, 'Sec-Fetch-Site': 'same-site', ...(data ? { 'Content-Type': 'application/json' } : {}), ...headers };
+      for (const k of Object.keys(all)) if (all[k] === undefined) delete all[k];
+      const r = http.request({ host: '127.0.0.1', port, path: route, method, headers: all }, (res) => {
         let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => resolve({ status: res.statusCode, body: b }));
       });
       r.on('error', reject); r.end(data);
@@ -42,6 +46,7 @@ test("Nova's notes key", async () => {
     const nova = { Authorization: `Bearer ${key}` };
 
     assert.equal((await send('GET', '/api/notes')).status, 401, 'no key, no session');
+    assert.equal((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined })).status, 200, 'this PC itself is the owner');
     assert.equal((await send('GET', '/api/notes', { Authorization: `Bearer ${'0'.repeat(64)}` })).status, 401, 'a wrong key');
     assert.equal((await send('GET', '/api/notes', { Authorization: key })).status, 401, 'not a bearer header');
 

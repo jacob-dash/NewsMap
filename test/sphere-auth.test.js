@@ -19,9 +19,7 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
     const key = crypto.randomBytes(32);
     process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'shared.key');
     await fs.writeFile(process.env.SPHERE_AUTH_KEY_FILE, key.toString('hex'));
-    await fs.writeFile(path.join(dir, 'gh.key'), 'secret');
-    await fs.writeFile('.env', `SESSION_SECRET=s\nOAUTH_GITHUB_CLIENT_ID=gh\nOAUTH_GITHUB_CLIENT_SECRET_FILE=${path.join(dir, 'gh.key').replace(/\\/g, '/')}\nADMIN_GITHUB_IDS=42\nLOGIN_REMOTE=github\nPUBLIC_HOSTS=news.spherein.space,other.example.test\n`);
-    const { config } = await import('../server/config.js');
+    await fs.writeFile('.env', 'SESSION_SECRET=s\nADMIN_GITHUB_IDS=42\nPUBLIC_HOSTS=news.spherein.space,other.example.test\n');
     const auth = await import('../server/auth.js');
     const security = await import('../server/security.js');
     const { createEdge } = await import('../server/edge.js');
@@ -30,7 +28,6 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
     app.use(security.securityHeaders, security.sameOrigin, express.json());
     app.get('/private', auth.requireAuth, (_req, res) => res.json({ ok: true }));
     app.get('/api/me', auth.me);
-    app.post('/api/logout', auth.logout);
     const listen = (s) => new Promise((r) => { servers.push(s); s.listen(0, '127.0.0.1', () => r(s.address().port)); });
     const port = await listen(http.createServer(app));
     const get = (p, route, headers = {}, method = 'GET', body) => new Promise((resolve, reject) => {
@@ -47,15 +44,13 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
     // Not signed in: as before, and the gateway's sign-in is offered on the spherein.space name only.
     assert.equal((await get(port, '/private', TUNNEL)).status, 401);
     const anon = JSON.parse((await get(port, '/api/me', TUNNEL)).body);
-    assert.deepEqual([anon.authed, anon.providers, anon.sphere], [false, ['github'], true]);
+    assert.deepEqual([anon.authed, anon.local, anon.sphere], [false, false, true]);
     assert.equal(JSON.parse((await get(port, '/api/me', { ...TUNNEL, Host: 'other.example.test' })).body).sphere, false);
 
     const ok = await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': mint() });
     assert.equal(ok.status, 200);
     assert.equal(ok.headers['set-cookie'], undefined, 'no NewsMap cookie is issued');
     assert.deepEqual(JSON.parse((await get(port, '/api/me', { ...TUNNEL, 'X-Sphere-Auth': mint() })).body).user, { name: 'Owner', via: 'spherein.space' });
-    const out = await get(port, '/api/logout', { ...TUNNEL, Origin: 'https://news.spherein.space', 'Content-Type': 'application/json', 'X-Sphere-Auth': mint() }, 'POST', '{}');
-    assert.equal(out.status, 200, 'signing out with only the header does not fail');
 
     // v2 (Ed25519, the gateway's newer signature) is taken as well, so the gateway can switch news and vault to it.
     const pair = crypto.generateKeyPairSync('ed25519');
@@ -92,10 +87,6 @@ test('X-Sphere-Auth: a signed-in admin for its own host only, no cookie, and pas
       ['signed with another key', mint({}, crypto.randomBytes(32))],
       ['garbage', 'v1.e30.AAAA'],
     ]) assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': token })).status, 401, why);
-    // Without LOGIN_REMOTE the public name stays closed, header or not.
-    config.loginRemoteGithub = false;
-    assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': mint() })).status, 403);
-    config.loginRemoteGithub = true;
     // No key file: the header means nothing.
     process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'missing.key');
     assert.equal((await get(port, '/private', { ...TUNNEL, 'X-Sphere-Auth': mint() })).status, 401);

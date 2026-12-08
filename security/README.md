@@ -94,37 +94,41 @@ PUBLIC_HOSTS=news.spherein.space
 may return to (`REDIRECT_DOMAINS`). Anubis 1.28 stops at startup on an entry such as
 `127.0.0.1:3000`, so that one is written `127.0.0.1*3000`.
 
-By default visitors on the public name get the public map and nothing else. Cloudflare marks
-their requests with its own headers, so `LOGIN_LOCAL_ONLY` refuses sign-in and every
-signed-in route (403), and writes are refused because the origin is not `PUBLIC_URL`.
-The backend answers `Unrecognized host` to that name if it is ever pointed at port
-3001 directly. Sign in at `http://localhost:3000`; `http://127.0.0.1:3000` shows the
-map but cannot sign in, for the same origin rule.
+Visitors on the public name get the public map and nothing else unless the
+spherein.space gateway in front says they are the owner (see below). The backend
+answers `Unrecognized host` to a name it does not know.
 
-### Sign-in: GitHub only
+### Who is the admin
 
-There is no password and no other provider. "Continue with GitHub" is the only way
-in, for the accounts listed by numeric id in `ADMIN_GITHUB_IDS`. `LOGIN_REMOTE=github`
-also offers it on the `PUBLIC_HOSTS` names, the same way Nova's page does it.
+NewsMap has no sign-in of its own: no password, no OAuth app, no session cookie.
+Admin (the /admin page and every signed-in route) is decided on every request, one
+of two ways:
 
-```dotenv
-LOGIN_REMOTE=github
-OAUTH_GITHUB_CLIENT_ID=<the GitHub app's client id>
-OAUTH_GITHUB_CLIENT_SECRET_FILE=C:/Users/<you>/AppData/Local/newsmap/github-oauth.key
-ADMIN_GITHUB_IDS=<numeric account id>
-```
+- **spherein.space gateway.** The gateway (GitHub and a security key at
+  auth.spherein.space) adds a signed `X-Sphere-Auth` v2 assertion to each request.
+  It must verify against the gateway's public key, name the `PUBLIC_HOSTS` name the
+  request came in on (news or vault, never the other one), and carry an account id
+  listed in `ADMIN_GITHUB_IDS`. A guest link counts on the vault's name only, for
+  reading an unlocked library. Sign out at the gateway (`/.sphere/portal`).
+- **This PC.** A request counts as made on this PC only when the socket peer is
+  loopback, the `Host` header is a loopback name (`localhost`, `127.x.x.x`,
+  `[::1]`), it carries none of the headers a relayed request has (any `cf-*`,
+  `cdn-loop`, `true-client-ip`, `X-Forwarded-For`, `X-Forwarded-Host`,
+  `X-Forwarded-Proto`, `Forwarded`, any `X-Sphere-*`), `X-Real-IP` (set by the edge)
+  is absent or loopback, and `Sec-Fetch-Site` is absent, `none` or `same-origin`
+  (from another site only a top-level GET navigation counts, as with a SameSite=Lax
+  cookie; a fetch, form post or `<img>` from another site does not).
+  The gateway, cloudflared and the edge/Anubis pair all connect from loopback, so
+  the socket alone proves nothing; the gateway keeps the visitor's `Host` and
+  always adds `X-Forwarded-Host` and `X-Forwarded-Proto`, cloudflared adds its
+  `cf-*` headers, and the edge keeps them all, so a tunnel request never passes.
+  The desktop app and `http://localhost:3000` get admin with no sign-in. A LAN
+  address does not.
 
-- The GitHub app needs `https://news.spherein.space/auth/github/callback` among its
-  callback URLs (and `http://localhost:3000/auth/github/callback` for the button on
-  this PC).
-- The allowlist is the numeric account id, not the login: a renamed account keeps
-  its id, and whoever registers the old name does not get it. Every request checks
-  the session's id against the list again, so removing an id locks that account out
-  at once.
-- The secret is read from the key file at each sign-in and is not in `.env`.
-- Sessions are signed with a key derived from `SESSION_SECRET` only (generated on
-  first start). Any `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH` left in `.env` is
-  removed at startup and could not sign anything anyway.
+`ADMIN_GITHUB_IDS` lists numeric account ids, not logins: a renamed account keeps
+its id, and whoever registers the old name does not get it. Removing an id locks
+that account out at the next request. Any `ADMIN_PASSWORD` or
+`ADMIN_PASSWORD_HASH` left in `.env` is removed at startup.
 
 ### Nova's notes key
 
@@ -140,9 +144,9 @@ in `data/notes-api.key` (readable by this Windows account only). The key:
 Delete the file to revoke it at once (NewsMap makes a new one at the next start), or
 set `NOVA_NOTES=false` to turn it off. Nova used to sign her own session from
 NewsMap's `.env` instead; that no longer works.
-- A signed-in browser on the public name reaches every signed-in route (admin,
-  notes, clipboard, desktop tools, vault). Remove `LOGIN_REMOTE` and restart to
-  close it again; sessions made there stop working at once.
+- The gateway's signed-in owner on the public name reaches every signed-in route
+  (admin, notes, clipboard, desktop tools, vault). Empty `ADMIN_GITHUB_IDS` and
+  restart to close it again.
 
 To take the site offline, remove the tunnel rule and the DNS record (Nova's
 `remove_subdomain news`) and delete `PUBLIC_HOSTS`.
@@ -155,8 +159,7 @@ returns to serving the local app directly.
 
 ## Session security
 
-Signing out revokes that particular session server-side, including copied cookies.
-Revocations persist in `data/session-revocations.json`; only token hashes and
-expiration times are stored. Corrupt revocation storage fails closed at startup.
-Changing `SESSION_SECRET` invalidates every session. These runtime files
-and the downloaded executables are excluded from Git.
+NewsMap issues no sessions. The gateway's assertion lives for one minute and is
+checked again on every request. `SESSION_SECRET` now only derives the vault's
+unlock gate (shared with the vault engine); changing it means restarting both.
+Runtime files and the downloaded executables are excluded from Git.

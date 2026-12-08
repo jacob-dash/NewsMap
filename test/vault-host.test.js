@@ -35,9 +35,9 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
   try {
     process.chdir(dir);
     process.env.DOTENV_CONFIG_PATH = path.join(dir, '.env');
-    const sphereKey = crypto.randomBytes(32);
-    process.env.SPHERE_AUTH_KEY_FILE = path.join(dir, 'shared.key');
-    await fs.writeFile(process.env.SPHERE_AUTH_KEY_FILE, sphereKey.toString('hex'));
+    const spherePair = crypto.generateKeyPairSync('ed25519');
+    process.env.SPHERE_AUTH_PUBLIC_KEY_FILE = path.join(dir, 'signing.pub');
+    await fs.writeFile(process.env.SPHERE_AUTH_PUBLIC_KEY_FILE, spherePair.publicKey.export({ type: 'spki', format: 'pem' }));
     const sessionSecret = 'x'.repeat(40);
     await fs.writeFile('.env', [`SESSION_SECRET=${sessionSecret}`, 'PUBLIC_HOSTS=news.test', 'VAULT_HOST=vault.test', 'ADMIN_GITHUB_IDS=111,222', 'VAULT_GITHUB_IDS=111', `VAULT_DIR=${dir.replace(/\\/g, '/')}`, `VAULT_PORT=${engine.address().port}`, ''].join('\n'));
     const { config } = await import('../server/config.js');
@@ -59,7 +59,7 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
     const mint = (claims) => {
       const now = Math.floor(Date.now() / 1000);
       const body = Buffer.from(JSON.stringify({ sub: '111', login: 'me', host: 'vault.test', amr: ['github', 'hwk'], iat: now, exp: now + 60, ...claims })).toString('base64url');
-      return `v1.${body}.${crypto.createHmac('sha256', sphereKey).update(`v1.${body}`).digest('base64url')}`;
+      return `v2.${body}.${crypto.sign(null, Buffer.from(`v2.${body}`), spherePair.privateKey).toString('base64url')}`;
     };
     const remote = { Host: 'vault.test', 'CF-Ray': '1', Accept: 'text/html' };
     const ORIGIN = 'https://vault.test';
@@ -143,8 +143,8 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
     assert.equal((await get(port, '/api/vault/wake', writeHeaders(guestH()), 'POST', '{}')).status, 403);
     assert.equal((await get(port, '/g/5/', guestH({ Accept: 'text/html', 'Sec-Fetch-Site': 'none' }))).status, 200, 'the empty page shell only');
     assert.equal(vault.mode, 'locked'); assert.equal(gateHeader, null);
-    // An assertion with no amr at all is treated as a guest too.
-    assert.equal((await get(port, '/api/vault/wake', writeHeaders(guestH({ 'X-Sphere-Auth': mint({ amr: undefined }) })), 'POST', '{}')).status, 403);
+    // An assertion with no amr at all is not one the gateway made: refused outright, even where guests are allowed.
+    assert.equal((await get(port, '/api/vault/wake', writeHeaders(guestH({ 'X-Sphere-Auth': mint({ amr: undefined }) })), 'POST', '{}')).status, 401);
     assert.equal(vault.mode, 'locked');
     // The route table itself.
     const req = (method, p) => ({ method, path: p });

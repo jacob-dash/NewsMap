@@ -19,6 +19,9 @@ if (!$node) { throw "No portable Node for OmniRoute in $env:LOCALAPPDATA\omnirou
 $cli = Join-Path $env:APPDATA 'npm\node_modules\omniroute\bin\omniroute.mjs'
 if (!(Test-Path -LiteralPath $cli)) { throw "OmniRoute is not installed ($cli). Run: npm install -g omniroute" }
 
+# OmniRoute sizes its V8 heap from total RAM (4096 MB on this PC) and lets garbage pile up to that. It is only the
+# fallback behind Claude now, so cap it; OMNIROUTE_MEMORY_MB set outside this script still wins.
+if (!$env:OMNIROUTE_MEMORY_MB) { $env:OMNIROUTE_MEMORY_MB = '512' }
 # Run from its data folder, not from NewsMap, so it does not read NewsMap's .env.
 $home_ = Join-Path $env:USERPROFILE '.omniroute'
 New-Item -ItemType Directory -Force -Path $home_ | Out-Null

@@ -21,15 +21,17 @@ export function startMemoryGuard(flush) {
   return timer;
 }
 
-// On Node 22 the built-in fetch keeps a connection pool for every site it has ever talked to (about 27 KB each, more
-// with TLS) and never lets one go, even long after the connection closed. This server polls thousands of feeds, so
-// that grew by tens of MB an hour until the restart above. Once a minute, pools with no connection and no request
-// are closed and forgotten; the next request to that site simply opens a new one. Newer Node versions do this by
-// themselves (their table has a different shape, which this leaves alone).
-export function sweepFetchPools() {
-  const agent = globalThis[Symbol.for('undici.globalDispatcher.1')];
-  if (!agent) return 0;
-  const key = Object.getOwnPropertySymbols(agent).find((s) => s.description === 'clients');
+// An undici Agent keeps a connection pool for every site it has ever talked to (about 27 KB each, more with TLS) and
+// never lets one go, even long after the connection closed (undici's own comment calls it "a tiny memory leak"). This
+// server polls thousands of feeds through two agents: Node 22's built-in fetch, and safeFetch's own Agent
+// (ingest/network.js, registered with trackAgent). The second one was never swept and held 56 MB on 2026-12-06. Once
+// a minute, pools with no connection and no request are closed and forgotten; the next request to that site simply
+// opens a new one. Newer Node versions do this for the built-in fetch (their table has a different shape, which this
+// leaves alone).
+const agents = new Set();
+export function trackAgent(agent) { agents.add(agent); return agent; }
+function sweepAgent(agent) {
+  const key = agent && Object.getOwnPropertySymbols(agent).find((s) => s.description === 'clients');
   const pools = key && agent[key];
   if (!(pools instanceof Map)) return 0;
   let closed = 0;
@@ -40,6 +42,11 @@ export function sweepFetchPools() {
     pool.close().catch(() => {});
     closed++;
   }
+  return closed;
+}
+export function sweepFetchPools() {
+  let closed = sweepAgent(globalThis[Symbol.for('undici.globalDispatcher.1')]);
+  for (const a of agents) closed += sweepAgent(a);
   return closed;
 }
 export function startFetchPoolSweep() { setInterval(sweepFetchPools, 60_000).unref(); }

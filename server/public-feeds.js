@@ -2,9 +2,13 @@
 // enough to matter when a script hammers them (/api/events, /api/stream). Kept apart from index.js so they can be
 // tested without starting the whole server.
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { isAuthed } from './auth.js';
 import { clientIp, clientKey, isLocalRequest, rateLimit } from './security.js';
 import { listWire } from './stream.js';
+
+const gzip = promisify(zlib.gzip);
 
 // Liveness for an uptime probe: 200 while sources are being polled and triage is keeping up, 503 otherwise. The gateway
 // lets this path through unchallenged, so the public answer is only { ok }; the details (problems, queue, triage
@@ -25,23 +29,37 @@ export function healthRoute(app, check) {
 // the current list gets a 304 with no body. At most `max` events, the most recently active first.
 // The page asks for 24 hours or more and filters shorter windows itself, so there are only two lists: the last day
 // and everything live. Any other value snaps to one of them, which keeps the cache at two entries.
+// The list is kept as the bytes that go out (4 MB for a day, 9 MB for everything live), not as a string: a string of
+// that size took twice the memory and was converted to bytes again for every request. A list nobody has asked for in
+// IDLE_MS is dropped. Over the internet it travels gzipped (about a fifth of the size), compressed off the main thread
+// once per list and only when such a request comes; a program on this PC gets it plain, which costs nothing to send.
 export function eventListRoute(app, { list, categories, maxAgeHours, ttlMs = 10_000, max = 4000, perMinute = 30 }) {
-  const cache = new Map(); // hours -> { at, body, etag }
+  const IDLE_MS = 60_000;
+  const cache = new Map(); // hours -> { at, usedAt, body (Buffer), etag, gz (Promise of a Buffer, once asked for) }
+  const sweep = setInterval(() => { for (const [k, e] of cache) if (Date.now() - e.usedAt > IDLE_MS) cache.delete(k); }, IDLE_MS);
+  sweep.unref();
   const build = (hours) => {
     const hit = cache.get(hours);
-    if (hit && Date.now() - hit.at < ttlMs) return hit;
-    const events = list(hours).sort((a, b) => String(b.lastUpdate || '').localeCompare(String(a.lastUpdate || ''))).slice(0, max).map(listWire);
-    const body = JSON.stringify({ events, categories: categories(), now: new Date().toISOString() });
-    const entry = { at: Date.now(), body, etag: `W/"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 22)}"` };
+    if (hit && Date.now() - hit.at < ttlMs) { hit.usedAt = Date.now(); return hit; }
+    // ISO times sort as plain strings; localeCompare over 4,000 events was the slow way to do the same.
+    const lu = (e) => String(e.lastUpdate || '');
+    const events = list(hours).sort((a, b) => (lu(a) < lu(b) ? 1 : lu(a) > lu(b) ? -1 : 0)).slice(0, max).map(listWire);
+    const body = Buffer.from(JSON.stringify({ events, categories: categories(), now: new Date().toISOString() }));
+    const entry = { at: Date.now(), usedAt: Date.now(), body, etag: `W/"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 22)}"`, gz: null };
     cache.set(hours, entry);
     return entry;
   };
+  const acceptsGzip = (req) => String(req.headers['accept-encoding'] || '').toLowerCase().split(',').some((p) => { const [name, q] = p.trim().split(/\s*;\s*q=/); return name === 'gzip' && (q === undefined || Number(q) > 0); });
+  const sendBytes = (res, bytes) => { if (res.destroyed) return; res.set('Content-Length', String(bytes.length)); res.end(bytes); };
   app.get('/api/events', rateLimit('events-list', perMinute), (req, res) => {
     const hours = (Number(req.query.hours) || 24) <= 24 ? 24 : maxAgeHours;
     const entry = build(hours);
-    res.set({ 'Cache-Control': 'private, max-age=10', ETag: entry.etag });
+    res.set({ 'Cache-Control': 'private, max-age=10', ETag: entry.etag, Vary: 'Accept-Encoding' });
     if (String(req.headers['if-none-match'] || '').split(/\s*,\s*/).includes(entry.etag)) return res.status(304).end();
-    res.type('json').send(entry.body);
+    res.type('json');
+    if (isLocalRequest(req) || !acceptsGzip(req)) return sendBytes(res, entry.body);
+    entry.gz ||= gzip(entry.body, { level: 5 });
+    entry.gz.then((gz) => { if (!res.destroyed) res.set('Content-Encoding', 'gzip'); sendBytes(res, gz); }, () => sendBytes(res, entry.body));
   });
 }
 
@@ -51,8 +69,10 @@ export function eventListRoute(app, { list, categories, maxAgeHours, ttlMs = 10_
 export function streamSlots({ total = 200, local = 12, remote = 4, open = () => 0 } = {}) {
   const counts = new Map();
   return (req) => {
-    const key = clientKey(clientIp(req)), cap = isLocalRequest(req) ? local : remote;
-    if (open() >= total || (counts.get(key) || 0) >= cap) return null;
+    const here = isLocalRequest(req), key = clientKey(clientIp(req)), cap = here ? local : remote;
+    // The total is for the internet. This PC has its own small cap, so visitors holding every shared slot cannot
+    // shut its owner out.
+    if ((!here && open() >= total) || (counts.get(key) || 0) >= cap) return null;
     counts.set(key, (counts.get(key) || 0) + 1);
     let released = false;
     return () => { if (released) return; released = true; const n = (counts.get(key) || 1) - 1; if (n) counts.set(key, n); else counts.delete(key); };

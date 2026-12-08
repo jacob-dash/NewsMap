@@ -216,6 +216,19 @@ export const config = {
     host: (process.env.TUNNEL_HOST || '').trim().replace(/[^\w.-]/g, '').slice(0, 253),
     autostart: (process.env.TUNNEL_AUTOSTART ?? 'true') !== 'false',
   },
+  // Site watch (see sites.js): Flights, the sphere-auth gateway and Nova's status page are asked every 20 s and
+  // brought back when down. FLIGHTS_TASK / GATEWAY_TASK / HOME_TASK (the spherein.space homepage) are their scheduled tasks (empty: that one is not watched);
+  // the URLs are their loopback addresses. STATUS_WATCH=false leaves the status page alone; SITE_WATCH=false, all.
+  sites: {
+    enabled: (process.env.SITE_WATCH ?? 'true') !== 'false',
+    flightsUrl: (process.env.FLIGHTS_URL || 'http://127.0.0.1:8840').trim(),
+    flightsTask: (process.env.FLIGHTS_TASK ?? 'Flights').trim().replace(/[^\w .-]/g, ''),
+    gatewayUrl: (process.env.GATEWAY_URL || 'http://127.0.0.1:8700').trim(),
+    gatewayTask: (process.env.GATEWAY_TASK ?? 'SphereAuth').trim().replace(/[^\w .-]/g, ''),
+    homeUrl: (process.env.HOME_URL || 'http://127.0.0.1:8710').trim(),
+    homeTask: (process.env.HOME_TASK ?? 'SphereinSite').trim().replace(/[^\w .-]/g, ''),
+    statusPage: (process.env.STATUS_WATCH ?? 'true') !== 'false',
+  },
   // Nova, the AI companion (a separate program, see nova.js). NOVA_DIR is her folder (the one holding app/server.py
   // and run.bat); empty, or NOVA_AUTOSTART=false, and NewsMap leaves her alone. NOVA_PYTHON defaults to the
   // environment her run.bat installs. She keeps running through a NewsMap restart (nova.js). NOVA_SHOW=false starts her without opening her

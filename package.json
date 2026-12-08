@@ -9,7 +9,7 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "test": "node --test test/*.test.js",
-    "lint": "eslint . --quiet",
+    "lint": "eslint . --max-warnings 0",
     "smoke": "node test/smoke.e2e.mjs",
     "desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1",
     "restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-task.ps1"

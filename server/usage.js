@@ -2,6 +2,7 @@
 // to data/usage.json so numbers survive restarts, with a cost estimate from list prices. The admin page shows it;
 // the server logs an hourly line.
 import fs from 'node:fs';
+import { writeFileAtomicSync } from './util.js';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
 
@@ -26,7 +27,7 @@ try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); if (j && j.days) ledg
 let dirty = false;
 function flush() {
   if (!dirty) return;
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(ledger)); dirty = false; } catch (e) { console.error('[usage] save failed', e.message); }
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeFileAtomicSync(FILE, JSON.stringify(ledger)); dirty = false; } catch (e) { console.error('[usage] save failed', e.message); }
 }
 setInterval(flush, 60_000).unref();
 process.on('exit', flush);

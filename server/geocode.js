@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, config } from './config.js';
 import { countryCentroid, countryCode, countryName, findPlaceInText } from './gazetteer.js';
-import { haversineKm } from './util.js';
+import { haversineKm, writeFileAtomicSync } from './util.js';
 
 const CACHE_FILE = path.join(DATA_DIR, 'geocache.json');
 let cache = {};
@@ -16,7 +16,7 @@ for (const k of Object.keys(cache)) if (!cache[k]) { delete cache[k]; dirty = tr
 // it would end the server.
 setInterval(() => {
   if (!dirty) return;
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CACHE_FILE, JSON.stringify(cache)); dirty = false; }
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeFileAtomicSync(CACHE_FILE, JSON.stringify(cache)); dirty = false; }
   catch (e) { console.warn(`[geocode] cache not saved; will retry: ${e.code || e.message}`); }
 }, 60_000).unref();
 
@@ -95,8 +95,8 @@ export function vaguePlace(place, cc) {
 }
 // A second query for names Nominatim does not know as written: "Off Alaska coast" -> "Alaska",
 // "Khotilovo airfield, Tver Oblast" -> "Khotilovo, Tver Oblast".
-const FILLER = /(off|near|outside|outskirts|of|coast|coastal|offshore|area|areas|airfield|airbase|air base|base|port|plant|refinery|depot|town|village|settlement)/gi;
-const plainName = (place) => String(place).replace(FILLER, ' ').replace(/s+,/g, ',').replace(/s{2,}/g, ' ').replace(/^[s,]+|[s,]+$/g, '');
+const FILLER = /\b(off|near|outside|outskirts|of|coast|coastal|offshore|area|areas|airfield|airbase|air base|base|port|plant|refinery|depot|town|village|settlement)\b/gi;
+const plainName = (place) => String(place).replace(FILLER, ' ').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').replace(/^[\s,]+|[\s,]+$/g, '');
 
 // Snap a pin to Nominatim's coordinates for its place name. The lookup is limited to the event's country, so the only
 // homonyms left are in-country ones (Russia has dozens of Ivanovkas). Only settlements, administrative areas and the

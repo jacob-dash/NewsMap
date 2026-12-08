@@ -89,6 +89,14 @@ async function launch() {
   // in case its process id has since been given to something else.
   const known = adopted || foreign;
   if (known && ++polls % 10 && alive(known) && readNum(LOCK) === known) return again(30_000);
+  // Nothing known: the cheap reasons not to start come before the process scan (a PowerShell child), which otherwise
+  // ran every minute while the bridge was switched off and every 10 s while Nova was down.
+  if (!known) {
+    const why = problem();
+    if (why) { lastError = why; say(`not started: ${why}`, true); return again(60_000); }
+    if (!await novaUp()) { say('waiting for Nova before starting the bridge'); return again(10_000); }
+    if (child) return;
+  }
   const found = await scan();
   if (child) return;
   if (found === null) { say('could not list processes; not starting the bridge', true); return again(60_000); }

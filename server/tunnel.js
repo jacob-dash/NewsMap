@@ -7,7 +7,7 @@
 //      elevation and shows no window. With no connections but cloudflared still answering, it is left to
 //      reconnect on its own, which it does.
 // The tunnel token never passes through here. No Claude tokens.
-import { execFile } from 'node:child_process';
+import { runScheduledTask } from './schtask.js';
 import { config } from './config.js';
 
 const t = config.tunnel;
@@ -30,16 +30,11 @@ async function probe() {
   } catch { return { state: 'down', connections: 0, connector: '' }; }
 }
 
-function runTask() {
-  return new Promise((resolve) => {
-    execFile('schtasks.exe', ['/Run', '/TN', t.task], { windowsHide: true, timeout: 15_000 }, (err, _out, stderr) => {
-      if (!err) { lastStart = new Date().toISOString(); console.log(`[tunnel] started the "${t.task}" task`); return resolve(true); }
-      const missing = /cannot find|does not exist/i.test(String(stderr));
-      const next = missing ? `the "${t.task}" task is not installed` : `could not start the "${t.task}" task: ${String(stderr || err.message).trim().split('\n')[0]}`;
-      if (next !== lastError) console.warn(`[tunnel] ${next}`);
-      lastError = next; resolve(false);
-    });
-  });
+async function runTask() {
+  const r = await runScheduledTask(t.task);
+  if (r.ok) { lastStart = new Date().toISOString(); console.log(`[tunnel] started the "${t.task}" task`); return true; }
+  if (r.error !== lastError) console.warn(`[tunnel] ${r.error}`);
+  lastError = r.error; return false;
 }
 
 async function tick() {

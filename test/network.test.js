@@ -2,7 +2,7 @@ import { test } from 'node:test';
 process.env.ALLOW_PRIVATE_FEEDS = 'true'; // the fixtures below are served from localhost
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readText, readBytes, withPollDeadline, isPrivateAddress, assertPublicUrl, safeFetch, isRefused } from '../server/ingest/network.js';
+import { readText, readBytes, decodeText, withPollDeadline, isPrivateAddress, assertPublicUrl, safeFetch, isRefused } from '../server/ingest/network.js';
 import { fetchFeedText } from '../server/ingest/fetchers.js';
 
 test('oversized streamed feeds cancel their response body', async () => {
@@ -68,4 +68,16 @@ test('feed URLs may not target private or loopback addresses', async () => {
 test('binary bodies are capped while they stream', async () => {
   assert.equal((await readBytes(new Response(new Uint8Array(6)), 8)).length, 6);
   await assert.rejects(readBytes(new Response(new Uint8Array(16)), 8), /size limit/);
+});
+
+test('feed text is decoded in the charset it declares, and mislabelled UTF-8 stays UTF-8', () => {
+  const cp1251 = Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]); // "Привет" in windows-1251
+  assert.equal(decodeText(cp1251, 'application/rss+xml; charset=windows-1251'), 'Привет');
+  const xml = Buffer.concat([Buffer.from('<?xml version="1.0" encoding="windows-1251"?><t>'), cp1251, Buffer.from('</t>')]);
+  assert.equal(decodeText(xml, 'text/xml'), '<?xml version="1.0" encoding="windows-1251"?><t>Привет</t>');
+  const utf8 = Buffer.from('Ünïcödé 東京', 'utf8');
+  assert.equal(decodeText(utf8, 'text/xml; charset=ISO-8859-1'), 'Ünïcödé 東京'); // a common server mislabel
+  assert.equal(decodeText(utf8, ''), 'Ünïcödé 東京');
+  assert.equal(decodeText(Buffer.from([0x93, 0xfa, 0x96, 0x7b]), 'text/html; charset=Shift_JIS'), '日本');
+  assert.equal(decodeText(Buffer.from('plain'), 'text/plain; charset=no-such-charset'), 'plain');
 });

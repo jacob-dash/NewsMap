@@ -5,8 +5,8 @@
 // through their public preview. Re-run any time; it only takes a few minutes.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
 import { parseFeed } from '../server/ingest/fetchers.js';
+import { fetchPublic, readText } from '../server/ingest/network.js';
 import { pLimit } from '../server/util.js';
 
 const DATA = path.resolve('data');
@@ -46,10 +46,15 @@ const EDITION = { BR: ['pt-BR', 'BR', 'BR:pt-419'], AR: ['es-419', 'AR', 'AR:es-
 const gnUrl = (q, cc, days = 7) => { const [hl, gl, ceid] = EDITION[cc] || ['en-US', 'US', 'US:en']; return `https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:${days}d`)}&hl=${hl}&gl=${gl}&ceid=${ceid}`; };
 const gnUrlEn = (q, days = 7) => `https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:${days}d`)}&hl=en-US&gl=US&ceid=US:en`;
 
-function curl(url) {
-  return new Promise((resolve, reject) => execFile('curl', ['-sL', '--max-time', '25', '-A', 'Mozilla/5.0', url], { maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => err ? reject(err) : resolve(stdout)));
+// Candidate addresses are data: fetched like the server fetches a feed (public addresses only, every redirect
+// checked, a bounded body), not handed to curl, which followed any redirect and read a leading "-" as an option.
+async function curl(url) {
+  const res = await fetchPublic(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(25_000) });
+  if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
+  return readText(res, 16 * 1024 * 1024);
 }
 async function tryTelegram(handle) {
+  if (!/^\w{3,40}$/.test(String(handle))) throw new Error('not a Telegram handle');
   const html = await curl(`https://t.me/s/${handle}`);
   const blocks = html.split('<div class="tgme_widget_message_wrap').slice(1);
   if (blocks.length < 2) throw new Error('no public posts');

@@ -5,7 +5,7 @@ import globals from 'globals';
 const rules = {
   ...js.configs.recommended.rules,
   'no-empty': ['error', { allowEmptyCatch: true }],
-  'no-unused-vars': ['warn', { argsIgnorePattern: '^_', caughtErrors: 'none' }],
+  'no-unused-vars': ['warn', { argsIgnorePattern: '^_', caughtErrors: 'none', ignoreRestSiblings: true }], // `const { omit, ...rest } = o` is how a key is dropped
   'no-irregular-whitespace': ['error', { skipRegExps: true }], // BOM and zero-width matches are deliberate
   'no-control-regex': 'off', // the sanitizers match control characters on purpose
   'no-useless-escape': 'warn',

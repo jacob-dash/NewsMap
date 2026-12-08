@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import { config } from './config.js';
 import { ipv6Groups } from './ingest/network.js';
+import { isAuthed } from './auth.js';
 
 // Per-client buckets live in a bounded table. When it is full the oldest bucket is dropped rather than refusing
 // newcomers, so a flood from many addresses cannot lock everyone out. Keys without a client part (the "-global"
@@ -61,16 +62,20 @@ const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ?
 // with them. A server-rendered page with its own <style> block allows exactly that block by hash (allowInlineStyle).
 // The vault's own name (VAULT_HOST) serves the vault program's pages, which use inline styles, so it keeps
 // 'unsafe-inline' for styles.
-const CSP_BASE = "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
-const CSP = `${CSP_BASE}; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'`;
-const VAULT_CSP = `${CSP_BASE}; style-src 'self' 'unsafe-inline'`;
+// The vault's address appears only in the policy of a signed-in page (and on the vault's own name): the header goes to
+// every visitor, and the public map has no reason to tell them a private library exists or where.
+const cspBase = (withVault) => "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (withVault && vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const PAGE_STYLES = "; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'";
+const CSP = `${cspBase(false)}${PAGE_STYLES}`, CSP_SIGNED_IN = `${cspBase(true)}${PAGE_STYLES}`;
+const VAULT_CSP = `${cspBase(true)}; style-src 'self' 'unsafe-inline'`;
+const signedIn = (req) => { try { return isAuthed(req); } catch { return false; } };
 const onVaultHost = (req) => Boolean(config.vault.dir && config.vault.host && String(req.headers?.host || '').toLowerCase() === config.vault.host);
 // Names only ever reached over HTTPS: an https PUBLIC_URL, and the PUBLIC_HOSTS names (VAULT_HOST is one of them),
 // which arrive through the Cloudflare Tunnel. Not sent for http://localhost, where a browser would ignore it anyway.
 const httpsOnly = (req) => config.publicUrl.startsWith('https://') || config.publicHosts.includes(String(req.headers?.host || '').toLowerCase());
 export function securityHeaders(req, res, next) {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
-  res.set('Content-Security-Policy', onVaultHost(req) ? VAULT_CSP : CSP);
+  res.set('Content-Security-Policy', onVaultHost(req) ? VAULT_CSP : vaultOrigin && signedIn(req) ? CSP_SIGNED_IN : CSP);
   if (httpsOnly(req)) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (/^\/(api|auth|admin)/.test(req.path)) res.set('Cache-Control', 'no-store');
   next();
@@ -80,6 +85,20 @@ export function allowInlineStyle(res, css) {
   const hash = `'sha256-${crypto.createHash('sha256').update(css).digest('base64')}'`;
   const csp = String(res.get('Content-Security-Policy') || '');
   if (csp.includes("style-src-elem 'self';")) res.set('Content-Security-Policy', csp.replace("style-src 'self';", `style-src 'self' ${hash};`).replace("style-src-elem 'self';", `style-src-elem 'self' ${hash};`));
+}
+// A status object as an internet visitor may see it: whether a feed is working, not why it is not. Upstream error
+// text (an API's message, a gateway's, a hostname), call counts, the model and what a call cost are for signed-in
+// users. Meant for the small status objects, not for whole payloads.
+const PRIVATE_KEYS = new Set(['calls', 'unresolved', 'model', 'cost', 'markets']);
+export function publicView(v, depth = 0) {
+  if (Array.isArray(v)) return depth > 6 ? [] : v.map((x) => publicView(x, depth + 1));
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (PRIVATE_KEYS.has(k)) continue;
+    out[k] = (k === 'error' || k === 'lastError') ? (x ? 'unavailable' : null) : depth > 6 ? null : publicView(x, depth + 1);
+  }
+  return out;
 }
 // The answer for any path nothing else claimed: plain JSON, not Express's "Cannot GET /x" page.
 export function notFound(_req, res) {
@@ -117,6 +136,13 @@ function ownHosts() {
   for (const h of config.publicHosts) set.add(String(h).toLowerCase());
   hostsFor = config.publicUrl; hostSet = set;
   return set;
+}
+// The public https address a link to this site names (og:url on share pages): the PUBLIC_HOSTS name the request came
+// in on, else the first of them, else PUBLIC_URL. Never an arbitrary Host, and never the vault's name.
+export function siteOrigin(req) {
+  const names = config.publicHosts.filter((h) => h !== config.vault.host), h = String(req?.headers?.host || '').toLowerCase();
+  const pick = names.includes(h) ? h : names[0];
+  return pick ? `https://${pick}` : config.publicUrl;
 }
 export function sameOrigin(req, res, next) {
   // Block cross-site writes and DNS-rebinding, including requests with no Origin header.

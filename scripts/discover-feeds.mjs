@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseFeed } from '../server/ingest/fetchers.js';
+import { fetchPublic, readText } from '../server/ingest/network.js';
 import { CURATED } from '../server/sources.js';
 import { canonicalUrl, pLimit } from '../server/util.js';
 
@@ -73,10 +74,13 @@ function collectCandidates() {
 // ---- Feed discovery on a site ----
 const COMMON_PATHS = ['/feed', '/rss', '/rss.xml', '/feed.xml', '/feeds', '/index.xml', '/atom.xml', '/rss/news', '/news/rss.xml', '/feed/rss', '/?feed=rss2', '/feeds/posts/default', '/rss/index.xml', '/news/feed', '/latest/rss', '/arc/outboundfeeds/rss/'];
 async function fetchText(url, ms = 15000) {
-  const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }, redirect: 'follow', signal: AbortSignal.timeout(ms) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // The addresses come from third-party lists and from the pages themselves: the same guard as the server's own
+  // fetches (public addresses only, checked on every redirect and on the address actually connected to), and a
+  // bounded body.
+  const res = await fetchPublic(url, { headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }, signal: AbortSignal.timeout(ms) });
+  if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
   const type = res.headers.get('content-type') || '';
-  const text = await res.text();
+  const text = await readText(res, 4 * 1024 * 1024);
   return { text: text.slice(0, 600_000), finalUrl: res.url || url, type };
 }
 async function discoverOnSite(siteUrl) {

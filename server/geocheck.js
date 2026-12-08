@@ -23,7 +23,6 @@ const MAX_PER_DAY = Number(process.env.GEO_CHECK_MAX_PER_DAY) || 1500;
 const BATCH = 40, BATCHES_PER_TICK = 5, TICK_MS = 90_000;
 const SETTLE_MS = 60_000;       // let the gazetteer and geocoder go first
 const WINDOW_H = 24 * 14;       // events older than this are left alone
-const PRECISIONS = ['city', 'region', 'country', 'global', 'none'];
 
 const Fix = z.object({
   id: z.string(),
@@ -50,6 +49,7 @@ Return a fix ONLY for events whose pin is wrong: off by more than ~30 km, in the
 
 let running = false, day = '', sentToday = 0, stats = { checked: 0, fixed: 0, lastRun: null, error: null };
 export const geoCheckOn = () => Boolean(ENABLED);
+
 export function geoCheckStatus() { return { enabled: Boolean(ENABLED), model: MODEL, ...stats, sentToday }; }
 
 export function startGeoCheck() {
@@ -111,7 +111,8 @@ async function checkBatch(batch) {
   for (const f of fixes) {
     const e = ids.has(f.id) && store.events.get(f.id);
     ids.delete(f.id); // one answer per event: the first
-    if (!e || !apply(e, f)) continue;
+    f.place = String(f.place || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!e || !f.place || !apply(e, f)) continue;
     moved++;
   }
   stats.fixed += moved;

@@ -1,5 +1,5 @@
 /* Rendering benchmark, loaded only with ?perf=1. Waits for data, times the news-pin canvas redraw, the traffic canvas
-   draw and the frame rate while panning, then POSTs the numbers to /api/perf (the server logs them and writes
+   draw and the frame rate while panning, then POSTs the numbers to /api/diag (the server logs them and writes
    data/perf-last.json). Open http://localhost:3000/?perf=1 in the browser that feels slow and read the server log. */
 const perfPost = (o) => fetch('/api/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) }).catch(() => {});
 window.addEventListener('error', (e) => perfPost({ stage: 'error', ua: navigator.userAgent, msg: String(e.message), src: `${e.filename}:${e.lineno}` }));

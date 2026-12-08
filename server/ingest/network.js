@@ -2,6 +2,7 @@ import dns from 'node:dns';
 import dnsp from 'node:dns/promises';
 import net from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
+import { trackAgent } from '../memory.js';
 
 // Feed URLs come from files anyone with disk access can edit, from discovery, and from redirects chosen by remote
 // servers. Refuse anything that is not plain http(s) to a public address, so a feed entry cannot be used to read
@@ -78,7 +79,7 @@ function guardedLookup(hostname, options, callback) {
     callback(null, list[0].address, list[0].family);
   });
 }
-const agent = new Agent({ connect: { lookup: guardedLookup } });
+const agent = trackAgent(new Agent({ connect: { lookup: guardedLookup } })); // idle per-site pools swept (memory.js)
 // fetch for addresses that come from feeds and remote servers. Redirects are the caller's to follow (and check).
 export const safeFetch = (url, init = {}) => undiciFetch(url, { ...init, dispatcher: agent });
 export const isRefused = (e) => e?.code === 'EPRIVATE' || e?.cause?.code === 'EPRIVATE';
@@ -117,6 +118,20 @@ export async function readBytes(response, maxBytes = 4 * 1024 * 1024) {
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 export const readText = async (response, maxBytes) => (await readBytes(response, maxBytes)).toString('utf8');
+
+// Text in the charset it declares: the Content-Type header, else the XML declaration or an HTML meta tag. Feeds in
+// windows-1251, GBK, Shift_JIS, ISO-8859-x and so on used to be read as UTF-8 and arrived garbled. Servers often
+// label UTF-8 as ISO-8859-1, so a body that is valid UTF-8 is kept as UTF-8 (real single- or double-byte text is
+// almost never valid UTF-8 by accident).
+const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+export function decodeText(buf, contentType = '') {
+  const head = buf.subarray(0, 512).toString('latin1');
+  const declared = (/charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType)?.[1] || /<\?xml[^>]*\bencoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1] || /<meta[^>]+charset\s*=\s*["']?([\w.:-]+)/i.exec(head)?.[1] || '').toLowerCase();
+  if (!declared || declared === 'utf-8' || declared === 'utf8') return buf.toString('utf8');
+  try { return utf8Strict.decode(buf); } catch { /* not UTF-8: use the declared charset */ }
+  try { return new TextDecoder(declared).decode(buf); } catch { return buf.toString('utf8'); } // unknown label
+}
+export const readDecoded = async (response, maxBytes) => decodeText(await readBytes(response, maxBytes), response.headers.get('content-type') || '');
 
 export function withPollDeadline(run, ms) {
   const controller = new AbortController();

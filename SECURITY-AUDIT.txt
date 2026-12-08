@@ -120,3 +120,17 @@ Fixed
 Notes
 - The NetGuard change takes effect only after running scripts\install-netguard-task.ps1 once (UAC prompt).
 - Cloudflare tunnel task now also re-checks every 5 minutes, so a stopped cloudflared comes back on its own.
+
+Follow-up pentest - 2026-12-07
+
+Fixed
+- Gateway guests: X-Sphere-Auth is checked with the gateway's current verifier (v1 HMAC and v2 Ed25519, amr
+  required, lifetime cap) and pinned to the PUBLIC_HOSTS name the request came in on. A guest-link assertion
+  (the owner's id with amr ["guest"]) is an anonymous visitor on news. On the vault's name a guest may only read
+  the library (pages, media, galleries, videos, tags, suggest) while the owner has it unlocked: no unlock, no
+  writes, no lock state, queue or stats.
+- Vault unlock: no GET unlocks the vault any more. Only the lock screen's POST /api/vault/wake from the vault's
+  own page (exact Origin, Sec-Fetch-Site same-origin) asks for the GitHub unlock, and every other write there needs
+  the same. The page starts the wake by itself only when opened directly (Sec-Fetch-Site none/same-origin).
+- The MyFigureCollection profile link is no longer in the static page; anime.js fills it in for signed-in pages.
+- Share pages: og:url names the public https site (a known PUBLIC_HOSTS name) instead of PUBLIC_URL.

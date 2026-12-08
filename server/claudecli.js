@@ -5,13 +5,19 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import dotenv from 'dotenv';
 
 export class ClaudeCliError extends Error {}
 
-export function cliEnv(env = process.env) {
+// The names NewsMap's own .env sets: its session secret and API keys are no business of a child process.
+function ownEnvKeys() {
+  try { return new Set(Object.keys(dotenv.parse(fs.readFileSync(path.join(process.cwd(), '.env')))).map((k) => k.toUpperCase())); } catch { return new Set(); }
+}
+export function cliEnv(env = process.env, own = env === process.env ? ownEnvKeys() : new Set()) {
   const out = {};
   for (const [k, v] of Object.entries(env)) {
     const K = k.toUpperCase();
+    if (own.has(K) && K !== 'CLAUDE_CONFIG_DIR' && K !== 'CLAUDE_CLI') continue;
     if (K === 'CLAUDE_CONFIG_DIR' || !(K.startsWith('ANTHROPIC_') || K.startsWith('CLAUDE'))) out[k] = v;
   }
   out.DISABLE_AUTOUPDATER = '1';

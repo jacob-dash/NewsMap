@@ -15,7 +15,7 @@ import { logDir } from './log.js';
 const PID_FILE = path.join(DATA_DIR, 'nova.pid');
 const KEEP_DAYS = Math.max(1, Number(process.env.LOG_DAYS) || 7);
 // child: the copy this process started. adopted: a copy an earlier NewsMap started (data/nova.pid) that is still up.
-let child = null, adopted = 0, noted = false, lastError = '', startedAt = null, logFile = '', where = null;
+let child = null, adopted = 0, polls = 0, noted = false, lastError = '', startedAt = null, logFile = '', where = null;
 
 // Where Nova listens, from her own config.json (read again each time, so an edit there is picked up).
 function address() {
@@ -37,6 +37,7 @@ const isPython = (pid) => new Promise((resolve) => {
   if (process.platform !== 'win32') { try { process.kill(pid, 0); resolve(true); } catch { resolve(false); } return; }
   execFile('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10_000 }, (e, out) => resolve(!e && /^"pythonw?\.exe"/i.test(String(out).trim())));
 });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const readPid = () => { try { const n = Number(fs.readFileSync(PID_FILE, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; } };
 const dropPid = () => { try { fs.unlinkSync(PID_FILE); } catch { /* already gone */ } };
 
@@ -64,7 +65,10 @@ async function launch() {
   // Already up (started by hand with run.bat, or by an earlier NewsMap): never a second copy. She takes a few
   // seconds to open her port, so a copy NewsMap started that is still waking up counts as well.
   const pid = readPid();
-  const ours = pid && await isPython(pid) ? pid : 0;
+  // A copy already adopted: a cheap look most of the time (tasklist is a process start, every 15 s), with the full
+  // check every tenth time in case its process id has since been given to something else.
+  const quick = pid && pid === adopted && ++polls % 10 && alive(pid);
+  const ours = quick || (pid && await isPython(pid)) ? pid : 0;
   if (ours || await listening()) {
     if (ours !== adopted || !noted) { adopted = ours; noted = true; console.log(ours ? `[nova] already running (PID ${ours}, started by an earlier NewsMap); keeping it` : '[nova] already running (not started by NewsMap); leaving it alone'); }
     if (!ours && pid) dropPid();

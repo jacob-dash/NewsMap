@@ -6,6 +6,7 @@
 // shown to every browser that opens the map (connect, disconnect, progress and status changes all go through here).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { writeFileAtomic } from './util.js';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { watchStatus } from './watch.js';
@@ -53,7 +54,7 @@ const SAVE_MUTATION = `mutation ($mediaId: Int, $status: MediaListStatus, $progr
 const DELETE_MUTATION = `mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }`;
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-const writeJson = (f, v) => fs.promises.writeFile(f, JSON.stringify(v)).catch((e) => console.warn(`[anime] cannot write ${path.basename(f)}: ${e.message}`));
+const writeJson = (f, v) => writeFileAtomic(f, JSON.stringify(v)).catch((e) => console.warn(`[anime] cannot write ${path.basename(f)}: ${e.message}`));
 
 let schedule = readJson(SCHEDULE_FILE, null); // { items, fetchedAt, from, to }
 let account = readSecret(TOKEN_FILE); // { accessToken, expiresAt, user: { id, name, avatar, url } }

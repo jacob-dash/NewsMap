@@ -64,7 +64,7 @@
   // Only while the panel is open; the button itself needs one read to know the panel exists.
   function pace() { clearInterval(timer); timer = authed && isOpen() ? setInterval(refresh, 5000) : null; }
   function setAuthed(on) { authed = on; if (!on) { data = null; close(); } paint(); pace(); if (on) refresh(); }
-  fetch('/api/me').then((r) => r.json()).then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
+  window.NewsMap.me().then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
   document.addEventListener('nm:auth', (e) => { if (Boolean(e.detail?.authed) !== authed) setAuthed(Boolean(e.detail?.authed)); });
 
   function open() { modal.classList.remove('hidden'); shown = ''; paint(); pace(); refresh(); }

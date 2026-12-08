@@ -2,8 +2,7 @@
 (() => {
   const btn = document.getElementById('scheduleBtn'), modal = document.getElementById('scheduleModal'), card = document.getElementById('scheduleCard');
   if (!btn || !modal || !card) return;
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const safeUrl = (s) => { try { const u = new URL(String(s ?? ''), location.href); return /^https?:$/.test(u.protocol) ? esc(u.href) : '#'; } catch { return '#'; } };
+  const { esc, safeUrl } = window.NewsMap; // app.js loads first
   const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const fromKey = (s) => new Date(`${s}T12:00:00`);
   const add = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12);
@@ -64,7 +63,7 @@
     finally { if (ticket === request) { loading = false; render(); } }
   }
   function close() { ++request; clearInterval(timer); modal.classList.add('hidden'); opener?.focus(); }
-  function open(e) { opener = e?.currentTarget || btn; modal.classList.remove('hidden'); card.focus(); load(); clearInterval(timer); timer = setInterval(load, 60000); }
+  function open(e) { opener = e?.currentTarget || btn; modal.classList.remove('hidden'); card.focus(); load(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 60000); }
   btn.addEventListener('click', open);
   // Also make the schedule accessible from the news map's own toolbar.
   const mapBtn = btn.cloneNode(true); mapBtn.id = 'mapScheduleBtn'; mapBtn.className = 'icon xs';
@@ -87,7 +86,8 @@
       render();
     }
   });
-  document.addEventListener('nm:auth', (e) => { if (!e.detail?.authed) { data = null; close(); } });
+  // Only an open schedule is closed: close() hands focus back to its button, which pulled it out of the search box.
+  document.addEventListener('nm:auth', (e) => { if (!e.detail?.authed) { data = null; if (!modal.classList.contains('hidden')) close(); } });
   modal.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); }
     if (e.key === 'Tab') { const controls = [...card.querySelectorAll('button:not(:disabled),a[href]')]; const first = controls[0], last = controls.at(-1); if (e.shiftKey && (document.activeElement === first || document.activeElement === card)) { e.preventDefault(); last?.focus(); } else if (!e.shiftKey && (document.activeElement === last || document.activeElement === card)) { e.preventDefault(); first?.focus(); } }

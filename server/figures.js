@@ -5,8 +5,10 @@
 // Only what a signed-out visitor sees is read: items MFC hides from guests are missing here.
 // Kept in data/figures.json. No Claude tokens.
 import fs from 'node:fs';
+import { writeFileAtomic } from './util.js';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { config, DATA_DIR } from './config.js';
 import { persistEnv } from './settings.js';
 
@@ -16,7 +18,7 @@ const IMG = 'https://static.myfigurecollection.net/';
 let saved = null; // { user, fetchedAt, items, details: { [itemId]: { v, releases, offers, at } }, resale: { [itemId]: { at, price, buy, gcode, stock } }, fx }
 try { saved = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* nothing yet */ }
 let lastError = null, lastTry = 0, running = null;
-const save = () => fs.promises.mkdir(DATA_DIR, { recursive: true }).then(() => fs.promises.writeFile(FILE, JSON.stringify(saved)));
+const save = () => fs.promises.mkdir(DATA_DIR, { recursive: true }).then(() => writeFileAtomic(FILE, JSON.stringify(saved)));
 
 export const validUser = (u) => typeof u === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(u);
 
@@ -132,6 +134,22 @@ export function pickMandarake(rows, words) {
   const best = hits.sort((a, b) => Number(b.stock) - Number(a.stock) || a.price - b.price)[0];
   return { price: best.price, stock: best.stock, url: `https://order.mandarake.co.jp/order/detailPage/item?itemCode=${best.id}` };
 }
+// The browser reads run in a worker thread that exits when they are done. playwright-core is two bundles of over 3 MB
+// each; imported into the server they stayed in its heap for good (about 13 MB of source plus the compiled code) for
+// a read that happens twice a day. The worker's console lines are passed back to the server's log.
+function inWorker(fn, ...args) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { fn, args } });
+    let done = false;
+    w.on('message', (m) => {
+      if (m.log) { console[m.log[0]](m.log[1]); return; }
+      done = true;
+      if (m.error) reject(Object.assign(new Error(m.error), m.status ? { status: m.status } : {})); else resolve(m.result);
+    });
+    w.once('error', (e) => { done = true; reject(e); });
+    w.once('exit', (code) => { if (!done) reject(new Error(`the browser read stopped (exit ${code})`)); });
+  });
+}
 async function launchEdge() {
   let chromium;
   try { ({ chromium } = await import('playwright-core')); } catch { throw new Error('playwright-core is not installed (npm install)'); }
@@ -139,7 +157,7 @@ async function launchEdge() {
   catch (e) { throw new Error(`Microsoft Edge could not be started: ${String(e.message).split('\n')[0]}`); }
 }
 // todo: [{ id, jans, scale }]. Returns { [id]: { at, suruga, mandarake } } for the figures it got through.
-export async function scrapeShops(todo) {
+async function scrapeShops(todo) {
   const out = {}; if (!todo.length) return out;
   const browser = await launchEdge();
   try {
@@ -183,7 +201,7 @@ async function refreshMarket() {
     if (!jans.length || todo.some((t) => t.id === f.id) || (had && Date.now() - Date.parse(had.at) < MARKET_DAYS * 86400_000) || todo.length >= 150) continue;
     todo.push({ id: f.id, jans, scale: f.scale });
   }
-  const got = await scrapeShops(todo);
+  const got = await inWorker('scrapeShops', todo);
   const ids = new Set(saved.items.map((f) => f.id));
   saved.market = Object.fromEntries(Object.entries({ ...old, ...got }).filter(([id]) => ids.has(id)));
   const all = Object.values(saved.market);
@@ -248,7 +266,7 @@ export function refreshFigures() {
   const user = config.mfc.user;
   if (!validUser(user)) return Promise.reject(Object.assign(new Error('Set a MyFigureCollection username first'), { status: 400 }));
   lastTry = Date.now();
-  running = scrapeProfile(user, saved?.user === user ? saved.details : {}).then(async ({ items, details, read }) => {
+  running = inWorker('scrapeProfile', user, saved?.user === user ? saved.details : {}).then(async ({ items, details, read }) => {
     if (user !== config.mfc.user) return getFigures(); // the username changed while this ran
     saved = { user, fetchedAt: new Date().toISOString(), items, details, resale: saved?.user === user ? saved.resale : {}, market: saved?.user === user ? saved.market : null, fx: saved?.fx || null };
     await refreshRates();
@@ -299,11 +317,18 @@ export function figuresStatus() { const f = getFigures(); return { user: f.user,
 export function startFigures() {
   const tick = () => {
     if (!validUser(config.mfc.user) || running) return;
-    const current = saved?.fetchedAt && saved.user === config.mfc.user && !saved.source && saved.details && saved.resale && saved.market; // an older version's file is read afresh
+    const current = saved?.fetchedAt && saved.user === config.mfc.user && !saved.source && saved.details && 'resale' in saved && 'market' in saved; // an older version's file (no price keys) is read afresh; a failed price read (null) is not
     const age = current ? Date.now() - Date.parse(saved.fetchedAt) : Infinity;
     if (age < config.mfc.refreshHours * 3600_000 || Date.now() - lastTry < 2 * 3600_000) return; // a failure waits two hours
     refreshFigures().catch(() => {});
   };
   setTimeout(tick, 120_000).unref();
   setInterval(tick, 30 * 60_000).unref();
+}
+
+// Inside the worker started by inWorker: run the one read and hand back its result.
+if (!isMainThread && workerData?.fn) {
+  for (const level of ['log', 'warn', 'error']) console[level] = (...a) => parentPort.postMessage({ log: [level, a.join(' ')] });
+  const reads = { scrapeProfile, scrapeShops };
+  reads[workerData.fn](...workerData.args).then((result) => parentPort.postMessage({ result }), (e) => parentPort.postMessage({ error: e.message, status: e.status }));
 }

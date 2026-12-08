@@ -67,7 +67,7 @@
   let poll = null, request = null;
   function syncActivity() {
     if (!on) { clearInterval(poll); poll = null; request?.abort(); request = null; list = []; for (const m of markers.values()) m.remove(); markers.clear(); }
-    else if (!poll) poll = setInterval(load, 10 * 60_000);
+    else if (!poll) poll = setInterval(() => { if (!document.hidden) load(); }, 10 * 60_000);
   }
   async function load() {
     syncActivity(); if (!on) { renderLegend(); return; }
@@ -85,7 +85,7 @@
     const pick = (today.length ? today.slice().sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label)) : soon).slice(0, 4);
     const n = list.length ? `${nat.length}${list.length > nat.length ? ` +${list.length - nat.length} local` : ''}` : (NM.electionsStatus?.lastError ? 'error' : '');
     $('#electionItems').innerHTML = `<div class="lg el ${on ? '' : 'off'}" style="--c:#6b9ce3" title="Elections in the next 60 days (Wikidata). Local races show from zoom 5."><i class="lgi">${ballot}</i><span class="lbl">Elections</span><span class="n">${n}</span></div>`
-      + (on && pick.length ? `<div class="el-next">${pick.map((e) => `<div data-id="${e.id}" style="--c:${STATUS[e.status][1]}" title="${esc(e.label)}"><i></i><span>${esc(e.label.replace(/^\d{4}\s+/, ''))}</span><b>${e.status === 'voting' ? 'today' : e.status === 'counting' ? 'counting' : when(e)}</b></div>`).join('')}</div>` : '');
+      + (on && pick.length ? `<div class="el-next">${pick.map((e) => `<div data-id="${esc(e.id)}" style="--c:${STATUS[e.status][1]}" title="${esc(e.label)}"><i></i><span>${esc(e.label.replace(/^\d{4}\s+/, ''))}</span><b>${e.status === 'voting' ? 'today' : e.status === 'counting' ? 'counting' : when(e)}</b></div>`).join('')}</div>` : '');
     $('#electionItems').querySelector('.lg').onclick = () => { on = !on; ls.set('nm.elections', on ? 'on' : 'off'); syncActivity(); render(); if (on) load(); };
     $('#electionItems').querySelectorAll('.el-next div').forEach((d) => d.onclick = () => {
       const e = list.find((x) => x.id === d.dataset.id); if (!e) return;

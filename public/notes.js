@@ -16,7 +16,7 @@
     return j;
   }
   function setAuthed(on) { btn.classList.toggle('hidden', !on); }
-  fetch('/api/me').then((r) => r.json()).then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
+  window.NewsMap.me().then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
   document.addEventListener('nm:auth', (e) => { setAuthed(Boolean(e.detail?.authed)); if (!e.detail?.authed) close(); });
 
   // ---- Shape ----

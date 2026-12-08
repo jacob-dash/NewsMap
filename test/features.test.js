@@ -11,7 +11,7 @@ test('figures are shaped from a MyFigureCollection collection page', () => {
   assert.equal(shapeScraped({ id: '/item/5', title: 'X', image: '', date: '2027-00' }, 'owned').release, '2027', 'MFC writes an unknown month as 00');
   assert.equal(shapeScraped({ id: '', title: 'X' }, 'owned'), null); assert.equal(shapeScraped({ id: '/item/9', title: '' }, 'owned'), null);
   assert.equal(releaseOf('2027-03-00'), '2027-03'); assert.equal(releaseOf('2026-12-24'), '2026-12-24'); assert.equal(releaseOf(''), ''); assert.equal(releaseOf('2027-13-40'), '2027');
-  assert.equal(validUser('ExampleUser'), true); assert.equal(validUser('a/b'), false); assert.equal(validUser(''), false); assert.equal(validUser('x'.repeat(41)), false);
+  assert.equal(validUser('Some_User1'), true); assert.equal(validUser('a/b'), false); assert.equal(validUser(''), false); assert.equal(validUser('x'.repeat(41)), false);
 });
 
 test('figure prices are read from an item page', () => {

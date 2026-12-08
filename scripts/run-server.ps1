@@ -1,8 +1,12 @@
 param([Parameter(Mandatory=$true)][string]$NodePath)
 $ErrorActionPreference = 'Stop'
+# Get-NetTCPConnection would load the NetTCPIP CIM module, which keeps about 50 MB in this long-running process.
+function Test-NewsListening([int]$Port) { @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $Port }).Count -gt 0 }
 $newsRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $newsRoot
 $env:NM_QUIET_STDOUT = '1'
+# The supervisor's own log gains a few lines per start and was never trimmed: past 1 MB, keep the newest 2,000 lines.
+try { if ((Get-Item -LiteralPath 'data/supervisor.log' -ErrorAction Stop).Length -gt 1MB) { $newsTail = Get-Content -LiteralPath 'data/supervisor.log' -Tail 2000; Set-Content -LiteralPath 'data/supervisor.log' -Value $newsTail } } catch { }
 Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Supervisor started."
 while ($true) {
   $newsChild = $null
@@ -11,7 +15,7 @@ while ($true) {
   try {
     $newsConfig = (& $NodePath scripts/runtime-config.mjs | ConvertFrom-Json)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot load runtime configuration.' }
-    if (Get-NetTCPConnection -LocalPort $newsConfig.publicPort -State Listen -ErrorAction SilentlyContinue) {
+    if (Test-NewsListening $newsConfig.publicPort) {
       Start-Sleep -Seconds 10
       continue
     }
@@ -30,8 +34,10 @@ while ($true) {
     $newsChild = Start-Process -FilePath $NodePath -ArgumentList 'server/index.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/server-$newsRun.log" -RedirectStandardError "data/server-$newsRun-error.log" -PassThru
     Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started server PID $($newsChild.Id)."
     if ($newsConfig.anubis) {
-      $newsReadyUntil = (Get-Date).AddSeconds(60)
-      while (!(Get-NetTCPConnection -LocalPort $newsConfig.port -State Listen -ErrorAction SilentlyContinue)) {
+      # A normal start listens in ~15 s, but with the PC pegged (builds, Defender scans) loading the store took over
+      # 60 s, and killing the slow backend only to start it again kept the site down. Give it five minutes.
+      $newsReadyUntil = (Get-Date).AddSeconds(300)
+      while (!(Test-NewsListening $newsConfig.port)) {
         if ($newsChild.HasExited -or (Get-Date) -gt $newsReadyUntil) { throw 'Backend did not start in time.' }
         Start-Sleep -Seconds 1
       }
@@ -69,7 +75,9 @@ while ($true) {
       }
       $env:ED25519_PRIVATE_KEY_HEX_FILE = $newsKey
       $env:METRICS_BIND = '127.0.0.1:9090'
-      $newsGateway = Start-Process -FilePath $newsAnubis -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/anubis-$newsRun.log" -RedirectStandardError "data/anubis-$newsRun-error.log" -PassThru
+      # Anubis reads a .env file from its working directory. Started in the project folder it loaded NewsMap's own
+      # (session secret, API keys) into its environment, so it starts in its own folder instead.
+      $newsGateway = Start-Process -FilePath $newsAnubis -WorkingDirectory (Split-Path -Parent $newsAnubis) -WindowStyle Hidden -RedirectStandardOutput (Join-Path $newsRoot "data/anubis-$newsRun.log") -RedirectStandardError (Join-Path $newsRoot "data/anubis-$newsRun-error.log") -PassThru
       Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started Anubis PID $($newsGateway.Id)."
       $env:EDGE_BIND = "127.0.0.1:$($newsConfig.publicPort)"
       $env:EDGE_TARGET = "http://127.0.0.1:$($newsConfig.anubisPort)"

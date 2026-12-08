@@ -91,7 +91,6 @@ body.feed-resizing { cursor: col-resize; user-select: none; } body.feed-resizing
   .panel-tools .brand { order: 0; } .panel-tools .search-wrap { order: 1; flex: 1 1 55%; }
   .panel-tools select { order: 3; } .panel-tools .sev { order: 4; flex: 1; justify-content: flex-end; }
 }
-.panel-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 8px 14px; }
 /* The mark: a map pin with two signal arcs (same geometry as favicon.svg and the app icons). */
 .brand { display: flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none !important; }
 .mark { width: 22px; height: 22px; display: block; overflow: visible; }
@@ -103,8 +102,7 @@ button.brand { background: none; border: 0; padding: 0; cursor: pointer; }
 .wordmark { font-weight: 650; font-size: 16px; letter-spacing: -.3px; }
 .sheet-handle { display: none; }
 .chip.bad { color: var(--bad); border-color: rgba(224,108,108,.35); }
-.head-actions { margin-left: auto; display: flex; gap: 6px; }
-.panel-tools { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 14px; border-bottom: 1pxsolid var(--border); }
+.panel-tools { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 14px; border-bottom: 1px solid var(--border); }
 .search-wrap { flex: 1; position: relative; }
 .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; stroke: var(--muted); fill: none; stroke-width: 1.75; stroke-linecap: round; pointer-events: none; }
 #search { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px 6px 29px; outline: none; color: var(--text); transition: border-color .15s; }
@@ -143,8 +141,6 @@ button.brand { background: none; border: 0; padding: 0; cursor: pointer; }
 .empty { padding: 36px 20px; color: var(--muted); text-align: center; line-height: 1.6; }
 
 /* ---------- System view ---------- */
-#system { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.sys-body { overflow-y: auto; padding: 12px 14px 24px; display: flex; flex-direction: column; gap: 12px; }
 .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .card h4 { margin: 0 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 11px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .card h4 .r { margin-left: auto; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text-2); }
@@ -275,8 +271,6 @@ body.admin { overflow: auto; }
 a.btn.oauth { justify-content: center; height: 36px; background: var(--surface); font-weight: 500; }
 a.btn.oauth:hover { background: var(--surface-3); }
 a.btn.oauth svg { width: 16px; height: 16px; } a.btn.oauth.github svg { color: var(--text); }
-.gate-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; margin: 10px 0; text-transform: uppercase; letter-spacing: .5px; }
-.gate-or::before, .gate-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 /* ---------- Happenings ---------- */
 .hcity { position: relative; }
 .hcity .bub { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: 35%; background: color-mix(in srgb, var(--c) 13%, #1c2027); border: 1px solid color-mix(in srgb, var(--c) 70%, #1c2027); color: var(--c); font-weight: 600; font-size: 11px; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px #1c2027; transition: transform .15s; font-variant-numeric: tabular-nums; }
@@ -874,3 +868,40 @@ html.ios-short-view #credit { bottom: calc(var(--sheet-h, -2px) + 10px + var(--i
   body.list-only.sheet-min #feedList, body.list-only.sheet-min .panel-tools select, body.list-only.sheet-min #brief:not(.hidden) { display: block; }
   body.list-only .item.active .s { margin-bottom: 2px; }
 }
+
+/* Phones: finger-sized targets for the few small controls left (the feed's logo button, the brief's refresh and close,
+   the severity slider), and no TV switch (it belongs to the big screen). */
+@media (max-width: 900px) and (orientation: portrait), (max-width: 560px) {
+  .panel-tools .brand { min-width: 36px; min-height: 40px; justify-content: center; padding: 0; }
+  #briefRefresh, #briefClose { min-width: 36px; min-height: 36px; }
+  .sev input { height: 32px; }
+}
+
+/* ---------- TV mode (html.tv, set by tv.js: TV browsers, or ?tv=1 for testing) ----------
+   Read from across a room on a 1080p screen: everything is zoomed 1.5x (13.5px text reads as 20px), and panels keep
+   --tv-safe (32px, 48 screen px) from the edges, which some TVs crop (overscan). Chromium multiplies vh/vw by the
+   zoom, so full-height sizes below divide by --tvz. Desktop and phones are untouched. */
+html.tv { --tvz: 1.5; --tv-safe: 32px; --feed-w: 440px; zoom: var(--tvz); }
+html.tv #map { right: calc(var(--feed-w) + var(--tv-safe)); }
+html.tv #feed { top: var(--tv-safe); right: var(--tv-safe); bottom: var(--tv-safe); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+html.tv .feed-resizer { display: none; }
+html.tv .leaflet-top { top: var(--tv-safe); } html.tv .leaflet-bottom { bottom: var(--tv-safe); } html.tv .leaflet-left { left: var(--tv-safe); }
+html.tv #legend { left: var(--tv-safe); bottom: var(--tv-safe); width: 260px; max-height: calc(100vh / var(--tvz) - 2 * var(--tv-safe)); }
+html.tv #credit { left: auto; right: calc(var(--feed-w) + var(--tv-safe) + 14px); top: var(--tv-safe); bottom: auto; }
+html.tv #toast { top: var(--tv-safe); }
+html.tv .brief { max-height: calc(30vh / var(--tvz)); }
+html.tv #anime { padding: var(--tv-safe); }
+html.tv .an-drop { max-width: calc(100vw / var(--tvz) - 2 * var(--tv-safe)); max-height: min(calc(60vh / var(--tvz)), 520px); }
+html.tv .an-modal { padding: calc(var(--tv-safe) + 8px); }
+html.tv .an-card { max-height: calc(100vh / var(--tvz) - 2 * var(--tv-safe) - 16px); }
+html.tv .an-card.notes, html.tv .an-card.desk, html.tv .an-card.schedule { height: min(680px, calc(100vh / var(--tvz) - 2 * var(--tv-safe) - 16px)); }
+html.tv .an-card.clipboard { width: min(900px, calc(100vw / var(--tvz) - 2 * var(--tv-safe) - 16px)); }
+html.tv .an-card.schedule { width: min(1040px, calc(100vw / var(--tvz) - 2 * var(--tv-safe) - 16px)); }
+/* The smallest labels: at least 16 screen px. */
+html.tv .item .m .cat, html.tv .lg .n, html.tv .legend-sub, html.tv .src-kind, html.tv .item .m .badge { font-size: 11px; }
+html.tv .lg { padding: 4px 6px; }
+/* Focus rings inside scrolling lists are drawn inside the row, or the list would clip them. */
+html.tv #feedList :focus-visible, html.tv .legend-body :focus-visible, html.tv .an-body :focus-visible, html.tv .an-card :focus-visible, html.tv .place-menu :focus-visible { outline-offset: -4px !important; box-shadow: none !important; }
+html.tv #map:focus-visible { outline-offset: -6px !important; }
+html.tv #feedList .item:focus-visible { background: var(--surface-3); }
+html.tv .lg:focus-visible, html.tv .an-ep:focus-visible { opacity: 1; }

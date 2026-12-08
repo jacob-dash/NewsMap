@@ -1,7 +1,7 @@
 // Routes for the morning brief and the figure release list.
-import { requireAuth } from '../auth.js';
+import { requireAuth, isAuthed } from '../auth.js';
 import { notesKeyOk } from '../notes-key.js';
-import { rateLimit } from '../security.js';
+import { rateLimit, publicView } from '../security.js';
 import { getDigest, generateDigest } from '../digest.js';
 import { getFigures, refreshFigures, setFigureUser, figuresStatus } from '../figures.js';
 import { listNotes, createNote, updateNote, deleteNote } from '../notes.js';
@@ -9,7 +9,7 @@ import { getNetguard } from '../netguard.js';
 
 export function extraRoutes(app) {
   // The brief summarises public events, so reading it is public. Writing one spends tokens: signed-in only.
-  app.get('/api/digest', (_req, res) => res.json(getDigest()));
+  app.get('/api/digest', (req, res) => res.json(isAuthed(req) ? getDigest() : publicView(getDigest())));
   app.post('/api/digest/refresh', requireAuth, rateLimit('digest', 3, 10 * 60_000), (_req, res) => {
     generateDigest().then(() => res.json(getDigest())).catch((e) => res.status(e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message }));
   });

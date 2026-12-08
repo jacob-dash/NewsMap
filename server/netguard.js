@@ -5,7 +5,7 @@
 //   2. reads its loopback dashboard API and hands signed-in users a trimmed, read-only summary.
 // Blocking, trusting and packet capture stay on netguard's own page (NETGUARD_PAGE). No Claude tokens.
 import net from 'node:net';
-import { execFile } from 'node:child_process';
+import { runScheduledTask } from './schtask.js';
 import { config } from './config.js';
 
 const g = config.netguard;
@@ -23,16 +23,12 @@ const listening = () => new Promise((resolve) => {
 });
 
 // ---- Keeping it running ----
-function runTask() {
-  return new Promise((resolve) => {
-    execFile('schtasks.exe', ['/Run', '/TN', g.task], { windowsHide: true, timeout: 15_000 }, (err, _out, stderr) => {
-      if (!err) { lastStart = new Date().toISOString(); lastError = ''; console.log(`[netguard] started the "${g.task}" task`); return resolve(true); }
-      const missing = /cannot find|does not exist/i.test(String(stderr));
-      const next = missing ? `the "${g.task}" task is not installed: run scripts/install-netguard-task.ps1 once` : `could not start the "${g.task}" task: ${String(stderr || err.message).trim().split('\n')[0]}`;
-      if (next !== lastError) console.warn(`[netguard] ${next}`);
-      lastError = next; resolve(false);
-    });
-  });
+async function runTask() {
+  const r = await runScheduledTask(g.task);
+  if (r.ok) { lastStart = new Date().toISOString(); lastError = ''; console.log(`[netguard] started the "${g.task}" task`); return true; }
+  const next = r.missing ? `${r.error}: run scripts/install-netguard-task.ps1 once` : r.error;
+  if (next !== lastError) console.warn(`[netguard] ${next}`);
+  lastError = next; return false;
 }
 async function tick() {
   const now = await listening();

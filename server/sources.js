@@ -410,13 +410,15 @@ export function googleNewsSources() {
 }
 
 // Output of scripts/discover-feeds.mjs and scripts/discover-telegram.mjs (tier 4: polled every 30 min, pre-filtered before Claude).
+const isHttp = (u) => { try { return ['http:', 'https:'].includes(new URL(String(u)).protocol); } catch { return false; } };
+const TG_HANDLE = /^\w{3,40}$/;
 export function loadDiscoveredSources() {
-  const feeds = loadJson('discovered_sources.json').map((s) => ({ ...s, type: 'rss', tier: 4, trust: 1, country: countryCode(s.country) || '' }));
+  const feeds = loadJson('discovered_sources.json').filter((s) => isHttp(s.url)).map((s) => ({ ...s, type: 'rss', tier: 4, trust: 1, country: countryCode(s.country) || '' }));
   // Drop alert bots, radar/air-raid trackers, gossip and link-spam channels: anything posting more than ~150 times a day
   // is not a news desk, and the name patterns below are the usual offenders.
   const TG_NOISE = /радар|тривог|alarm|alert|siren|linkdoni|吃瓜|曝光|猎奇|爆料|spam|casino|crypto|signal|forex|бпла/i;
   const tg = loadJson('discovered_telegram.json')
-    .filter((s) => (s.postsPerDay || 0) <= 150 && !TG_NOISE.test(s.name || '') && !TG_NOISE.test(s.handle || ''))
+    .filter((s) => TG_HANDLE.test(String(s.handle || '')) && (s.postsPerDay || 0) <= 150 && !TG_NOISE.test(s.name || '') && !TG_NOISE.test(s.handle || ''))
     .map((s) => ({ ...s, type: 'telegram', tier: 4, trust: 1, url: `https://t.me/s/${s.handle}` }));
   return [...feeds, ...tg];
 }
@@ -424,7 +426,11 @@ export function loadDiscoveredSources() {
 // Output of scripts/build-officials.mjs: governments, militaries, state news agencies and official Telegram channels.
 // kind = government | military | state-media. Validated feed or Google News fallback per entry.
 export function loadOfficialSources() {
-  return loadJson('officials.json').map((s) => ({ ...s, tier: s.tier || 2, trust: s.trust ?? (s.kind === 'state-media' ? 1 : 2) }));
+  // The file decides which feeds and channels are read. It cannot make a source a "direct" one (usgs, gdacs: events
+  // with no triage), raise it above trust 2, or point a Telegram source anywhere but t.me.
+  return loadJson('officials.json')
+    .filter((s) => (s.type === 'telegram' ? TG_HANDLE.test(String(s.handle || '')) : s.type === 'rss' && isHttp(s.url)))
+    .map((s) => ({ ...s, ...(s.type === 'telegram' ? { url: `https://t.me/s/${s.handle}` } : {}), tier: [1, 2, 3, 4].includes(s.tier) ? s.tier : 2, trust: s.trust === 1 || s.trust === 2 ? s.trust : (s.kind === 'state-media' ? 1 : 2) }));
 }
 
 // National outlets that reach the registry through the directory or discovery lists (trust 1 there): public broadcasters
@@ -437,7 +443,7 @@ const NATIONAL_TRUST = {
 function nationalTrust(s) {
   if (s.type !== 'rss' || (s.trust || 1) > 1) return s;
   let host = '';
-  try { host = new URL(s.url).hostname.replace(/^(www|rss|feeds|api)./, ''); } catch { return s; }
+  try { host = new URL(s.url).hostname.replace(/^(www|rss|feeds|api)\./, ''); } catch { return s; }
   const hit = NATIONAL_TRUST[host];
   return hit ? { ...s, trust: hit[0], tier: Math.min(s.tier || 3, 3), lang: s.lang || hit[1] } : s;
 }

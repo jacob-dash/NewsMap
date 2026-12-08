@@ -106,11 +106,12 @@
   const matches = (m) => !state.q || `${m.title} ${m.romaji} ${m.native} ${m.studio || ''} ${(m.genres || []).join(' ')}`.toLowerCase().includes(state.q);
   const tag = (mediaId) => { const e = state.mine.get(mediaId); return e && STATUS[e.status] ? `<span class="st">${STATUS[e.status][0]}</span>` : ''; };
   const col = (mediaId) => { const e = state.mine.get(mediaId); return e && STATUS[e.status] ? STATUS[e.status][1] : ''; };
-  function render() {
+  // tick: the 30 s countdown refresh, which leaves an open detail card alone (rewriting it closed a status menu in use).
+  function render({ tick = false } = {}) {
     for (const b of $('#animeTabs').children) b.classList.toggle('on', b.dataset.tab === state.tab);
     for (const [name, el] of Object.entries(views)) el.classList.toggle('hidden', state.tab !== name);
     ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures })[state.tab]();
-    renderAcct(); renderFoot(); renderDetail();
+    renderAcct(); renderFoot(); if (!tick) renderDetail();
   }
   // One day's episodes with back-to-back episodes of the same show (a marathon) folded into one run, kept where
   // the show first appears in the day.
@@ -341,16 +342,12 @@
   setTimeout(() => { if (!alertsOn) return; if (window.__TAURI__) askPermission(); if (!state.sched) loadSchedule(); if (!state.lists) loadLists(); }, 4000);
   setInterval(() => { if (alertsOn && !state.open) { loadSchedule(); loadLists(); } }, 30 * 60_000);
 
-  async function openAnimdl(m, ep, button) {
-    button.disabled = true;
-    try {
-      const response = await fetch('/api/anime/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: m.id, episode: ep || 1, title: m.romaji || m.title || '' }) });
-      const r = await response.json();
-      if (!response.ok || !r.opened) throw new Error(r.error || r.reason || 'AnimDL did not start');
-      note(`AnimDL opened for episode ${r.episode || ep || 1}. Choose your show and source in its window.`);
-    } catch (e) { note(e.message || 'Could not start AnimDL. Check that NewsMap is running on this PC.'); }
-    finally { button.disabled = false; }
-  }
+  // Watch opens the show on AnimeViewer (anime.spherein.space), which finds it with AnimDL and plays it in the browser
+  // from any device. Its address carries the AniList id and episode, so watch detection (server/watch.js) saves the
+  // progress as it plays.
+  const ANIME_SITE = 'https://anime.spherein.space';
+  const nextEp = (m, mine) => (mine?.progress > 0 && (!m.episodes || mine.progress < m.episodes) ? mine.progress + 1 : 1);
+  const watchUrl = (m, ep) => `${ANIME_SITE}/show/${encodeURIComponent(m.id)}?ep=${encodeURIComponent(ep)}`;
   // ---- Detail card ----
   function openDetail(id, scheduleId, given) {
     const it = (scheduleId && state.sched?.items.find((i) => i.scheduleId === scheduleId)) || state.sched?.items.find((i) => i.id === id) || state.mine.get(id) || given;
@@ -378,12 +375,11 @@
           ${connected ? `<select id="animeStatusSel" ${state.busy.has(m.id) ? 'disabled' : ''}><option value="">Not on my list</option>${LIST_ORDER.map((s) => `<option value="${s}" ${mine?.status === s ? 'selected' : ''}>${STATUS[s][0]}</option>`).join('')}</select>
             ${mine ? stepper({ ...m, progress: mine.progress }) : ''}
             ${it.airingAt && it.airingAt < Date.now() / 1000 && (!mine || mine.progress < it.episode) ? `<button class="btn sm" id="animeWatched" ${state.busy.has(m.id) ? 'disabled' : ''}>Watched ep ${it.episode}</button>` : ''}` : state.account?.configured ? `<a class="btn sm" href="/auth/anilist">Connect AniList to track this</a>` : ''}
-          <button class="btn sm" id="animeAnimdl" style="margin-left:auto" title="Watch episode ${mine?.progress > 0 && (!m.episodes || mine.progress < m.episodes) ? mine.progress + 1 : 1} with AnimDL">Watch · AnimDL ↗</button>
+          <a class="btn sm" style="margin-left:auto" href="${watchUrl(m, nextEp(m, mine))}" target="_blank" rel="noopener" title="Watch episode ${nextEp(m, mine)} on AnimeViewer">Watch ↗</a>
           <a class="btn sm" href="${safeUrl(m.url)}" target="_blank" rel="noopener">AniList ↗</a>${m.mal ? `<a class="btn sm" href="https://myanimelist.net/anime/${m.mal}" target="_blank" rel="noopener">MAL ↗</a>` : ''}
         </div>
       </div>`;
     $('#animeDetailClose').onclick = closeDetail;
-    $('#animeAnimdl').onclick = (e) => openAnimdl(m, mine?.progress > 0 && (!m.episodes || mine.progress < m.episodes) ? mine.progress + 1 : 1, e.currentTarget);
     const sel = $('#animeStatusSel'); if (sel) sel.onchange = () => { if (!sel.value) remove(m.id); else save(m.id, { status: sel.value, progress: sel.value === 'COMPLETED' && m.episodes ? m.episodes : undefined }); };
     const w = $('#animeWatched'); if (w) w.onclick = () => save(m.id, { progress: it.episode, status: mine?.status && mine.status !== 'PLANNING' ? undefined : (m.episodes && it.episode >= m.episodes ? 'COMPLETED' : 'CURRENT') });
   }
@@ -402,7 +398,7 @@
       const pick = choices[Math.floor(Math.random() * choices.length)];
       lastRandomId = pick.id;
       hideDrop();
-      openDetail(pick.id, 0, pick); // only shows the pick: nothing opens until Watch (AnimDL) is clicked
+      openDetail(pick.id, 0, pick); // only shows the pick: nothing opens until Watch is clicked
     } finally { button.disabled = false; }
   };
   root.addEventListener('click', (e) => {
@@ -488,7 +484,7 @@
   setInterval(() => { if (state.open && document.visibilityState === 'visible') loadNow(); }, 5000);
 
   // Countdowns tick; the schedule itself is re-fetched every ten minutes while the calendar is open.
-  setInterval(() => { if (state.open) { if (Date.now() - state.schedAt > 10 * 60_000) loadSchedule(); else render(); } }, 30_000);
+  setInterval(() => { if (state.open && !document.hidden) { if (Date.now() - state.schedAt > 10 * 60_000) loadSchedule(); else render({ tick: true }); } }, 30_000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.open && Date.now() - state.schedAt > 2 * 60_000) loadSchedule(); });
 
   if (location.hash === '#anime' || (ls.get('nm.mode') === 'anime' && !/^\/e\//.test(location.pathname))) setOpen(true);

@@ -28,7 +28,7 @@ function settings() {
   const label = String(cfg.anime_subdomain || 'anime').trim().toLowerCase();
   const domain = String(process.env.CLOUDFLARE_DOMAIN || cfg.cloudflare_domain || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
   return {
-    dir: expand(cfg.anime_dir || path.join(home, 'Desktop', 'AnimeViewer')),
+    dir: expand(cfg.anime_dir || path.join(home, 'Desktop', 'Infrastructure', 'AnimeViewer')),
     animdl: expand(cfg.animdl_dir || path.join(home, 'animdl')),
     port, hostname: domain ? `${label}.${domain}` : 'localhost',
     flag: path.join(config.nova.dir, 'data', 'anime-site.on'),

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { haversineKm, httpUrl, writeFileAtomic } from './util.js';
-import { shipsNear } from './traffic.js';
+import { shipsNear, setTrafficWatch } from './traffic.js';
 import { fetchPublic, readBytes } from './ingest/network.js';
 
 const c = config.context;
@@ -15,6 +15,8 @@ const log = (...a) => console.log('[context]', ...a);
 const MIN = 60_000, HOUR = 3600_000, DAY = 86400_000;
 
 const data = { hazards: [], fires: [], chokepoints: [], gnss: [], launches: [], cables: [], bases: [], cameras: [] };
+// While the traffic layer is idle, AIS watches only these points (their ships-now count needs nothing else).
+setTrafficWatch(() => data.chokepoints);
 const status = {};
 const camById = new Map();
 

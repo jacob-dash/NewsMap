@@ -22,6 +22,7 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config } from './config.js';
 import { askClaude, findClaude, cliQueue } from './claudecli.js';
 import { record, spentToday } from './usage.js';
+import { warmGateway, withGateway, gatewayProcessStatus } from './omniroute.js';
 
 export class NoModelError extends Error {}
 
@@ -92,9 +93,11 @@ function claudeReady() {
 }
 const gatewayReady = () => Boolean(config.llm.gateway && config.llm.key);
 
-const claudeModelFor = (tier) => ({ fast: config.claude.fastModel, desk: config.claude.deskModel, smart: config.claude.smartModel, brief: config.claude.briefModel })[tier];
-const gatewayModelFor = (tier, lane) => ({ fast: config.stage1Model, desk: lane === 'wide' ? config.deskModelWide : config.model, smart: null, brief: config.digest.model })[tier];
-const capFor = (tier) => (tier === 'brief' ? config.claude.briefUsd : tier === 'smart' ? config.claude.smartUsd : config.claude.dailyUsd);
+// extra: the same model as fast for the jobs that can do without Claude first (translation, merge check, locate, stream
+// wall picks). They leave Claude at a lower spend (CLAUDE_EXTRA_DAILY_USD) so the screen and desk keep it to the cap.
+const claudeModelFor = (tier) => ({ fast: config.claude.fastModel, extra: config.claude.fastModel, desk: config.claude.deskModel, smart: config.claude.smartModel, brief: config.claude.briefModel })[tier];
+const gatewayModelFor = (tier, lane) => ({ fast: config.stage1Model, extra: config.stage1Model, desk: lane === 'wide' ? config.deskModelWide : config.model, smart: null, brief: config.digest.model })[tier];
+const capFor = (tier) => ({ brief: config.claude.briefUsd, smart: config.claude.smartUsd, extra: config.claude.extraUsd })[tier] ?? config.claude.dailyUsd;
 
 // A failing Claude (the CLI logged out, the plan's limit hit, an outage) is set aside for a while and the gateway takes
 // the calls: 2, 5, 15, then 30 minutes.
@@ -122,9 +125,10 @@ export function llmStatus() {
   return {
     claude: { mode: config.claude.mode, ready: claudeReady(), pausedUntil: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null, lastError: lastClaudeError, cli: config.claude.mode === 'cli' ? cliQueue() : null },
     gateway: gatewayReady(),
+    gatewayProcess: gatewayReady() ? gatewayProcessStatus() : null,
     spentToday: Math.round(spent * 10000) / 10000,
-    caps: { pipeline: config.claude.dailyUsd, brief: config.claude.briefUsd, review: config.claude.smartUsd },
-    routes: { fast: r('fast'), desk: r('desk'), deskWide: r('desk', 'wide'), review: r('smart'), brief: r('brief') },
+    caps: { pipeline: config.claude.dailyUsd, extras: config.claude.extraUsd, brief: config.claude.briefUsd, review: config.claude.smartUsd },
+    routes: { fast: r('fast'), extra: r('extra'), desk: r('desk'), deskWide: r('desk', 'wide'), review: r('smart'), brief: r('brief') },
   };
 }
 
@@ -200,6 +204,9 @@ export async function askModel({ stage, tier = 'fast', lane, system, cacheSystem
   const r = route(tier, lane);
   if (!r) throw new NoModelError(tier === 'smart' ? 'the Claude review budget is used up for today' : 'no model available (no Claude and no gateway)');
   let out = null, provider = r.provider;
+  // The gateway is started on demand (omniroute.js): warm it once today's spend is within 10% of this tier's cap, so it
+  // is up before the calls move over.
+  if (r.provider === 'claude' && gatewayReady() && gatewayModelFor(tier, lane) && spentToday() >= 0.9 * capFor(tier)) warmGateway();
   if (r.provider === 'claude') {
     try {
       out = await (config.claude.mode === 'api' ? viaApi : viaCli)({ ...req, model: r.model });
@@ -212,7 +219,7 @@ export async function askModel({ stage, tier = 'fast', lane, system, cacheSystem
       provider = 'gateway'; r.model = g;
     }
   }
-  if (!out) out = await viaGateway({ ...req, model: r.model });
+  if (!out) out = await withGateway(() => viaGateway({ ...req, model: r.model }));
   let cost = provider === 'claude' ? 0 : null;
   for (const u of out.usages) { const booked = record(u.model, stage, u.usage, items); if (cost != null && booked.cost != null) cost += booked.cost; }
   return { provider, model: out.model, data: out.data, text: out.text, truncated: out.truncated, refusal: out.refusal, cost, usage: out.usages[0]?.usage || null };

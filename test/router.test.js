@@ -19,12 +19,17 @@ test('prices: 1-hour cache writes cost twice the input price, gateway models not
 test('routing: Claude within each tier\'s budget, then the gateway, and the review has no fallback', () => {
   const saved = { claude: { ...config.claude }, llm: { ...config.llm } };
   try {
-    Object.assign(config.claude, { mode: 'api', apiKey: 'k', dailyUsd: 1e9, briefUsd: 1e9, smartUsd: 1e9 });
+    Object.assign(config.claude, { mode: 'api', apiKey: 'k', dailyUsd: 1e9, briefUsd: 1e9, smartUsd: 1e9, extraUsd: 1e9 });
     Object.assign(config.llm, { gateway: true, key: 'g' });
     assert.deepEqual(route('fast'), { provider: 'claude', model: config.claude.fastModel });
     assert.deepEqual(route('desk', 'wide'), { provider: 'claude', model: config.claude.deskModel });
     assert.deepEqual(route('smart'), { provider: 'claude', model: config.claude.smartModel });
     assert.deepEqual(route('brief'), { provider: 'claude', model: config.claude.briefModel });
+
+    // Side jobs leave first: past their own cap they go to the gateway while the screen stays on Claude.
+    Object.assign(config.claude, { extraUsd: -1 });
+    assert.deepEqual(route('extra'), { provider: 'gateway', model: config.stage1Model });
+    assert.deepEqual(route('fast'), { provider: 'claude', model: config.claude.fastModel });
 
     // Pipeline budget spent (a cap below any spend): the gateway takes over, lane by lane; the brief keeps its own cap.
     Object.assign(config.claude, { dailyUsd: -1, smartUsd: -1 });

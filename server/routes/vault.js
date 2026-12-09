@@ -2,7 +2,7 @@
 import { config } from '../config.js';
 import { isAuthed, requireAuth, session } from '../auth.js';
 import { rateLimit } from '../security.js';
-import { proxyVault, proxyVaultAt, wakeForGithub, isVaultOwner, vaultLockState, browserFinds, addBrowserFinds } from '../vault.js';
+import { proxyVault, proxyVaultAt, wakeForGithub, isVaultOwner, vaultLockState, browserFinds, addBrowserFinds, UPLOAD } from '../vault.js';
 
 // Unlocking. Nothing a plain GET does opens a locked vault: only the lock screen's own POST to /api/vault/wake, from
 // the vault's own page (same Origin, Sec-Fetch-Site same-origin), asks for the GitHub unlock. A link, a redirect, an
@@ -31,7 +31,7 @@ const wake = (req, res, s) => {
 
 // Guest links (vault name only): the library may be read while the owner has it open, nothing else. No unlock, no
 // writes of any kind (adding, favourites, deleting, settings, passphrase, lock), no queue, stats or lock state.
-const GUEST_READ = /^\/api\/(?:(?:galleries|videos)(?:\/\d{1,12})?|tags|suggest)\/?$/;
+const GUEST_READ = /^\/api\/(?:(?:galleries|videos|images)(?:\/\d{1,12})?|images\/tags|tags|suggest)\/?$/;
 export const guestMay = (req) => isRead(req) && (!req.path.startsWith('/api/') || GUEST_READ.test(req.path));
 async function guest(req, res, proxy) {
   if (!guestMay(req)) return refuse(res, 403, 'Guests can only browse the library');
@@ -45,9 +45,15 @@ async function guest(req, res, proxy) {
   proxy();
 }
 
+// The Images page uploads one picture per request, so a dump of a few hundred needs a far higher budget than other writes.
+const writeLimit = () => {
+  const writes = rateLimit('vault-write', 120), uploads = rateLimit('vault-upload', 2000);
+  return (req, res, next) => (req.method === 'POST' && UPLOAD.test(req.path) ? uploads : writes)(req, res, next);
+};
+
 export function vaultRoutes(app) {
   if (!config.vault.dir) return;
-  const writes = rateLimit('vault-write', 120);
+  const writes = writeLimit();
   // The plus button on the anime page: tabs open in this PC's browsers that the vault does not hold yet.
   const finds = (work) => (req, res) => { res.set('Cache-Control', 'no-store'); work().then((r) => res.json(r)).catch((e) => res.status(502).json({ error: String(e?.message || e).slice(0, 160) })); };
   app.get('/api/vault/browsers', requireAuth, rateLimit('vault-scan', 20), finds(async () => { const r = await browserFinds(); return { browsers: r.browsers, found: r.found, fresh: { galleries: r.fresh.galleries.length, videos: r.fresh.videos.length }, locked: r.locked, open: config.vault.url }; }));
@@ -93,7 +99,7 @@ function refused(req, res) {
 // files and routes, which would otherwise answer /, /app.js and /api/... on this name.
 export function vaultHostGate(app) {
   if (!config.vault.dir || !config.vault.host) return;
-  const writes = rateLimit('vault-write', 120);
+  const writes = writeLimit();
   const origin = `https://${config.vault.host}`;
   app.use((req, res, next) => {
     if (String(req.headers.host || '').toLowerCase() !== config.vault.host) return next();

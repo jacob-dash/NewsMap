@@ -5,7 +5,7 @@
   const { map, $, esc, safeUrl, ls, ago, events, focusEvent } = NM;
   const STATUS = { voting: ['Voting today', '#d6b74e'], counting: ['Counting', '#e8904a'], results: ['Results', '#74b26f'], upcoming: ['Upcoming', '#6b9ce3'] };
   const NEWS_RE = /election|vote|voting|voter|ballot|\bpolls?\b|midterm|turnout|results?\b|candidate|runoff|referendum|landslide|concede|exit poll|count(ing)?\b/i;
-  let list = [], on = ls.get('nm.elections', 'on') !== 'off';
+  let list = [], on = ls.get('nm.elections', 'off') === 'on';
   const markers = new Map();
   const ballot = NM.legendIcon('ballot');
 

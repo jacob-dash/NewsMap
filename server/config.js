@@ -33,6 +33,7 @@ export const config = {
     dailyUsd: usd(process.env.CLAUDE_DAILY_USD, 2.5),
     briefUsd: usd(process.env.CLAUDE_BRIEF_DAILY_USD, 3),
     smartUsd: usd(process.env.CLAUDE_SMART_DAILY_USD, 2),
+    extraUsd: usd(process.env.CLAUDE_EXTRA_DAILY_USD, 2),
   },
   // The OmniRoute gateway (llm.js): the fallback. Its key is OMNIROUTE_API_KEY.
   apiKey: (process.env.OMNIROUTE_API_KEY || '').trim(),
@@ -75,10 +76,14 @@ export const config = {
   attachThreshold: Number(process.env.ATTACH_THRESHOLD ?? 0.5),
   // Batching: a stage runs when it has at least this many items, or when its oldest item has waited this long.
   // Per-call overhead (system prompt, active-events context) is what makes tiny batches expensive.
-  stage1MinBatch: num(process.env.STAGE1_MIN_BATCH, 20),
-  stage1MaxWaitMs: num(process.env.STAGE1_MAX_WAIT_SECONDS, 60) * 1000,
-  deskMinBatch: num(process.env.DESK_MIN_BATCH, 25),
-  deskMaxWaitMs: num(process.env.DESK_MAX_WAIT_SECONDS, 180) * 1000,
+  // Measured 2026-12-08 on Claude Haiku: at 20 items / 60 s a screen call averaged 33 headlines, and fixed costs (system
+  // prompt, CLI overhead, the answer's framing) were a large share of its price. At 90 s a screen call still carried only 40
+  // headlines, about 4k fixed tokens each: 240 s fills it to about 100 and halves the screen bill. The desk takes 40
+  // items or 4 minutes (its fixed part, rules plus active events, is about 10k tokens a call).
+  stage1MinBatch: num(process.env.STAGE1_MIN_BATCH, 100),
+  stage1MaxWaitMs: num(process.env.STAGE1_MAX_WAIT_SECONDS, 240) * 1000,
+  deskMinBatch: num(process.env.DESK_MIN_BATCH, 40),
+  deskMaxWaitMs: num(process.env.DESK_MAX_WAIT_SECONDS, 240) * 1000,
   minScore: Math.max(0, Math.min(100, num(process.env.MIN_SCORE, 55))),
   bootstrapHours: num(process.env.BOOTSTRAP_HOURS, 6),
   maxAgeHours: num(process.env.MAX_AGE_HOURS, 72),
@@ -107,6 +112,8 @@ export const config = {
     flightsSeconds: num(process.env.FLIGHTS_SECONDS, process.env.OPENSKY_CLIENT_ID && process.env.OPENSKY_CLIENT_SECRET ? 90 : 900),
     milSeconds: num(process.env.MIL_SECONDS, 60),
     aisKey: (process.env.AISSTREAM_API_KEY || '').trim(),
+    // Minutes without a traffic request before the feeds go idle (flights paused, ships only near chokepoints).
+    idleMinutes: num(process.env.TRAFFIC_IDLE_MINUTES, 10),
   },
   // Context layers (see context.js): hazards, launches and chokepoints are always part of it; the heavier feeds can be
   // switched off one by one. WALL_SOURCES hands the Stream Wall cameras near severe events and launch webcasts.

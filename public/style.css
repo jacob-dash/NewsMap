@@ -14,6 +14,9 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--text-2); text-decoration: none; } a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
 .hidden { display: none !important; }
+/* Owner-only controls: app.js sets body.signed-in once /api/me says so. Signed out, the mark is not a button. */
+body:not(.signed-in) #scheduleBtn, body:not(.signed-in) #mapScheduleBtn { display: none !important; }
+body:not(.signed-in) #brandBtn { cursor: default; }
 .dim { color: var(--muted); } .small { font-size: 12px; }
 ::selection { background: var(--accent-soft); }
 * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
@@ -905,3 +908,7 @@ html.tv #feedList :focus-visible, html.tv .legend-body :focus-visible, html.tv .
 html.tv #map:focus-visible { outline-offset: -6px !important; }
 html.tv #feedList .item:focus-visible { background: var(--surface-3); }
 html.tv .lg:focus-visible, html.tv .an-ep:focus-visible { opacity: 1; }
+
+/* Status view (statusview.js): the spherein.space status page over the whole window; ctrl-click or Esc closes it. */
+#statusView { position: fixed; inset: 0; z-index: 1400; background: var(--bg); }
+#statusView .sv-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }

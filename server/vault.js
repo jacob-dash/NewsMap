@@ -11,6 +11,9 @@ import { collectBrowserLinks } from './browserlinks.js';
 
 const PREFIX = '/vault';
 const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
+// The Images page's upload: one picture as the raw request body (not JSON), passed through as it is.
+export const UPLOAD = /^\/api\/images\/upload\/?$/;
+const UPLOAD_MAX = 64 * 1024 * 1024;
 let child = null, lastError = '', startedAt = null;
 
 const listening = () => new Promise((resolve) => {
@@ -66,7 +69,13 @@ export function proxyVaultAt(req, res, prefix, { autoWake = false, guest = false
   const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1', ...(guest ? { 'x-vault-guest': '1' } : {}) };
   for (const h of ['range', 'if-range']) if (req.headers[h]) headers[h] = req.headers[h];
   let body = null;
-  if (req.method === 'POST') {
+  const raw = req.method === 'POST' && UPLOAD.test(req.path);
+  if (raw) {
+    const n = Number(req.headers['content-length']);
+    if (n > UPLOAD_MAX) return res.status(413).set('Cache-Control', 'no-store').json({ error: 'file too large (64 MB at most)' });
+    headers['content-type'] = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 100);
+    if (n > 0) headers['content-length'] = n;
+  } else if (req.method === 'POST') {
     body = Buffer.from(JSON.stringify(req.body ?? {}));
     headers['content-type'] = 'application/json';
     headers['content-length'] = body.length;
@@ -98,7 +107,18 @@ export function proxyVaultAt(req, res, prefix, { autoWake = false, guest = false
     notice(res, 502, 'The vault is starting or not running. Try again in a moment.');
   });
   res.on('close', () => up.destroy());
-  up.end(body || undefined);
+  if (!raw) return up.end(body || undefined);
+  if (headers['content-length']) return req.pipe(up);
+  // No length given (a proxy on the way sent it chunked): collect it first, the engine needs the length.
+  const parts = [];
+  let size = 0;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > UPLOAD_MAX) { req.destroy(); up.destroy(); if (!res.headersSent) res.status(413).set('Cache-Control', 'no-store').json({ error: 'file too large (64 MB at most)' }); return; }
+    parts.push(c);
+  });
+  req.on('end', () => { if (size > UPLOAD_MAX) return; const all = Buffer.concat(parts); up.setHeader('content-length', all.length); up.end(all); });
+  req.on('error', () => up.destroy());
 }
 
 // ---- the plus button: what is open in the browsers on this PC now that the vault does not have yet ----

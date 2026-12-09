@@ -109,7 +109,10 @@ test('the supervisor gives Anubis the edge address, SameSite=Lax and a per-host 
   assert.doesNotMatch(ps, /\$env:USE_REMOTE_ADDRESS\s*=/, 'the socket address would make every visitor 127.0.0.1');
   assert.match(ps, /\$env:JWT_RESTRICTION_HEADER = 'X-NewsMap-Pass-Scope'/);
   assert.match(ps, /\$env:BIND = "127\.0\.0\.1:\$\(\$newsConfig\.anubisPort\)"/);
-  assert.match(ps, /server\/edge\.js/);
+  // The edge runs inside the server (server/index.js starts it when EDGE_BIND is set), not as its own node process.
+  assert.match(ps, /\$env:EDGE_BIND = "127\.0\.0\.1:\$\(\$newsConfig\.publicPort\)"/);
+  assert.doesNotMatch(ps, /ArgumentList 'server\/edge\.js'/, 'a second node process for the edge costs about 60 MB');
+  assert.match(fs.readFileSync(new URL('../server/index.js', import.meta.url), 'utf8'), /process\.env\.EDGE_BIND[\s\S]*startEdge\(\)/);
   const policy = JSON.parse(fs.readFileSync(new URL('../security/anubis-policy.json', import.meta.url), 'utf8'));
   assert.ok(policy.bots.find((b) => b.action === 'CHALLENGE').challenge.difficulty >= 5);
 });

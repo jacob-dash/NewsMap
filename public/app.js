@@ -8,7 +8,7 @@
   const ls = { get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
   const state = {
-    events: new Map(), markers: new Map(), activeId: null, hours: 24, minSev: 1, search: '', archive: false,
+    events: new Map(), markers: new Map(), activeId: null, hours: 24, minSev: Math.min(5, Math.max(1, Number(ls.get('nm.minSev', '3')) || 3)), search: '', archive: false,
     cats: new Set(JSON.parse(ls.get('nm.cats', 'null')) || CATS), unseen: 0, lastStatus: null,
   };
 
@@ -652,7 +652,8 @@
     for (const [id, ev] of state.events) if (ev.archived) dropEvent(id);
     if (state.hours > 24) loadEvents().then(applyFilters); else applyFilters();
   };
-  $('#minSev').oninput = (e) => { state.minSev = Number(e.target.value); $('#minSevVal').textContent = state.minSev; applyFilters(); };
+  $('#minSev').value = state.minSev; $('#minSevVal').textContent = state.minSev;
+  $('#minSev').oninput = (e) => { state.minSev = Number(e.target.value); $('#minSevVal').textContent = state.minSev; ls.set('nm.minSev', String(state.minSev)); applyFilters(); };
   let st; $('#search').oninput = (e) => { clearTimeout(st); st = setTimeout(() => { state.search = e.target.value.trim(); if (state.archive) loadArchive(); else applyFilters(); }, state.archive ? 400 : 150); };
   $('#newBanner').onclick = () => { feedList.scrollTo({ top: 0, behavior: 'smooth' }); releaseHeld(); };
   feedList.addEventListener('scroll', () => { if (!isScrolled() && held.size) releaseHeld(); }, { passive: true });
@@ -796,6 +797,11 @@
   // The shared surface for the add-on scripts loaded after this one (traffic, anime, schedule, clipboard and the rest).
   // /api/me once for every script that needs it at load (five used to ask separately); a failed ask is tried again next time.
   let meOnce = null;
-  const me = () => (meOnce ||= fetch('/api/me').then((r) => r.json()).catch((e) => { meOnce = null; throw e; }));
-  window.NewsMap = { map, $, esc, safeUrl, me, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
+  // Signed in or not, as last seen (false until the first answer). body.signed-in shows the owner-only controls.
+  let authed = false;
+  const setAuthed = (on) => { authed = Boolean(on); document.body.classList.toggle('signed-in', authed); };
+  const me = () => (meOnce ||= fetch('/api/me').then((r) => r.json()).then((s) => { setAuthed(s.authed); return s; }).catch((e) => { meOnce = null; throw e; }));
+  document.addEventListener('nm:auth', (e) => setAuthed(e.detail?.authed), true);
+  me().catch(() => {});
+  window.NewsMap = { map, $, esc, safeUrl, me, authed: () => authed, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
 })();

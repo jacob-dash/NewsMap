@@ -20,7 +20,7 @@
   const col = (k) => (KINDS[k] || KINDS.other)[1];
   const lbl = (k) => (KINDS[k] || KINDS.other)[0];
 
-  let on = ls.get('nm.happenings', 'on') !== 'off';
+  let on = ls.get('nm.happenings', 'off') === 'on';
   let off = new Set(JSON.parse(ls.get('nm.hkoff', '[]')));
   let data = null, mode = null, timer = null, bars = null; // bars: worldwide "bars & clubs" cities for the legend box
   const markers = new Map();

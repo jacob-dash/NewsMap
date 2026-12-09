@@ -169,7 +169,7 @@ The news desk is built to be cheap without losing judgment:
 
 - **Two-stage cascade.** Claude Haiku screens every headline as one short line. Only the shortlist reaches the desk.
 - **Compact answers.** Items and events are named by short numbers, not 40-character ids, and the screen and desk list only what they keep. Output costs five times input, so most of the saving is there.
-- **Daily budget.** Every Claude call is priced at API list rates, also when it runs on the Claude plan through the Claude Code CLI. Today's spend is checked before each call: the Sonnet review stops at `CLAUDE_SMART_DAILY_USD` ($2.00), the pipeline moves to the OmniRoute gateway at `CLAUDE_DAILY_USD` ($2.50), and the morning brief keeps Claude up to `CLAUDE_BRIEF_DAILY_USD` ($3.00). The day is the UTC day.
+- **Daily budget.** Every Claude call is priced at API list rates, also when it runs on the Claude plan through the Claude Code CLI. Today's spend is checked before each call: translation, the merge check, locate and stream-wall picks move to the gateway at `CLAUDE_EXTRA_DAILY_USD` ($2.00), the Sonnet review stops at `CLAUDE_SMART_DAILY_USD` ($2.00), the screen and desk move to the OmniRoute gateway at `CLAUDE_DAILY_USD` ($2.50), and the morning brief keeps Claude up to `CLAUDE_BRIEF_DAILY_USD` ($3.00). The day is the UTC day.
 - **Models per job.** Haiku for the screen, desk, merge check, translations and the stream wall; Sonnet for the review; Opus for the morning brief, once a day.
 - **Local first.** Near-duplicate headlines are merged locally, and a story that's already on the map is attached as a corroborating source without another model call.
 - **Multilingual pre-filter.** Wide-net items must pass a keyword filter covering about 30 languages before any API call.
@@ -331,7 +331,7 @@ All settings live in `.env`. See [`.env.example`](.env.example) for the full ann
 | Variable | Purpose |
 |---|---|
 | `CLAUDE_MODE` | `cli` (default: the Claude Code CLI on the Claude plan), `api` (uses `ANTHROPIC_API_KEY`, billed), or `off` |
-| `CLAUDE_DAILY_USD` / `CLAUDE_BRIEF_DAILY_USD` / `CLAUDE_SMART_DAILY_USD` | Daily Claude budget for the pipeline, the morning brief and the Sonnet review (2.50 / 3.00 / 2.00) |
+| `CLAUDE_DAILY_USD` / `CLAUDE_EXTRA_DAILY_USD` / `CLAUDE_BRIEF_DAILY_USD` / `CLAUDE_SMART_DAILY_USD` | Daily Claude budget for the screen and desk, the side jobs (translate, merge, locate, stream wall), the morning brief and the Sonnet review (2.50 / 2.00 / 3.00 / 2.00) |
 | `CLAUDE_FAST_MODEL` / `CLAUDE_DESK_MODEL` / `CLAUDE_SMART_MODEL` / `CLAUDE_BRIEF_MODEL` | Claude models per job (Haiku / Haiku / Sonnet / Opus) |
 | `OMNIROUTE_API_KEY` / `OMNIROUTE_BASE_URL` | The fallback gateway (see [Routing through OmniRoute](#routing-through-omniroute-free-models)) |
 | `TRIAGE_MODEL` / `STAGE1_MODEL` / `DESK_MODEL_WIDE` | Gateway models for the desk, the screen and the wide-net desk lane |

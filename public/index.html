@@ -26,7 +26,7 @@
   <button class="sheet-handle" id="sheetHandle" aria-label="Expand or collapse the feed"><i></i></button>
   <button class="feed-resizer" id="feedResizer" aria-label="Resize the feed" title="Drag to resize the feed. Double-click to reset."></button>
   <div class="panel-tools" data-tauri-drag-region>
-    <button class="brand" id="brandBtn" type="button" title="Anime calendar (shift-click: admin)">
+    <button class="brand" id="brandBtn" type="button" title="Anime calendar (shift-click: admin; ctrl-click anywhere: status)">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path class="arc2" d="M16.31 0.49A11 11 0 0 1 20.62 6.65"/><path class="arc1" d="M14.59 2.95A8 8 0 0 1 17.73 7.43"/><path class="pin" d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z"/><circle class="hole" cx="10" cy="9.5" r="2.6"/></svg>
     </button>
     <div class="search-wrap">
@@ -42,7 +42,7 @@
       <option value="72">72h</option>
       <option value="archive">older</option>
     </select>
-    <label class="sev" title="Minimum severity">sev <input id="minSev" type="range" min="1" max="5" value="1" /><span id="minSevVal">1</span></label>
+    <label class="sev" title="Minimum severity">sev <input id="minSev" type="range" min="1" max="5" value="3" /><span id="minSevVal">3</span></label>
   </div>
 
   <div class="feed-head" id="feedHead" data-tauri-drag-region>
@@ -100,7 +100,7 @@
 
 <section id="anime" class="hidden" aria-label="Anime calendar">
   <div class="an-head" data-tauri-drag-region>
-    <button class="brand" id="animeBack" type="button" title="Back to the news map (shift-click: admin)"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path class="arc2" d="M16.31 0.49A11 11 0 0 1 20.62 6.65"/><path class="arc1" d="M14.59 2.95A8 8 0 0 1 17.73 7.43"/><path class="pin" d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z"/><circle class="hole" cx="10" cy="9.5" r="2.6"/></svg></button>
+    <button class="brand" id="animeBack" type="button" title="Back to the news map (shift-click: admin; ctrl-click anywhere: status)"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path class="arc2" d="M16.31 0.49A11 11 0 0 1 20.62 6.65"/><path class="arc1" d="M14.59 2.95A8 8 0 0 1 17.73 7.43"/><path class="pin" d="M4.54 13.02A6.5 6.5 0 1 1 15.46 13.02L10 21.5Z"/><circle class="hole" cx="10" cy="9.5" r="2.6"/></svg></button>
     <nav class="an-tabs" id="animeTabs"><button data-tab="calendar" class="on" title="This week's airing schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>Week</button><button data-tab="list" title="Your AniList list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.3"/><circle cx="4.5" cy="12" r="1.3"/><circle cx="4.5" cy="18" r="1.3"/></svg>List</button><button data-tab="season" title="A whole season's lineup"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.6"/><path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6l1.7 1.7M16.7 16.7l1.7 1.7M5.6 18.4l1.7-1.7M16.7 7.3l1.7-1.7"/></svg>Season</button><button data-tab="stats" title="Watch history and stats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Stats</button><button data-tab="figures" title="Figure releases from MyFigureCollection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>Figures</button></nav>
     <button class="an-chip an-icon" id="animeRandom" type="button" aria-label="Random Anime" title="Pick a random anime from your Planned list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3M17 14l4 4-4 4M3 18h3c2 0 3.5-2 5-5M13 9c1.5-2 3-3 5-3h3M17 2l4 4-4 4"/></svg></button>
     <div class="search-wrap an-search">
@@ -152,6 +152,7 @@
 <script src="happenings.js"></script>
 <script src="context.js"></script>
 <script src="anime.js"></script>
+<script src="statusview.js"></script>
 <script src="firewall.js"></script>
 <script src="desktop.js"></script>
 <script src="notes.js"></script>

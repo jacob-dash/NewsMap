@@ -45,22 +45,63 @@ static class NmHelper {
     }
 
     // ---- window titles ----
+    // One pass over the top-level windows per check. Process.GetProcessesByName read the whole process list (about 600
+    // here) once per app name, 15 lists every 5 s: about 3% of a core for this one loop. The output is the same as
+    // Process.MainWindowTitle gave: per process, the first visible window without an owner (in z-order) that has a title.
+    delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
+    const uint GW_OWNER = 4, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+    // The process's exe name without ".exe" (what Process.ProcessName gives), or null when it cannot be read.
+    static string ProcessNameOf(uint pid) {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try {
+            StringBuilder path = new StringBuilder(1024);
+            uint size = (uint)path.Capacity;
+            if (!QueryFullProcessImageName(h, 0, path, ref size)) return null;
+            return Path.GetFileNameWithoutExtension(path.ToString(0, (int)size));
+        } catch { return null; } finally { CloseHandle(h); }
+    }
+
     static void Titles(int seconds, string[] apps) {
-        StringBuilder sb = new StringBuilder();
+        System.Collections.Generic.HashSet<string> wanted = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string app in apps) { string name = app.Trim(); if (name.Length > 0) wanted.Add(name); }
+        System.Collections.Generic.Dictionary<uint, string> names = new System.Collections.Generic.Dictionary<uint, string>();
+        System.Collections.Generic.HashSet<uint> done = new System.Collections.Generic.HashSet<uint>();
+        StringBuilder sb = new StringBuilder(), text = new StringBuilder(512);
+        EnumWindowsProc visit = delegate (IntPtr hwnd, IntPtr lParam) {
+            if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0 || done.Contains(pid)) return true;
+            done.Add(pid); // this is the process's main window, titled or not (as MainWindowTitle had it)
+            string name;
+            if (!names.TryGetValue(pid, out name)) { name = ProcessNameOf(pid); names[pid] = name; }
+            if (name == null || !wanted.Contains(name)) return true;
+            int len = GetWindowTextLength(hwnd);
+            if (len <= 0) return true;
+            text.Length = 0; text.EnsureCapacity(len + 1);
+            if (GetWindowText(hwnd, text, len + 1) <= 0) return true;
+            sb.Append(name).Append('\t').Append(text.ToString().Replace('\r', ' ').Replace('\n', ' ')).Append('\n');
+            return true;
+        };
         while (true) {
             sb.Length = 0;
-            foreach (string app in apps) {
-                string name = app.Trim();
-                if (name.Length == 0) continue;
-                Process[] found;
-                try { found = Process.GetProcessesByName(name); } catch { continue; }
-                foreach (Process p in found) {
-                    try {
-                        string title = p.MainWindowTitle;
-                        if (!string.IsNullOrEmpty(title)) sb.Append(p.ProcessName).Append('\t').Append(title.Replace('\r', ' ').Replace('\n', ' ')).Append('\n');
-                    } catch { } finally { p.Dispose(); }
-                }
-            }
+            done.Clear();
+            try { EnumWindows(visit, IntPtr.Zero); } catch { }
+            // Names are kept only for processes that still have a main window, so a reused process id is read again.
+            System.Collections.Generic.List<uint> gone = new System.Collections.Generic.List<uint>();
+            foreach (uint pid in names.Keys) if (!done.Contains(pid)) gone.Add(pid);
+            foreach (uint pid in gone) names.Remove(pid);
             sb.Append("--\n");
             output.Write(sb.ToString());
             Thread.Sleep(seconds * 1000);

@@ -15,6 +15,8 @@ import path from 'node:path';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import dotenv from 'dotenv';
 import { config, DATA_DIR, ROOT } from './config.js';
+import { writeFileAtomicSync } from './util.js';
+import { takeLock, dropLock, alive } from './pidlock.js';
 
 const DIR = (process.env.DISCORD_BRIDGE_DIR || '').trim() || (config.nova.dir ? path.join(config.nova.dir, 'discord') : '');
 const ENABLED = (process.env.DISCORD_BRIDGE_AUTOSTART ?? 'true') !== 'false' && Boolean(DIR);
@@ -27,13 +29,15 @@ const LOG_FILE = path.join(WORK, 'bridge.log');
 const EXE = path.join(WORK, 'nova-bridge.exe'); // the bridge itself, once built
 const LOCK = path.join(WORK, 'bridge.pid'); // written by the bridge: whichever copy is running
 const PID_FILE = path.join(DATA_DIR, 'discord.pid'); // written here: the copy NewsMap started
+const START_LOCK = `${PID_FILE}.starting`; // held by the NewsMap that is starting the bridge, for those few moments
 // child: the copy this process started. adopted: a copy an earlier NewsMap started that is still up.
 // foreign: a copy somebody else started (run.bat, a terminal); watched so no second one starts, never stopped.
 let child = null, adopted = 0, foreign = 0, polls = 0, fails = 0, said = '', lastError = '', startedAt = null;
 
 const readNum = (file) => { try { const n = Number(fs.readFileSync(file, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; } };
-const dropPid = () => { try { fs.unlinkSync(PID_FILE); } catch { /* already gone */ } };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// Only while the file still names that copy: a second NewsMap's bridge that gave up at once (the running bridge holds
+// bridge.pid) used to remove the file of the copy that is running.
+const dropPid = (pid) => { if (pid && readNum(PID_FILE) === pid) { try { fs.unlinkSync(PID_FILE); } catch { /* already gone */ } } };
 const clock = () => new Date().toTimeString().slice(0, 8);
 // One line per change of state, not one per check.
 const say = (text, warn = false) => { if (text !== said) { said = text; (warn ? console.warn : console.log)(`[discord] ${text}`); } };
@@ -97,6 +101,7 @@ async function launch() {
     if (!await novaUp()) { say('waiting for Nova before starting the bridge'); return again(10_000); }
     if (child) return;
   }
+  const before = readNum(PID_FILE);
   const found = await scan();
   if (child) return;
   if (found === null) { say('could not list processes; not starting the bridge', true); return again(60_000); }
@@ -104,7 +109,7 @@ async function launch() {
     const mine = readNum(PID_FILE);
     adopted = found.includes(mine) ? mine : 0;
     foreign = adopted ? 0 : found[0];
-    if (!adopted && mine) dropPid();
+    if (!adopted && mine) dropPid(mine);
     say(adopted ? `already running (PID ${adopted}, started by an earlier NewsMap); keeping it` : `already running (PID ${foreign}, not started by NewsMap); leaving it alone`);
     return again(30_000);
   }
@@ -113,6 +118,16 @@ async function launch() {
   if (why) { lastError = why; say(`not started: ${why}`, true); return again(60_000); }
   if (!await novaUp()) { say('waiting for Nova before starting the bridge'); return again(10_000); }
   if (child) return;
+  // Two NewsMaps starting at the same moment both got this far: the process list (about a second to read) held no
+  // bridge for either, and both started one. Only one can take discord.pid.starting, held from here until
+  // discord.pid is written; a copy that wrote discord.pid since the list was read is found by reading it once more,
+  // and the next look at the process list adopts its bridge.
+  try { if (!takeLock(START_LOCK, { staleMs: 120_000 })) return again(5_000); } catch { /* no lock to be had (data folder not writable): start it as before */ }
+  try { return startIt(before, again); } finally { dropLock(START_LOCK); }
+}
+function startIt(before, again) {
+  const now = readNum(PID_FILE);
+  if (now && now !== before && alive(now)) return again(5_000);
   let fd;
   try {
     // The bridge moves a large log aside when it starts; done here first, so the file opened below stays the log.
@@ -133,7 +148,7 @@ async function launch() {
   child = c; startedAt = new Date(began).toISOString();
   const ended = (text) => {
     if (child !== c) return;
-    child = null; dropPid();
+    child = null; dropPid(c.pid);
     // A bridge that keeps giving up at once (Discord refusing the token, say) is retried more and more slowly.
     fails = Date.now() - began < 60_000 ? fails + 1 : 0;
     const wait = Math.min(300, 15 * 2 ** Math.max(0, fails - 1));
@@ -144,7 +159,7 @@ async function launch() {
   c.once('error', (e) => ended(`cannot start ${program}: ${e.code || e.message}`));
   c.once('exit', (code) => ended(`the bridge stopped (${code})`));
   if (c.pid) {
-    try { fs.writeFileSync(PID_FILE, String(c.pid)); } catch { /* it still runs; only the hand-over to a later NewsMap is lost */ }
+    try { writeFileAtomicSync(PID_FILE, String(c.pid)); } catch { /* it still runs; only the hand-over to a later NewsMap is lost */ }
     lastError = '';
     say(`started (PID ${c.pid}), no window, log ${LOG_FILE}`);
   }
@@ -157,7 +172,7 @@ function stop() {
   if (!pid) return;
   if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 10_000 });
   else { try { process.kill(pid); } catch { /* already gone */ } }
-  dropPid();
+  dropPid(pid);
   // Ended this way the bridge cannot clear its own lock.
   if (readNum(LOCK) === pid) { try { fs.unlinkSync(LOCK); } catch { /* already gone */ } }
 }

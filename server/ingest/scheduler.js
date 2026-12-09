@@ -5,7 +5,7 @@ import { config, DATA_DIR } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS, feedSkips } from './fetchers.js';
-import { httpUrl, pLimit, hoursAgo, detachStrings } from '../util.js';
+import { httpUrl, pLimit, hoursAgo, detachStrings, updateJsonFile } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
 import { withPollDeadline } from './network.js';
 
@@ -19,7 +19,10 @@ const savedOff = readSettings().disabledSources;
 const disabled = new Set(Array.isArray(savedOff) ? savedOff : []);
 // Only the sources switched off by hand are saved. `disabled` also holds the ones given up on automatically, and
 // saving those made them permanent: after a restart nothing marks them as automatic, so the daily re-check never ran.
-const saveDisabled = () => fs.promises.writeFile(SETTINGS_FILE, JSON.stringify({ ...readSettings(), disabledSources: [...disabled].filter((id) => !store.sourceHealth.get(id)?.autoDisabled) }, null, 1)).catch((e) => console.warn(`[scheduler] cannot write settings.json: ${e.message}`));
+// Saved one at a time and atomically (updateJsonFile): two quick toggles used to write at once and could leave a
+// cut-off file, which reads back as {} and revived every source switched off by hand at the next restart. The list
+// is taken when the save's turn comes, so the last save always holds the latest state.
+const saveDisabled = () => updateJsonFile(SETTINGS_FILE, () => ({ disabledSources: [...disabled].filter((id) => !store.sourceHealth.get(id)?.autoDisabled) })).catch((e) => console.warn(`[scheduler] cannot write settings.json: ${e.message}`));
 let firstRunCutoff = hoursAgo(config.bootstrapHours);
 let started = false;
 const QUIET_AFTER = 300, QUIET_FACTOR = 8;

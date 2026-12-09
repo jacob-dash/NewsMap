@@ -2,6 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+// npm test runs from an empty temp folder (scripts/test.mjs): find undici next to this file, not in the cwd.
+const REPO = fileURLToPath(new URL('..', import.meta.url));
 
 // undici crashed the whole process (assert(!this.paused) in Parser.finish) when a Connection: close response's last
 // bytes arrived while the body stream was full. scripts/patch-undici.mjs fixes it on install. This hits that timing by
@@ -37,8 +41,8 @@ const srv = net.createServer((s) => s.once('data', () => {
 `;
 
 test('undici: a full body stream at connection close neither crashes nor truncates', () => {
-  assert.ok(fs.readFileSync('node_modules/undici/lib/dispatcher/client-h1.js', 'utf8').includes('newsmap: finish-while-paused'), 'run npm install (or node scripts/patch-undici.mjs)');
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8', timeout: 90_000 });
+  assert.ok(fs.readFileSync(new URL('../node_modules/undici/lib/dispatcher/client-h1.js', import.meta.url), 'utf8').includes('newsmap: finish-while-paused'), 'run npm install (or node scripts/patch-undici.mjs)');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', child], { cwd: REPO, encoding: 'utf8', timeout: 90_000 });
   assert.equal(r.status, 0, r.stderr.slice(0, 2000));
   assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').pop()), []);
 });

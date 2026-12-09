@@ -11,7 +11,6 @@ Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Sup
 while ($true) {
   $newsChild = $null
   $newsGateway = $null
-  $newsEdge = $null
   try {
     $newsConfig = (& $NodePath scripts/runtime-config.mjs | ConvertFrom-Json)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot load runtime configuration.' }
@@ -19,10 +18,8 @@ while ($true) {
       Start-Sleep -Seconds 10
       continue
     }
-    # Model calls go through the local OmniRoute gateway when .env sets OMNIROUTE_API_KEY; make sure it is up first.
-    if (Select-String -LiteralPath (Join-Path $newsRoot '.env') -Pattern '^\s*OMNIROUTE_API_KEY\s*=\s*\S' -Quiet -ErrorAction SilentlyContinue) {
-      try { & (Join-Path $PSScriptRoot 'start-omniroute.ps1') | Out-Null } catch { Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) OmniRoute start failed: $($_.Exception.Message)" }
-    }
+    # The OmniRoute gateway (the fallback behind Claude) is not started here: the server starts it when a fallback is
+    # near and stops it after 30 idle minutes (server/omniroute.js).
     $newsAnubis = Join-Path $newsRoot 'data/tools/anubis/v1.28.2/anubis-1.28.2-windows-amd64/bin/anubis.exe'
     if ($newsConfig.anubis -and !(Test-Path -LiteralPath $newsAnubis)) { throw 'Anubis is required but missing. Run scripts/install-anubis.ps1.' }
     # Every run writes new log files; keep the last 14 days and never more than the newest 40.
@@ -31,6 +28,14 @@ while ($true) {
     for ($i = 0; $i -lt $newsLogs.Count; $i++) { if ($i -ge 40 -or $newsLogs[$i].LastWriteTime -lt $newsCut) { Remove-Item -LiteralPath $newsLogs[$i].FullName -Force -ErrorAction SilentlyContinue } }
     # Use a new filename per run: legacy launchers/OneDrive can hold server.log open.
     $newsRun = "$(Get-Date -Format yyyyMMdd-HHmmss)-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    # The public port's proxy in front of Anubis (server/edge.js) runs inside the server process, which starts it once
+    # its own port listens. A separate node process for it cost about 60 MB.
+    if ($newsConfig.anubis) {
+      $env:EDGE_BIND = "127.0.0.1:$($newsConfig.publicPort)"
+      $env:EDGE_TARGET = "http://127.0.0.1:$($newsConfig.anubisPort)"
+    } else { Remove-Item Env:EDGE_BIND, Env:EDGE_TARGET -ErrorAction SilentlyContinue }
+    # Anubis's Go settings (set below) are for Anubis only, not for the server and what it starts.
+    Remove-Item Env:GOMEMLIMIT, Env:GOGC -ErrorAction SilentlyContinue
     $newsChild = Start-Process -FilePath $NodePath -ArgumentList 'server/index.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/server-$newsRun.log" -RedirectStandardError "data/server-$newsRun-error.log" -PassThru
     Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started server PID $($newsChild.Id)."
     if ($newsConfig.anubis) {
@@ -75,19 +80,19 @@ while ($true) {
       }
       $env:ED25519_PRIVATE_KEY_HEX_FILE = $newsKey
       $env:METRICS_BIND = '127.0.0.1:9090'
+      # Go's default lets an idle heap sit at twice what is live. Anubis keeps about 5 MB live; a soft 32 MiB limit
+      # and a tighter GC target keep it near that, and the limit is soft, so a burst of challenges still gets memory.
+      $env:GOMEMLIMIT = '32MiB'
+      $env:GOGC = '50'
       # Anubis reads a .env file from its working directory. Started in the project folder it loaded NewsMap's own
       # (session secret, API keys) into its environment, so it starts in its own folder instead.
       $newsGateway = Start-Process -FilePath $newsAnubis -WorkingDirectory (Split-Path -Parent $newsAnubis) -WindowStyle Hidden -RedirectStandardOutput (Join-Path $newsRoot "data/anubis-$newsRun.log") -RedirectStandardError (Join-Path $newsRoot "data/anubis-$newsRun-error.log") -PassThru
       Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started Anubis PID $($newsGateway.Id)."
-      $env:EDGE_BIND = "127.0.0.1:$($newsConfig.publicPort)"
-      $env:EDGE_TARGET = "http://127.0.0.1:$($newsConfig.anubisPort)"
-      $newsEdge = Start-Process -FilePath $NodePath -ArgumentList 'server/edge.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/edge-$newsRun.log" -RedirectStandardError "data/edge-$newsRun-error.log" -PassThru
-      Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started edge PID $($newsEdge.Id)."
-      while (!$newsChild.HasExited -and !$newsGateway.HasExited -and !$newsEdge.HasExited) { Start-Sleep -Seconds 2 }
+      while (!$newsChild.HasExited -and !$newsGateway.HasExited) { Start-Sleep -Seconds 2 }
     } else { $newsChild.WaitForExit() }
   } catch { Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Launch failed: $($_.Exception.Message)" }
   finally {
-    foreach ($newsManaged in @($newsEdge, $newsGateway, $newsChild)) {
+    foreach ($newsManaged in @($newsGateway, $newsChild)) {
       if ($null -ne $newsManaged) {
         if (!$newsManaged.HasExited) { Stop-Process -Id $newsManaged.Id -Force -ErrorAction SilentlyContinue }
         $newsManaged.Dispose()

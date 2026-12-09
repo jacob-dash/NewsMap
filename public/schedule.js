@@ -63,7 +63,7 @@
     finally { if (ticket === request) { loading = false; render(); } }
   }
   function close() { ++request; clearInterval(timer); modal.classList.add('hidden'); opener?.focus(); }
-  function open(e) { opener = e?.currentTarget || btn; modal.classList.remove('hidden'); card.focus(); load(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 60000); }
+  function open(e) { if (!window.NewsMap.authed()) return; opener = e?.currentTarget || btn; modal.classList.remove('hidden'); card.focus(); load(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 60000); }
   btn.addEventListener('click', open);
   // Also make the schedule accessible from the news map's own toolbar.
   const mapBtn = btn.cloneNode(true); mapBtn.id = 'mapScheduleBtn'; mapBtn.className = 'icon xs';

@@ -31,7 +31,9 @@
   const epLabel = (ep, total) => `Ep ${ep}${total ? `/${total}` : ''}`;
 
   // ---- Open / close ----
+  // The calendar is for signed-in visitors only: the mark does nothing for anyone else.
   function setOpen(on) {
+    if (on && !NM.authed()) return;
     state.open = on;
     root.classList.toggle('hidden', !on);
     document.body.classList.toggle('anime', on);
@@ -47,8 +49,10 @@
       setTimeout(() => NM.map.invalidateSize(), 50);
     }
   }
-  $('#brandBtn').onclick = (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) { location.href = '/admin'; return; } setOpen(true); };
-  $('#animeBack').onclick = (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) { location.href = '/admin'; return; } setOpen(false); };
+  // Shift-click: admin. (Ctrl-click anywhere, this mark included, is the status page: statusview.js.)
+  const modClick = (e) => { if (e.shiftKey) { location.href = '/admin'; return true; } return false; };
+  $('#brandBtn').onclick = (e) => { if (!modClick(e)) setOpen(true); };
+  $('#animeBack').onclick = (e) => { if (!modClick(e)) setOpen(false); };
   document.addEventListener('keydown', (e) => {
     if (!state.open) return;
     if (e.key === 'Escape') { if (document.querySelector('#notesModal:not(.hidden), #fwModal:not(.hidden)')) return; e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
@@ -487,6 +491,12 @@
   setInterval(() => { if (state.open && !document.hidden) { if (Date.now() - state.schedAt > 10 * 60_000) loadSchedule(); else render({ tick: true }); } }, 30_000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.open && Date.now() - state.schedAt > 2 * 60_000) loadSchedule(); });
 
-  if (location.hash === '#anime' || (ls.get('nm.mode') === 'anime' && !/^\/e\//.test(location.pathname))) setOpen(true);
+  // Reopen where the visitor left off, once /api/me says they are signed in; a signed-out visit drops the #anime link.
+  const wanted = location.hash === '#anime' || (ls.get('nm.mode') === 'anime' && !/^\/e\//.test(location.pathname));
+  if (wanted) NM.me().then((s) => { if (s.authed) setOpen(true); else if (location.hash === '#anime') history.replaceState(null, '', location.pathname); }).catch(() => {});
+  document.addEventListener('nm:auth', (e) => { if (!e.detail?.authed && state.open) setOpen(false); });
+  const brand = $('#brandBtn'), brandTitle = brand.title;
+  const syncBrand = () => { brand.title = NM.authed() ? brandTitle : 'NewsMap'; };
+  syncBrand(); NM.me().then(syncBrand, () => {}); document.addEventListener('nm:auth', syncBrand);
   NM.anime = { open: () => setOpen(true), close: () => setOpen(false) };
 })();

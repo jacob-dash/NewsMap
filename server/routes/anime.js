@@ -1,8 +1,8 @@
 // Anime routes: the AniList calendar, the connected account's list, and watch detection. No Claude tokens involved.
 import { config } from '../config.js';
-import { requireAuth, isAuthed } from '../auth.js';
+import { requireAuth, isAuthed, thisPc } from '../auth.js';
 import { rateLimit, allowAttempt } from '../security.js';
-import { getSchedule, getMedia, searchAnime, accountInfo, getLists, getSeason, getStats, saveEntry, removeEntry, disconnect as animeDisconnect, connectStart, connectCallback } from '../anime.js';
+import { getSchedule, getMedia, searchAnime, accountInfo, getLists, getSeason, getStats, saveEntry, removeEntry, markWatched, getWatching, getArtSources, disconnect as animeDisconnect, connectStart, connectCallback } from '../anime.js';
 import { nowPayload, skipCurrent, addCurrent, testTitle } from '../watch.js';
 
 export function animeRoutes(app) {
@@ -30,11 +30,18 @@ export function animeRoutes(app) {
     res.json({ ...s, ...(authed ? {} : { items: s.items.filter((i) => !i.adult), error: s.error ? 'unavailable' : null }), adult: authed && config.anime.adult, mfc: authed ? config.mfc.user : '', account: authed ? accountInfo() : { connected: false, configured: true, loginRequired: true }, now: new Date().toISOString() });
   });
   // A connected AniList account and screen/window titles are private, including all mutations.
-  app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now', '/api/anime/stats'], requireAuth);
-  app.use('/api/anime', rateLimit('anime', 90));
+  app.use(['/api/anime/me', '/api/anime/list', '/api/anime/entry', '/api/anime/disconnect', '/api/anime/now', '/api/anime/stats', '/api/anime/watching', '/api/anime/watched'], requireAuth);
+  // Programs on this PC (AnimeViewer, Nova) ask through here for every visitor of theirs; the AniList gate in anime.js
+  // already paces the real requests, so they are not held to one browser's budget.
+  const animeLimit = rateLimit('anime', 90);
+  app.use('/api/anime', (req, res, next) => (thisPc(req) ? next() : animeLimit(req, res, next)));
   app.get('/api/anime/media/:id', visitor, (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' }); getMedia(id).then((m) => (req.visitor && m?.adult ? res.status(404).json({ error: 'Not found' }) : res.json(m))).catch((e) => lookupErr(req, res, e)); });
-  app.get('/api/anime/search', visitor, (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); if (q.length < 2) return res.json({ results: [] }); searchAnime(q).then((results) => res.json({ results: noAdult(req, results) })).catch((e) => lookupErr(req, res, e)); });
+  app.get('/api/anime/search', visitor, (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); if (q.length < 2) return res.json({ results: [] }); const n = Math.min(20, Math.max(1, Number(req.query.n) || 12)); searchAnime(q).then((results) => res.json({ results: noAdult(req, results).slice(0, n) })).catch((e) => lookupErr(req, res, e)); });
   app.get('/api/anime/season', visitor, (req, res) => getSeason(String(req.query.season || '').toUpperCase(), Number(req.query.year)).then((items) => res.json({ items: noAdult(req, items) })).catch((e) => lookupErr(req, res, e)));
+  app.get('/api/anime/art', visitor, (req, res) => { const ids = String(req.query.ids || '').split(',').map(Number).filter((i) => Number.isInteger(i) && i > 0).slice(0, 50); if (!ids.length) return res.json({}); getArtSources(ids).then((a) => res.json(a)).catch((e) => lookupErr(req, res, e)); });
+  // AnimeViewer's Continue row and its player's "episode watched" (anime.js markWatched, shared with the watch detector).
+  app.get('/api/anime/watching', (req, res) => getWatching({ force: req.query.refresh === '1' }).then((w) => res.json(w)).catch((e) => animeErr(res, e)));
+  app.post('/api/anime/watched', (req, res) => markWatched(Number(req.body?.mediaId), req.body?.episode).then((r) => res.json(r)).catch((e) => animeErr(res, e)));
   app.get('/api/anime/stats', (_req, res) => getStats().then((s) => res.json(s)).catch((e) => animeErr(res, e)));
   app.get('/api/anime/me', (_req, res) => res.json(accountInfo()));
   app.get('/api/anime/list', (req, res) => getLists({ force: req.query.refresh === '1' }).then((l) => res.json(l)).catch((e) => animeErr(res, e)));

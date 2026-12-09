@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
-import { getLists, getMedia, saveEntry, searchAnime, accountInfo, getListVersion } from './anime.js';
+import { getLists, getMedia, markWatched, searchAnime, accountInfo, getListVersion } from './anime.js';
 import { mozLz4 } from './browserlinks.js';
 import { nativeHelper } from './helper.js';
 
@@ -244,12 +244,10 @@ async function commit(c, result) {
   const a = c.match.anime;
   c.done = true;
   try {
-    const total = a.episodes || 0, finished = total && c.episode >= total;
-    // Progress already there (AnimeViewer marks it itself at 85 %) still needs the finale to flip the show to
-    // Completed when it is not yet.
-    if (c.match.listed && c.episode <= (a.progress || 0) && !(finished && a.status !== 'COMPLETED' && a.status !== 'REPEATING')) { c.result = 'already'; return; }
-    const status = finished ? 'COMPLETED' : (!c.match.listed || ['PLANNING', 'PAUSED', 'DROPPED'].includes(a.status)) ? 'CURRENT' : undefined;
-    const saved = await saveEntry({ mediaId: a.id, progress: Math.max(c.episode, a.progress || 0), status });
+    // The same rule as AnimeViewer's player and the calendar (anime.js markWatched): an episode AnimeViewer already
+    // marked at 85 % comes back unchanged, with no second write to AniList.
+    const saved = await markWatched(a.id, c.episode);
+    if (!saved.changed) { c.result = 'already'; return; }
     c.result = result; c.saved = { progress: saved.progress, status: saved.status };
     console.log(`[watch] ${a.title}: episode ${c.episode} saved to AniList (${saved.status})`);
   } catch (e) { c.result = 'failed'; c.error = e.message; console.warn(`[watch] update failed: ${e.message}`); }

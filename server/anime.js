@@ -4,6 +4,12 @@
 //
 // One account: the app is personal, so the AniList token is kept server-side in data/anilist.json and the list is
 // shown to every browser that opens the map (connect, disconnect, progress and status changes all go through here).
+//
+// This module is the only AniList client on the PC. AnimeViewer (anime.spherein.space) and Nova used to open
+// data/anilist.json themselves and each ran their own queries, caches and rate-limit handling, so one watched episode
+// was written twice and each app's copy of the list went stale after another app's write. They now ask these routes as
+// this PC (Host localhost, see auth.js thisPc): one token holder, one request gate (gql below), one list cache that
+// every write updates in place, and one markWatched rule.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { writeFileAtomic } from './util.js';
@@ -33,9 +39,19 @@ const SCHEDULE_QUERY = `query ($page: Int, $from: Int, $to: Int) {
     airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) { id airingAt episode media { ${MEDIA_FIELDS} } }
   }
 }`;
+// The full card: related seasons and AniList's recommendations with their covers (NewsMap's popup and AnimeViewer's show page).
+const SMALL_FIELDS = 'id type format isAdult seasonYear averageScore title { romaji english } coverImage { medium large }';
 const MEDIA_QUERY = `query ($id: Int) { Media(id: $id, type: ANIME) { ${MEDIA_FIELDS}
-  relations { edges { relationType node { id title { romaji english } format } } } } }`;
-const SEARCH_QUERY = `query ($q: String, $adult: Boolean) { Page(page: 1, perPage: 12) { media(search: $q, type: ANIME, sort: SEARCH_MATCH, isAdult: $adult) { ${MEDIA_FIELDS} } } }`;
+  relations { edges { relationType node { ${SMALL_FIELDS} } } }
+  recommendations(sort: RATING_DESC, perPage: 14) { nodes { mediaRecommendation { ${SMALL_FIELDS} } } } } }`;
+// The account's Watching and Rewatching shows with full cards (descriptions, banners): AnimeViewer's Continue row.
+const WATCHING_QUERY = `query ($userId: Int) { MediaListCollection(userId: $userId, type: ANIME, status_in: [CURRENT, REPEATING]) {
+  lists { entries { id status progress updatedAt media { ${MEDIA_FIELDS} } } } } }`;
+// What AnimeViewer needs to find a wide picture for a show with no banner (it tries Kitsu and YouTube itself).
+const ART_QUERY = `query ($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids, type: ANIME) { id idMal bannerImage
+  trailer { id site } relations { edges { relationType node { type bannerImage } } } } } }`;
+// isAdult is left out when adult titles are allowed: AniList reads isAdult: null as true and returns adult titles only.
+const SEARCH_QUERY = (adult) => `query ($q: String) { Page(page: 1, perPage: 20) { media(search: $q, type: ANIME, sort: SEARCH_MATCH${adult ? '' : ', isAdult: false'}) { ${MEDIA_FIELDS} } } }`;
 const SEASON_QUERY = `query ($page: Int, $season: MediaSeason, $year: Int) { Page(page: $page, perPage: 50) { pageInfo { hasNextPage }
   media(season: $season, seasonYear: $year, type: ANIME, sort: POPULARITY_DESC, format_in: [TV, TV_SHORT, ONA, MOVIE, OVA, SPECIAL]) { ${MEDIA_FIELDS} } } }`;
 const STATS_QUERY = `query ($id: Int) { User(id: $id) { statistics { anime { count episodesWatched minutesWatched meanScore } } } }`;
@@ -44,8 +60,8 @@ const ACTIVITY_QUERY = `query ($id: Int, $page: Int) { Page(page: $page, perPage
 const VIEWER_QUERY = `query { Viewer { id name avatar { medium } siteUrl } }`;
 const LIST_QUERY = `query ($userId: Int) {
   MediaListCollection(userId: $userId, type: ANIME) {
-    lists { name status entries { id status progress score(format: POINT_10) updatedAt
-      media { id isAdult title { romaji english native } synonyms format episodes status siteUrl averageScore genres coverImage { large color } nextAiringEpisode { episode airingAt } } } }
+    lists { name status entries { id status progress score(format: POINT_10_DECIMAL) updatedAt
+      media { id isAdult title { romaji english native } synonyms format episodes status season seasonYear siteUrl averageScore genres bannerImage coverImage { large extraLarge color } nextAiringEpisode { episode airingAt } } } }
   }
 }`;
 const SAVE_MUTATION = `mutation ($mediaId: Int, $status: MediaListStatus, $progress: Int) {
@@ -69,12 +85,45 @@ export const animeEnabled = () => config.anime.enabled;
 export const animeConfigured = () => Boolean(config.anime.clientId && config.anime.clientSecret);
 
 // ---- GraphQL ----
-async function gql(query, variables = {}, token = null) {
+// Every AniList request on this PC goes through here. At most GQL_PARALLEL at a time; when AniList says the minute's
+// allowance is nearly used (X-RateLimit-Remaining) or answers 429, every caller waits until it resets instead of each
+// app finding out on its own. A 429 is retried once after the wait (AniList did not act on it, so a write is safe too).
+const GQL_PARALLEL = 4, GQL_LOW = 3;
+const gate = { active: 0, queue: [], pausedUntil: 0, calls: 0, limited: 0, remaining: null };
+export const _gate = gate; // tests
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function acquire() {
+  if (gate.active >= GQL_PARALLEL) await new Promise((r) => gate.queue.push(r));
+  else gate.active++;
+  for (let wait = gate.pausedUntil - Date.now(); wait > 0; wait = gate.pausedUntil - Date.now()) await sleep(Math.min(wait, 60_000));
+}
+function release() { const next = gate.queue.shift(); if (next) next(); else gate.active--; } // a waiter takes the slot over
+export let fetchImpl = (...a) => fetch(...a);
+export const _setFetch = (f) => { fetchImpl = f; }; // tests
+async function gql(query, variables = {}, token = null, retry = true) {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': config.userAgent };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const r = await fetch(API, { method: 'POST', headers, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(20_000) });
-  const j = await r.json().catch(() => ({}));
-  if (r.status === 429) throw new Error(`AniList rate limit (retry after ${r.headers.get('retry-after') || '?'} s)`);
+  await acquire();
+  let r, j;
+  try {
+    gate.calls++;
+    r = await fetchImpl(API, { method: 'POST', headers, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(20_000) });
+    j = await r.json().catch(() => ({}));
+    const left = Number(r.headers.get('x-ratelimit-remaining') ?? NaN), reset = Number(r.headers.get('x-ratelimit-reset') ?? NaN);
+    if (Number.isFinite(left)) gate.remaining = left;
+    if (r.status === 429) {
+      gate.limited++;
+      const after = Math.min(120, Math.max(1, Number(r.headers.get('retry-after')) || 60));
+      gate.pausedUntil = Math.max(gate.pausedUntil, Date.now() + after * 1000);
+      console.warn(`[anime] AniList rate limit: every AniList request waits ${after} s`);
+    } else if (Number.isFinite(left) && left <= GQL_LOW && Number.isFinite(reset) && reset * 1000 > Date.now()) {
+      gate.pausedUntil = Math.max(gate.pausedUntil, Math.min(reset * 1000, Date.now() + 60_000));
+    }
+  } finally { release(); }
+  if (r.status === 429) {
+    if (retry) return gql(query, variables, token, false);
+    throw Object.assign(new Error('AniList rate limit'), { status: 429 });
+  }
   if (!r.ok || j.errors?.length) {
     const msg = j.errors?.map((e) => e.message).join('; ') || `HTTP ${r.status}`;
     const err = new Error(msg); err.status = r.status; throw err;
@@ -108,8 +157,19 @@ export function shapeMedia(m, { full = false } = {}) {
     next: m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, at: m.nextAiringEpisode.airingAt } : null,
     relations: full ? (m.relations?.edges || []).filter((e) => ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'ALTERNATIVE'].includes(e.relationType) && e.node?.format !== 'MANGA' && e.node?.format !== 'NOVEL' && e.node?.format !== 'ONE_SHOT')
       .map((e) => ({ kind: e.relationType.toLowerCase().replace('_', ' '), id: e.node.id, title: e.node.title?.english || e.node.title?.romaji || '' })) : undefined,
+    ...(full ? { related: relatedOf(m), recommended: recommendedOf(m) } : {}),
   };
 }
+// Small cards for the show page's "Related" and "Recommended" rows (anime only, with covers).
+const RELATION_ORDER = ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF', 'ALTERNATIVE', 'SUMMARY', 'OTHER'];
+const smallCard = (n, kind = '') => ({ id: n.id, title: n.title?.english || n.title?.romaji || '', format: n.format || '', season: n.seasonYear ? String(n.seasonYear) : '',
+  score: n.averageScore || null, adult: Boolean(n.isAdult), cover: httpsUrl(n.coverImage?.medium), coverLarge: httpsUrl(n.coverImage?.large), kind });
+const order = (t) => { const i = RELATION_ORDER.indexOf(t); return i < 0 ? 99 : i; };
+function relatedOf(m) {
+  return (m.relations?.edges || []).filter((e) => e.node?.id && e.node.type === 'ANIME').sort((a, b) => order(a.relationType) - order(b.relationType))
+    .slice(0, 16).map((e) => smallCard(e.node, e.relationType.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())));
+}
+const recommendedOf = (m) => (m.recommendations?.nodes || []).map((n) => n.mediaRecommendation).filter((n) => n?.id).slice(0, 14).map((n) => smallCard(n));
 
 // ---- Weekly schedule ----
 // A day back (so "aired this morning" still shows) through eight days ahead. ~350 episodes a week in season, 50 a page.
@@ -141,14 +201,47 @@ export function getSchedule() {
   return { items, fetchedAt: schedule?.fetchedAt || null, error: lastError, stale: !schedule || Date.now() - Date.parse(schedule.fetchedAt) > 2 * config.anime.refreshHours * 3600_000 };
 }
 
+// Callers asking for the same thing at the same moment (the calendar, AnimeViewer and the watch detector often do)
+// share one AniList request.
+const inflight = new Map();
+function once(key, make) {
+  if (inflight.has(key)) return inflight.get(key);
+  const p = make().finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
 export async function getMedia(id) {
   const hit = mediaCache.get(id);
   if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.media;
-  const d = await gql(MEDIA_QUERY, { id });
-  const media = shapeMedia(d.Media, { full: true });
-  mediaCache.set(id, { at: Date.now(), media });
-  if (mediaCache.size > 500) mediaCache.delete(mediaCache.keys().next().value);
-  return media;
+  return once(`media:${id}`, async () => {
+    const d = await gql(MEDIA_QUERY, { id });
+    if (!d.Media) throw Object.assign(new Error('Not found'), { status: 404 });
+    const media = shapeMedia(d.Media, { full: true });
+    mediaCache.set(id, { at: Date.now(), media });
+    if (mediaCache.size > 500) mediaCache.delete(mediaCache.keys().next().value);
+    return media;
+  });
+}
+
+// Banner sources for shows without one (AnimeViewer's wide pictures): the banner, the MAL id (for Kitsu), the
+// YouTube trailer and the prequel's or parent's banner. Up to 50 ids in one request.
+const artCache = new Map(); // id -> { at, art }
+export async function getArtSources(ids) {
+  const want = [...new Set(ids)].filter((i) => Number.isInteger(i) && i > 0).slice(0, 50);
+  const now = Date.now(), out = {}, missing = [];
+  for (const id of want) { const hit = artCache.get(id); if (hit && now - hit.at < 6 * 3600_000) out[id] = hit.art; else missing.push(id); }
+  if (missing.length) {
+    const d = await once(`art:${missing.join(',')}`, () => gql(ART_QUERY, { ids: missing }));
+    for (const m of d.Page?.media || []) {
+      const prequel = (m.relations?.edges || []).find((e) => ['PREQUEL', 'PARENT'].includes(e.relationType) && e.node?.type === 'ANIME' && e.node.bannerImage);
+      const t = m.trailer?.site === 'youtube' && /^[\w-]{6,20}$/.test(m.trailer.id || '') ? m.trailer.id : '';
+      const art = { banner: httpsUrl(m.bannerImage), mal: m.idMal || null, youtube: t, prequelBanner: httpsUrl(prequel?.node.bannerImage) };
+      artCache.set(m.id, { at: now, art }); out[m.id] = art;
+    }
+    while (artCache.size > 2000) artCache.delete(artCache.keys().next().value);
+  }
+  return out;
 }
 
 // Title search across all of AniList (not just the week or the list), so a recommendation can be looked up and added.
@@ -156,11 +249,13 @@ export async function searchAnime(q) {
   const key = q.toLowerCase();
   const hit = searchCache.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.results;
-  const d = await gql(SEARCH_QUERY, { q, adult: config.anime.adult ? null : false });
-  const results = (d.Page?.media || []).filter((m) => !m.isAdult || config.anime.adult).map((m) => shapeMedia(m));
-  searchCache.set(key, { at: Date.now(), results });
-  if (searchCache.size > 200) searchCache.delete(searchCache.keys().next().value);
-  return results;
+  return once(`search:${key}`, async () => {
+    const d = await gql(SEARCH_QUERY(config.anime.adult), { q });
+    const results = (d.Page?.media || []).filter((m) => !m.isAdult || config.anime.adult).map((m) => shapeMedia(m));
+    searchCache.set(key, { at: Date.now(), results });
+    if (searchCache.size > 200) searchCache.delete(searchCache.keys().next().value);
+    return results;
+  });
 }
 
 // ---- A whole season (for planning the next one) ----
@@ -170,15 +265,17 @@ export async function getSeason(season, year) {
   if (!SEASONS.includes(season) || !Number.isInteger(year) || year < 1960 || year > new Date().getFullYear() + 3) throw Object.assign(new Error('bad season'), { status: 400 });
   const key = `${season}-${year}`, hit = seasonCache.get(key);
   if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.items;
-  const items = [];
-  for (let page = 1; page <= 3; page++) {
-    const d = await gql(SEASON_QUERY, { page, season, year });
-    for (const m of d.Page?.media || []) items.push(shapeMedia(m));
-    if (!d.Page?.pageInfo?.hasNextPage) break;
-  }
-  seasonCache.set(key, { at: Date.now(), items });
-  if (seasonCache.size > 12) seasonCache.delete(seasonCache.keys().next().value);
-  return items;
+  return once(`season:${key}`, async () => {
+    const items = [];
+    for (let page = 1; page <= 3; page++) {
+      const d = await gql(SEASON_QUERY, { page, season, year });
+      for (const m of d.Page?.media || []) items.push(shapeMedia(m));
+      if (!d.Page?.pageInfo?.hasNextPage) break;
+    }
+    seasonCache.set(key, { at: Date.now(), items });
+    if (seasonCache.size > 12) seasonCache.delete(seasonCache.keys().next().value);
+    return items;
+  });
 }
 
 // ---- Watch history and stats, from the account's own AniList activity (no local log needed) ----
@@ -234,13 +331,49 @@ const token = () => (account?.accessToken && !(account.expiresAt && Date.parse(a
 export async function getLists({ force = false } = {}) {
   const t = token(); if (!t) return { lists: [], connected: false };
   if (!force && listCache && Date.now() - listCache.at < 10 * 60_000) return { lists: listCache.lists, connected: true, at: listCache.at };
-  const d = await gql(LIST_QUERY, { userId: account.user.id }, t);
-  const lists = (d.MediaListCollection?.lists || []).map((l) => ({
-    name: l.name, status: l.status,
-    entries: (l.entries || []).filter((e) => e.media && (!e.media.isAdult || config.anime.adult)).map((e) => ({ ...shapeMedia(e.media), entryId: e.id, status: e.status, progress: e.progress || 0, score: e.score || 0, updatedAt: e.updatedAt || 0 })),
-  }));
-  listCache = { at: Date.now(), lists };
-  return { lists, connected: true, at: listCache.at };
+  return once('lists', async () => {
+    const d = await gql(LIST_QUERY, { userId: account.user.id }, t);
+    // score is the owner's own score (out of 10); avg is AniList's average (out of 100), which shapeMedia calls score.
+    const lists = (d.MediaListCollection?.lists || []).map((l) => ({
+      name: l.name, status: l.status,
+      entries: (l.entries || []).filter((e) => e.media && (!e.media.isAdult || config.anime.adult)).map((e) => {
+        const m = shapeMedia(e.media);
+        return { ...m, avg: m.score, entryId: e.id, status: e.status, progress: e.progress || 0, score: e.score || 0, updatedAt: e.updatedAt || 0 };
+      }),
+    }));
+    listCache = { at: Date.now(), lists };
+    return { lists, connected: true, at: listCache.at };
+  });
+}
+// The Watching and Rewatching shows with full cards, newest activity first.
+let watchingCache = null; // { at, version, data }
+export async function getWatching({ force = false } = {}) {
+  const t = token(); if (!t) return { connected: false, entries: [] };
+  if (!force && watchingCache && watchingCache.version === listVersion && Date.now() - watchingCache.at < 5 * 60_000) return watchingCache.data;
+  return once('watching', async () => {
+    const version = listVersion;
+    const d = await gql(WATCHING_QUERY, { userId: account.user.id }, t);
+    const entries = [];
+    for (const l of d.MediaListCollection?.lists || []) {
+      for (const e of l.entries || []) {
+        if (e.media && (!e.media.isAdult || config.anime.adult)) entries.push({ ...shapeMedia(e.media, { full: true }), entryId: e.id, status: e.status, progress: e.progress || 0, updatedAt: e.updatedAt || 0 });
+      }
+    }
+    entries.sort((a, b) => b.updatedAt - a.updatedAt);
+    const data = { connected: true, entries };
+    watchingCache = { at: Date.now(), version, data };
+    return data;
+  });
+}
+// After a write: the cached list takes the new progress at once (so the next caller, often another app marking the
+// same episode, sees it without a refetch). A status change moves the entry between lists, so the list is fetched again.
+function afterSave(mediaId, saved, statusChanged) {
+  listVersion++;
+  if (!listCache) return;
+  if (statusChanged) { listCache = null; return; }
+  let found = false;
+  for (const l of listCache.lists) for (const e of l.entries) if (e.id === mediaId) { found = true; e.progress = saved.progress ?? e.progress; e.updatedAt = Math.floor(Date.now() / 1000); }
+  if (!found) listCache = null;
 }
 export async function saveEntry({ mediaId, status, progress }) {
   const t = token(); if (!t) throw Object.assign(new Error('AniList is not connected'), { status: 401 });
@@ -250,8 +383,9 @@ export async function saveEntry({ mediaId, status, progress }) {
     if (!Number.isSafeInteger(progress) || progress < 0 || progress > 100000) throw Object.assign(new Error('Invalid episode progress'), { status: 400 });
     vars.progress = progress;
   }
+  const before = findEntry(mediaId);
   const d = await gql(SAVE_MUTATION, vars, t);
-  listCache = null; listVersion++;
+  afterSave(mediaId, d.SaveMediaListEntry || {}, !before || (d.SaveMediaListEntry?.status && d.SaveMediaListEntry.status !== before.status));
   return d.SaveMediaListEntry;
 }
 export async function removeEntry(entryId) {
@@ -260,7 +394,37 @@ export async function removeEntry(entryId) {
   listCache = null; listVersion++;
   return d.DeleteMediaListEntry;
 }
-export function disconnect() { account = null; listCache = null; fs.promises.unlink(TOKEN_FILE).catch(() => {}); }
+const findEntry = (mediaId) => { for (const l of listCache?.lists || []) for (const e of l.entries) if (e.id === mediaId && l.status) return e; return null; };
+
+// "This episode was watched", from any app: the watch detector (window titles), AnimeViewer's player (at 85 %) and
+// NewsMap's calendar all come here, so the rule is the same everywhere and the second report of an episode is a no-op:
+//   - progress only moves up, never down;
+//   - the last episode makes the show Completed (unless it already is, or is being rewatched);
+//   - a show not on the list, or Planning/Paused/Dropped, becomes Watching.
+// Reports for the same show run one after another, so two apps marking the same episode write to AniList once.
+const marking = new Map(); // mediaId -> promise
+export function markWatched(mediaId, episode) {
+  if (!Number.isInteger(mediaId) || mediaId <= 0) return Promise.reject(Object.assign(new Error('bad id'), { status: 400 }));
+  if (!Number.isSafeInteger(episode) || episode <= 0 || episode > 100000) return Promise.reject(Object.assign(new Error('Invalid episode'), { status: 400 }));
+  const run = (marking.get(mediaId) || Promise.resolve()).catch(() => {}).then(() => markOnce(mediaId, episode));
+  marking.set(mediaId, run);
+  run.finally(() => { if (marking.get(mediaId) === run) marking.delete(mediaId); }).catch(() => {});
+  return run;
+}
+async function markOnce(mediaId, episode) {
+  if (!token()) throw Object.assign(new Error('AniList is not connected'), { status: 409 });
+  await getLists();
+  const entry = findEntry(mediaId);
+  const total = entry?.episodes || (await getMedia(mediaId).catch(() => null))?.episodes || 0;
+  const finished = Boolean(total) && episode >= total;
+  if (entry && episode <= entry.progress && !(finished && entry.status !== 'COMPLETED' && entry.status !== 'REPEATING')) {
+    return { changed: false, progress: entry.progress, status: entry.status, listed: true };
+  }
+  const status = finished ? 'COMPLETED' : (!entry || ['PLANNING', 'PAUSED', 'DROPPED'].includes(entry.status)) ? 'CURRENT' : undefined;
+  const saved = await saveEntry({ mediaId, progress: Math.max(episode, entry?.progress || 0), status });
+  return { changed: true, progress: saved?.progress, status: saved?.status, listed: Boolean(entry) };
+}
+export function disconnect() { account = null; listCache = null; watchingCache = null; listVersion++; fs.promises.unlink(TOKEN_FILE).catch(() => {}); }
 
 // ---- OAuth2 (authorization code; AniList issues year-long tokens and no refresh is needed) ----
 const sign = (p) => `${p}.${crypto.createHmac('sha256', stateSecret).update(p).digest('base64url')}`;
@@ -301,7 +465,8 @@ export async function connectCallback(req, res) {
 
 export function animeStatus() {
   const s = getSchedule();
-  return { enabled: animeEnabled(), configured: animeConfigured(), episodes: s.items.length, fetchedAt: s.fetchedAt, error: lastError, account: accountInfo().user?.name || null, watch: watchStatus() };
+  return { enabled: animeEnabled(), configured: animeConfigured(), episodes: s.items.length, fetchedAt: s.fetchedAt, error: lastError, account: accountInfo().user?.name || null, watch: watchStatus(),
+    anilist: { requests: gate.calls, rateLimited: gate.limited, remaining: gate.remaining, waiting: gate.queue.length, pausedFor: Math.max(0, Math.round((gate.pausedUntil - Date.now()) / 1000)) } };
 }
 
 export function startAnime() {

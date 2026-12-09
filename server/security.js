@@ -64,7 +64,7 @@ const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ?
 // 'unsafe-inline' for styles.
 // The vault's address appears only in the policy of a signed-in page (and on the vault's own name): the header goes to
 // every visitor, and the public map has no reason to tell them a private library exists or where.
-const cspBase = (withVault) => "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (withVault && vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const cspBase = (withVault) => "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (withVault && vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; frame-src 'self' http://127.0.0.1:8777; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 const PAGE_STYLES = "; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'";
 const CSP = `${cspBase(false)}${PAGE_STYLES}`, CSP_SIGNED_IN = `${cspBase(true)}${PAGE_STYLES}`;
 const VAULT_CSP = `${cspBase(true)}; style-src 'self' 'unsafe-inline'`;
@@ -148,7 +148,9 @@ export function sameOrigin(req, res, next) {
   if (!ownHosts().has(String(req.headers.host || '').toLowerCase())) return res.status(403).json({ error: 'Unrecognized host' });
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
     if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && !ownOrigins.has(req.headers.origin))) return res.status(403).json({ error: 'Cross-site request refused' });
-    if (req.method !== 'DELETE' && !req.is('application/json')) return res.status(415).json({ error: 'JSON required' });
+    // The vault's Images upload is the one raw body (a picture); the vault proxy streams it (see vault.js UPLOAD).
+    const upload = req.method === 'POST' && /^(?:\/vault)?\/api\/images\/upload\/?$/.test(req.path) && req.is('image/*', 'application/octet-stream');
+    if (req.method !== 'DELETE' && !upload && !req.is('application/json')) return res.status(415).json({ error: 'JSON required' });
   }
   next();
 }

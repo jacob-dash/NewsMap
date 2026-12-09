@@ -23,7 +23,7 @@ const ENABLED = !/^(0|false|off|no)$/i.test(process.env.GEO_CHECK || '');
 const MAX_PER_DAY = Number(process.env.GEO_CHECK_MAX_PER_DAY) || 600;
 const MIN_SCORE = Number(process.env.GEO_CHECK_MIN_SCORE) || 75;
 const BATCH = 40, BATCHES_PER_TICK = 3, TICK_MS = 90_000;
-const MIN_BATCH = 12, MAX_WAIT_MS = 10 * 60_000;
+const MIN_BATCH = 12, MAX_WAIT_MS = 30 * 60_000;
 const SETTLE_MS = 60_000;       // let the gazetteer and geocoder go first
 const WINDOW_H = 48;            // events older than this are left alone (a day over budget is not made up later)
 

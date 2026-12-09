@@ -73,12 +73,16 @@ function listening(port) {
   });
 }
 
+// What one check calls, in one place so a test can stand in for the site and the process list.
+const deps = { healthy, listening, endHung, launch };
+export const _test = { deps, check: () => check() };
+
 async function check() {
   let next = CHECK_MS;
   try {
     const s = settings();
     if (!fs.existsSync(s.flag)) { state.running = false; missingSince = 0; return; }   // stopped on purpose
-    if (await healthy(s.port)) {
+    if (await deps.healthy(s.port)) {
       if (missingSince) console.log(`[anime-site] answering again after ${Math.round((Date.now() - missingSince) / 1000)} s`);
       state.running = true; missingSince = 0; return;
     }
@@ -86,14 +90,20 @@ async function check() {
     state.running = false;
     if (!missingSince) { missingSince = Date.now(); state.lastDown = new Date().toISOString(); }
     if (Date.now() - launchedAt < WAKE_MS) return;   // a copy we just started is still waking up
-    if (await listening(s.port)) {
+    if (await deps.listening(s.port)) {
       // Something holds the port but does not answer: give it time, then end it. (A second copy could not
       // start anyway: the site takes its port exclusively.)
       if (Date.now() - missingSince < HUNG_MS) return;
       console.warn(`[anime-site] holds its port but has not answered for ${Math.round((Date.now() - missingSince) / 1000)} s; ending it`);
-      await endHung(s.port);
+      if (!fs.existsSync(s.flag)) { missingSince = 0; return; }   // stopped meanwhile: Nova ends it herself
+      await deps.endHung(s.port);
     }
-    launch(s);
+    // The checks above take seconds (up to 5 s on /healthz, 30 s ending a hung copy). Nova's "stop" removes the note
+    // and then ends the site; when that happened meanwhile, starting it here would leave a copy nobody stops.
+    // Looked at again right before the start: her stop removes the note first and lists processes after, so a copy
+    // started while the note was still there is one her stop ends.
+    if (!fs.existsSync(s.flag)) { missingSince = 0; return; }
+    deps.launch(s);
   } catch (e) {
     state.lastError = e.message;
   } finally {

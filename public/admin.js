@@ -145,7 +145,7 @@
     const modelGroups = new Map();
     // Where each job goes right now (Claude within today's budget, else the gateway; see server/llm.js).
     const r = s.llm?.routes || {};
-    const roles = s.llm ? [['Screen, merge, translate', r.fast], ['Desk', r.desk], ['Desk / wide net', r.deskWide], ['Pin review', r.review || 'off (budget)'], ['Morning brief', r.brief]] : [['Screen', s.stage1Model], ['Desk / trusted', s.model], ['Desk / wide net', s.deskModelWide]];
+    const roles = s.llm ? [['Screen', r.fast], ['Merge, translate, locate', r.extra || r.fast], ['Desk', r.desk], ['Desk / wide net', r.deskWide], ['Pin review', r.review || 'off (budget)'], ['Morning brief', r.brief]] : [['Screen', s.stage1Model], ['Desk / trusted', s.model], ['Desk / wide net', s.deskModelWide]];
     for (const [role, model] of roles) {
       if (!modelGroups.has(model)) modelGroups.set(model, []);
       modelGroups.get(model).push(role);
@@ -193,7 +193,7 @@
         ${s.triage.mode !== 'claude' && !/no API key/.test(s.triage.reason || '') ? `<div class="ai-resume" style="margin-top:8px;color:var(--muted);font-size:12px"><button class="btn sm" type="button" id="aiResume" ${resuming ? 'disabled' : ''}>${resuming ? 'Retrying…' : 'Retry now'}</button>${resumeNote ? ` ${esc(resumeNote)}` : ''}</div>` : ''}
       </div>
       <div class="card"><h4>Models<span class="r">${stt.apiCalls} calls · ${stt.apiErrors} errors</span></h4><div class="row-list">${models}</div>
-        <div class="sys-note">${s.llm ? `Claude today <b>${usd(s.llm.spentToday)}</b> of ${usd(s.llm.caps.pipeline)} (brief up to ${usd(s.llm.caps.brief)}, review up to ${usd(s.llm.caps.review)}), priced at API rates${s.llm.claude.pausedUntil ? ` · Claude paused after an error: ${esc(s.llm.claude.lastError || '')}` : ''}. ` : ''}Configured in <code>.env</code>; restart to apply.</div></div>
+        <div class="sys-note">${s.llm ? `Claude today <b>${usd(s.llm.spentToday)}</b> of ${usd(s.llm.caps.pipeline)} (extras up to ${usd(s.llm.caps.extras)}, brief up to ${usd(s.llm.caps.brief)}, review up to ${usd(s.llm.caps.review)}), priced at API rates${s.llm.claude.pausedUntil ? ` · Claude paused after an error: ${esc(s.llm.claude.lastError || '')}` : ''}. ` : ''}Configured in <code>.env</code>; restart to apply.</div></div>
       ${tunnelCard(s.tunnel)}
       ${trafficCard(s.traffic)}
       ${happeningsCard(s.happenings)}

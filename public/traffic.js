@@ -11,7 +11,7 @@
   const SEA_LEGEND = ['cargo', 'tanker', 'passenger', 'military', 'fishing', 'other'];
   // Item layouts (compact arrays from the server)
   const IDX = { air: { age: 8, turn: 9 }, mil: { age: 10, turn: 11 }, sea: { age: 8 } };
-  const on = new Set((JSON.parse(ls.get('nm.traffic', 'null')) || KINDS).filter((k) => KINDS.includes(k)));
+  const on = new Set((JSON.parse(ls.get('nm.traffic', 'null')) || []).filter((k) => KINDS.includes(k)));
   const data = { air: [], mil: [], sea: [] };
   let status = null, pts = [], hover = null, fetchedAt = 0, trail = null;
 

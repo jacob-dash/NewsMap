@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, DATA_DIR } from './config.js';
+import { writeFileAtomic } from './util.js';
 import { store, searchArchive } from './store.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
@@ -38,12 +39,14 @@ import { startContext, contextStatus } from './context.js';
 import { startWallFeed, wallFeedStatus } from './wallfeed.js';
 import { startNova, novaStatus } from './nova.js';
 import { startAnimeSite, animeSiteStatus } from './animesite.js';
+import { startT3Pins, t3PinsStatus } from './t3pins.js';
 import { startDiscord, discordStatus } from './discord.js';
 import { startMuteKey } from './mutekey.js';
 import { startActivity } from './activity.js';
 import { startClipboard } from './clipboard.js';
 import { startTunnel, tunnelStatus } from './tunnel.js';
 import { startSites, sitesStatus } from './sites.js';
+import { startGatewayManager } from './omniroute.js';
 import { clipboardRoutes } from './routes/clipboard.js';
 import { clients, broadcast, openStream, pingAll } from './stream.js';
 
@@ -111,7 +114,7 @@ app.get('/api/me', me);
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
-app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { fs.promises.writeFile(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
+app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { writeFileAtomic(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
 animeRoutes(app);
 clipboardRoutes(app);
 
@@ -162,7 +165,7 @@ function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), t3Pins: t3PinsStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
   };
 }
@@ -206,6 +209,7 @@ app.use((err, _req, res, _next) => {
 });
 
 startTraffic();
+startGatewayManager();
 startElections();
 startHappenings();
 startAnime();
@@ -220,6 +224,7 @@ startContext();
 startWallFeed();
 startNova();
 startAnimeSite();
+startT3Pins();
 startSites();
 startDiscord();
 startMuteKey();
@@ -237,6 +242,12 @@ const server = app.listen(config.port, config.bindHost, () => {
   startScheduler();
   startTriage();
   startGeoCheck();
+  // With Anubis on, the supervisor (scripts/run-server.ps1) sets EDGE_BIND: the public port's small proxy in front of
+  // Anubis runs here instead of in its own node process. Without its public port the site is unreachable, so a failure
+  // ends this process and the supervisor starts everything again.
+  if (process.env.EDGE_BIND) {
+    import('./edge.js').then((m) => m.startEdge()).catch((e) => { console.error(`[edge] could not listen on ${process.env.EDGE_BIND}: ${e.code || e.message}`); process.exit(1); });
+  }
 });
 function hardenServer(listener) {
   listener.headersTimeout = 15_000;

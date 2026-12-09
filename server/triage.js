@@ -299,16 +299,33 @@ const MergeOutput = z.object({ same: z.array(z.number().int()) });
 const MERGE_SYSTEM = `You maintain the event list of a live world-news map. Each pair below is two event records that might describe the same incident. Reply with "same": the numbers of the pairs where both records are about one and the same incident; leave every other pair out. Same incident means: another outlet's report of it, a casualty or detail update, or a later development of that specific incident. Distinct incidents are not the same even when they share a place, war, election or day: a different city struck, a different race or seat won, a different crash. Nor is a pair where one record is broader than the other: a roundup, overview, tally or briefing covering several incidents ("midterms reshape Congress", "23 nationals killed in the conflict", "MoD claims strikes on several targets") versus one of the incidents it covers; a reaction, statement, investigation or retaliation versus the incident it responds to. The test: would one pin with one headline represent both records faithfully? Use the times, places, numbers and names; when in doubt, leave the pair out.`;
 const judged = new Map(); // "idA|idB" (sorted, so the pair keeps its key when the activity order flips) -> when it was judged (pairs are asked once)
 const pairKey = (p) => (p.a.id < p.b.id ? `${p.a.id}|${p.b.id}` : `${p.b.id}|${p.a.id}`);
+// Every call is a `claude -p` process, and a 5-minute check carried about 7 pairs (2026-12-08). New pairs now wait
+// until there are MERGE_MIN of them or the first has waited MERGE_MAX_WAIT_MS; a call still takes at most 60 pairs
+// (the answer is only the numbers of the matching pairs, far below its 1,000-token cap).
+const MERGE_MIN = 16, MERGE_MAX_WAIT_MS = 15 * 60_000;
+let mergePendingSince = 0;
 async function mergeCheck() {
   if (!llmAvailable() || Date.now() < backoffUntil) return;
   const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, 60);
-  if (!pairs.length) return;
+  if (!pairs.length) { mergePendingSince = 0; return; }
+  if (!mergePendingSince) mergePendingSince = Date.now();
+  if (pairs.length < MERGE_MIN && Date.now() - mergePendingSince < MERGE_MAX_WAIT_MS) return;
+  mergePendingSince = 0;
   const hhmm = (t) => String(t || '').slice(5, 16).replace('T', ' ');
-  const brief = (e) => ({ headline: e.headline, summary: (e.summary || '').slice(0, 160), category: e.category, place: [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || null, first: hhmm(e.firstSeen), last: hhmm(e.lastUpdate), sources: e.sourceCount, titles: e.sources.slice(-2).map((s) => String(s.title || '').slice(0, 140)) });
-  const input = pairs.map((p, i) => JSON.stringify({ pair: i, a: brief(p.a), b: brief(p.b) })).join('\n');
+  // Each event once (an event often sits in several pairs), then the pairs as two references: about half the input.
+  const ref = new Map();
+  for (const p of pairs) for (const e of [p.a, p.b]) if (!ref.has(e.id)) ref.set(e.id, { n: ref.size, e });
+  const line = ({ n, e }) => [`e${n}`, e.headline, (e.summary || '').slice(0, 160), e.category, [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-', `${hhmm(e.firstSeen)} to ${hhmm(e.lastUpdate)}`, `${e.sourceCount} src`, e.sources.slice(-2).map((x) => String(x.title || '').slice(0, 140)).join(' / ')].join(' | ');
+  const input = [
+    'Events (id | headline | summary | category | place | first to last seen | sources | latest titles):',
+    ...[...ref.values()].map(line),
+    '',
+    'Pairs (number: event event):',
+    ...pairs.map((p, i) => `${i}: e${ref.get(p.a.id).n} e${ref.get(p.b.id).n}`),
+  ].join('\n');
   try {
     store.stats.apiCalls++;
-    const out = await askModel({ stage: 'merge', tier: 'fast', items: pairs.length, system: MERGE_SYSTEM, maxTokens: 1000,
+    const out = await askModel({ stage: 'merge', tier: 'extra', items: pairs.length, system: MERGE_SYSTEM, maxTokens: 1000,
       prompt: `Current time (UTC): ${hhmm(new Date().toISOString())}\n\n${input}`, schema: MergeOutput });
     noteCall(out, pairs.length);
     const same = MergeOutput.safeParse(out.data);
@@ -371,7 +388,7 @@ async function locatePass() {
     const input = batch.map((e, i) => { const s = e.sources[0] || {}; return JSON.stringify({ i, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }); }).join('\n');
     try {
       store.stats.apiCalls++;
-      const out = await structured({ stage: 'locate', tier: 'fast', items: batch.length, system: LOCATE_SYSTEM, prompt: input, schema: LocateOutput, maxTokens: 4000 }, LocateItem);
+      const out = await structured({ stage: 'locate', tier: 'extra', items: batch.length, system: LOCATE_SYSTEM, prompt: input, schema: LocateOutput, maxTokens: 4000 }, LocateItem);
       const asked = new Set(batch.map((e, i) => i)); // one answer per event, and only about the events asked
       for (const r of out.items) {
         const e = asked.delete(r.i) ? store.events.get(batch[r.i].id) : null;
@@ -485,8 +502,9 @@ async function deskCall(batch, lane) {
   const prompt = `ACTIVE EVENTS (hours since start, relative to now):\n${active || '(none)'}\n\nINCOMING ITEMS (${batch.length}):\n${lines}`;
   try {
     store.stats.apiCalls++;
-    // Thinking stays on (adaptive, low effort) for the desk: clustering and geocoding are where it pays.
-    const out = await structured({ stage: lane === 'wide' ? 'desk-wide' : 'desk', tier: 'desk', lane, items: batch.length, system: SYSTEM, prompt, schema: Output, maxTokens: 16000, thinking: 'auto' }, Result);
+    // No thinking: measured 2026-12-08 on 30 real items, the no-thinking line cut output 31% (8.2k to 5.6k tokens) with
+    // the same keeps, events, duplicates and places; output is most of a desk call's price.
+    const out = await structured({ stage: lane === 'wide' ? 'desk-wide' : 'desk', tier: 'desk', lane, items: batch.length, system: SYSTEM, prompt, schema: Output, maxTokens: 16000, thinking: 'off' }, Result);
     if (out.refusal || !out.ok) { store.stats.lastError = out.issue; return null; }
     store.stats.lastError = null;
     // The titles the model reads are untrusted text, so its answer is held to what it was asked: an event ref is one

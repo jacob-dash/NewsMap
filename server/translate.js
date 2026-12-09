@@ -1,6 +1,6 @@
 // English translation for the non-English text that reaches the screen. The desk already writes event headlines and
 // summaries in English; what is left is raw outlet titles in the source list, keyword-mode headlines, and the names
-// of concerts and club nights. Those go to the fast tier (llm.js) in batches (up to 100 strings, every 90 s), each string
+// of concerts and club nights. Those go to the fast tier (llm.js) in batches (up to 100 strings, every 6 minutes), each string
 // once: results are cached on disk (data/translations.json), so a restart or a happenings refresh costs nothing.
 // A full day is a few thousand short strings, a few cents.
 import fs from 'node:fs';
@@ -55,10 +55,14 @@ export function translate(text, lang, cb) {
   const waiting = queue.get(t);
   if (waiting) { waiting.push(cb); return; }
   queue.set(t, [cb]);
-  if (queue.size >= BATCH) run(); else if (!timer) timer = setTimeout(run, 90_000);
+  if (queue.size >= BATCH) run(); else if (!timer) timer = setTimeout(run, WAIT_MS);
 }
 
 const BATCH = 100;
+// How long the first string of a batch waits for others. Every call is a `claude -p` process: at 3 minutes a call
+// carried 12 strings on average (2026-12-08), at 6 about twice that, still far below BATCH (100 strings of at most 400
+// characters, a few thousand output tokens; a cut-off answer is not cached and is asked again).
+const WAIT_MS = Math.max(10_000, Number(process.env.TRANSLATE_WAIT_SECONDS) * 1000 || 360_000);
 // At most this many calls an hour (BATCH strings each). A flood of look-alike titles attached to one event used to
 // queue a translation each and run call after call with no ceiling.
 const MAX_CALLS_PER_HOUR = Math.max(1, Number(process.env.TRANSLATE_CALLS_PER_HOUR) || 40);
@@ -79,7 +83,7 @@ async function run() {
   const entries = [...queue.entries()].slice(0, BATCH);
   for (const [k] of entries) queue.delete(k);
   try {
-    const res = await askModel({ stage: 'translate', tier: 'fast', items: entries.length, system: SYSTEM, schema: Output, maxTokens: 8000,
+    const res = await askModel({ stage: 'translate', tier: 'extra', items: entries.length, system: SYSTEM, schema: Output, maxTokens: 8000,
       prompt: entries.map(([text], i) => `${i} | ${text.replace(/\s+/g, ' ')}`).join('\n') });
     const parsed = Output.safeParse(res.data);
     if (!parsed.success) throw new Error(`unreadable answer from ${res.model}`);

@@ -18,11 +18,11 @@
   };
   // key: [label, colour, on by default, panel, hover text]
   const LAYERS = {
-    fires: ['Fires', '#e8662f', true, 'hazard', 'Satellite fire detections of the last 24 hours (NASA FIRMS), grouped by area, and named wildfires'],
-    storms: ['Storms', '#7aa7d9', true, 'hazard', 'Tropical cyclones with the track so far (NASA EONET)'],
-    volcanoes: ['Volcanoes', '#c9764f', true, 'hazard', 'Volcanoes erupting now (NASA EONET)'],
-    launches: ['Launches', '#a48fd6', true, 'context', 'Rocket launches, two days back and ten ahead (Launch Library 2)'],
-    gps: ['GPS interference', '#d6b74e', true, 'context', 'Regions where aircraft are reporting degraded GPS right now. It shows where, not who.'],
+    fires: ['Fires', '#e8662f', false, 'hazard', 'Satellite fire detections of the last 24 hours (NASA FIRMS), grouped by area, and named wildfires'],
+    storms: ['Storms', '#7aa7d9', false, 'hazard', 'Tropical cyclones with the track so far (NASA EONET)'],
+    volcanoes: ['Volcanoes', '#c9764f', false, 'hazard', 'Volcanoes erupting now (NASA EONET)'],
+    launches: ['Launches', '#a48fd6', false, 'context', 'Rocket launches, two days back and ten ahead (Launch Library 2)'],
+    gps: ['GPS interference', '#d6b74e', false, 'context', 'Regions where aircraft are reporting degraded GPS right now. It shows where, not who.'],
     chokepoints: ['Chokepoints', '#5fa8a0', false, 'context', 'Shipping chokepoints with the ships there now (IMF PortWatch and live AIS)'],
     cables: ['Sea cables', '#5b9bb5', false, 'context', 'Submarine communication cables (TeleGeography)'],
     bases: ['Military sites', '#9aa57a', false, 'context', 'Mapped military sites (OpenStreetMap). Larger ones first; zoom in for more.'],

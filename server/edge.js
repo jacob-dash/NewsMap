@@ -105,8 +105,10 @@ export function createEdge({ target, backend, trusted }) {
   return server;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const bind = process.env.EDGE_BIND || '127.0.0.1:3000', target = process.env.EDGE_TARGET || 'http://127.0.0.1:3002';
+// Listens on EDGE_BIND and hands requests to EDGE_TARGET. The server (server/index.js) calls this itself when the
+// supervisor sets EDGE_BIND: a separate node process for these few lines cost about 60 MB. Resolves with the listener;
+// rejects when the port cannot be taken.
+export async function startEdge({ bind = process.env.EDGE_BIND || '127.0.0.1:3000', target = process.env.EDGE_TARGET || 'http://127.0.0.1:3002' } = {}) {
   const i = bind.lastIndexOf(':'), host = bind.slice(0, i), port = Number(bind.slice(i + 1));
   // NewsMap's own port and admin ids from .env, for 4. above.
   const { config } = await import('./config.js'), { identity } = await import('./sphere-auth.js');
@@ -118,5 +120,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     const p = identity(req.headers['x-sphere-auth'], null, { expectHost: h });
     return Boolean(p && config.adminGithubIds.includes(String(p.sub)));
   };
-  createEdge({ target, backend, trusted }).listen(port, host, () => console.log(`[edge] http://${bind} -> ${target} (signed-in admins -> ${backend})`));
+  const edge = createEdge({ target, backend, trusted });
+  await new Promise((resolve, reject) => { edge.once('error', reject); edge.listen(port, host, () => { edge.off('error', reject); resolve(); }); });
+  console.log(`[edge] http://${bind} -> ${target} (signed-in admins -> ${backend})`);
+  return edge;
 }
+
+// Still runnable on its own: EDGE_BIND=... EDGE_TARGET=... node server/edge.js
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) await startEdge();

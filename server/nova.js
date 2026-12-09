@@ -11,8 +11,11 @@ import { spawn, execFile } from 'node:child_process';
 import dotenv from 'dotenv';
 import { config, DATA_DIR, ROOT } from './config.js';
 import { logDir } from './log.js';
+import { writeFileAtomicSync } from './util.js';
+import { takeLock, dropLock, alive } from './pidlock.js';
 
 const PID_FILE = path.join(DATA_DIR, 'nova.pid');
+const START_LOCK = `${PID_FILE}.starting`; // held by the NewsMap that is starting her, for those few moments
 const KEEP_DAYS = Math.max(1, Number(process.env.LOG_DAYS) || 7);
 // child: the copy this process started. adopted: a copy an earlier NewsMap started (data/nova.pid) that is still up.
 let child = null, adopted = 0, polls = 0, noted = false, lastError = '', startedAt = null, logFile = '', where = null;
@@ -37,9 +40,10 @@ const isPython = (pid) => new Promise((resolve) => {
   if (process.platform !== 'win32') { try { process.kill(pid, 0); resolve(true); } catch { resolve(false); } return; }
   execFile('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10_000 }, (e, out) => resolve(!e && /^"pythonw?\.exe"/i.test(String(out).trim())));
 });
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const readPid = () => { try { const n = Number(fs.readFileSync(PID_FILE, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; } };
-const dropPid = () => { try { fs.unlinkSync(PID_FILE); } catch { /* already gone */ } };
+// Only while the file still names that copy: a second NewsMap's copy of her that gave up at once (her port was taken)
+// used to remove the file of the copy that is running, and stop-nova.ps1 then found nothing to stop.
+const dropPid = (pid) => { if (pid && readPid() === pid) { try { fs.unlinkSync(PID_FILE); } catch { /* already gone */ } } };
 
 function openLog() {
   fs.mkdirSync(logDir, { recursive: true });
@@ -71,7 +75,7 @@ async function launch() {
   const ours = quick || (pid && await isPython(pid)) ? pid : 0;
   if (ours || await listening()) {
     if (ours !== adopted || !noted) { adopted = ours; noted = true; console.log(ours ? `[nova] already running (PID ${ours}, started by an earlier NewsMap); keeping it` : '[nova] already running (not started by NewsMap); leaving it alone'); }
-    if (!ours && pid) dropPid();
+    if (!ours && pid) dropPid(pid);
     return again(15_000);
   }
   adopted = 0; noted = false;
@@ -82,6 +86,16 @@ async function launch() {
   const problem = !fs.existsSync(path.join(config.nova.dir, 'app', 'server.py')) ? 'NOVA_DIR has no app/server.py'
     : path.isAbsolute(python) && !fs.existsSync(python) ? `${python} is missing; run Nova's run.bat once to install her` : '';
   if (problem) { if (problem !== lastError) console.warn(`[nova] ${problem}`); lastError = problem; return again(60_000); }
+  // Two NewsMaps starting at the same moment (a restart whose old copy is still going, one run by hand beside the
+  // task) both got this far: neither saw a nova.pid or her port, and both started her. Only one can take
+  // nova.pid.starting, held from here until nova.pid is written; the other looks again shortly and adopts her.
+  // A copy that wrote nova.pid between the look above and this lock is found by reading the file once more.
+  try { if (!takeLock(START_LOCK, { staleMs: 120_000 })) return again(5_000); } catch { /* no lock to be had (data folder not writable): start her as before */ }
+  try { return startHer(pid, python, again); } finally { dropLock(START_LOCK); }
+}
+function startHer(seen, python, again) {
+  const now = readPid();
+  if (now && now !== seen && alive(now)) return again(1_000);
   let fd;
   try { fd = openLog(); } catch (e) { lastError = `cannot open the log: ${e.message}`; console.warn(`[nova] ${lastError}`); return again(60_000); }
   // windowsHide gives her a console of her own that is never shown, so she needs no window and is not tied to
@@ -92,10 +106,10 @@ async function launch() {
   c.unref();
   fs.closeSync(fd);
   child = c; startedAt = new Date().toISOString(); lastError = '';
-  c.once('error', (e) => { lastError = `cannot start ${python}: ${e.code || e.message}`; console.warn(`[nova] ${lastError}`); if (child === c) { child = null; dropPid(); again(60_000); } });
-  c.once('exit', (code) => { if (child === c) { child = null; dropPid(); lastError = `Nova exited (${code})`; console.warn(`[nova] ${lastError}; see ${logFile}`); again(15_000); } });
+  c.once('error', (e) => { lastError = `cannot start ${python}: ${e.code || e.message}`; console.warn(`[nova] ${lastError}`); if (child === c) { child = null; dropPid(c.pid); again(60_000); } });
+  c.once('exit', (code) => { if (child === c) { child = null; dropPid(c.pid); lastError = `Nova exited (${code})`; console.warn(`[nova] ${lastError}; see ${logFile}`); again(15_000); } });
   if (c.pid) {
-    try { fs.writeFileSync(PID_FILE, String(c.pid)); } catch { /* she still runs; only the hand-over to a later NewsMap is lost */ }
+    try { writeFileAtomicSync(PID_FILE, String(c.pid)); } catch { /* she still runs; only the hand-over to a later NewsMap is lost */ }
     console.log(`[nova] started (PID ${c.pid}) on ${where.host}:${where.port}, log ${logFile}`);
   }
 }

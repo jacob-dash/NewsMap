@@ -7,10 +7,34 @@ export const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('h
 // cut-off file (which every loader reads as "nothing saved yet": the ship classes, the usage ledger, the figures...).
 let tmpSeq = 0;
 const tmpOf = (file) => `${file}.${process.pid}.${++tmpSeq}.tmp`;
+// On Windows a rename over a file another program has open just then (a virus scanner, a backup, a reader) fails with
+// EPERM, EBUSY or EACCES; it goes through a moment later, so it is tried a few more times (about 0.6 s in all).
+async function renameOver(tmp, file) {
+  for (let i = 0; ; i++) {
+    try { return await fs.promises.rename(tmp, file); }
+    catch (e) { if (i >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; await sleep(20 * 2 ** i); }
+  }
+}
 export async function writeFileAtomic(file, data) {
   const tmp = tmpOf(file);
-  try { await fs.promises.writeFile(tmp, data); await fs.promises.rename(tmp, file); }
+  try { await fs.promises.writeFile(tmp, data); await renameOver(tmp, file); }
   catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
+}
+// Changes a JSON settings file: reads what is there, lays the keys `change(current)` returns over it and saves it
+// atomically. Changes to one file run one at a time, each reading the file inside its turn, so two that arrive
+// together cannot write over each other or leave a cut-off file. A file that is missing or not JSON counts as {}.
+const jsonTurns = new Map();
+export function updateJsonFile(file, change) {
+  const task = (jsonTurns.get(file) || Promise.resolve()).then(async () => {
+    let current = {};
+    try { current = JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
+    if (!current || typeof current !== 'object' || Array.isArray(current)) current = {};
+    const next = { ...current, ...change(current) };
+    await writeFileAtomic(file, JSON.stringify(next, null, 1));
+    return next;
+  });
+  jsonTurns.set(file, task.catch(() => {}));
+  return task;
 }
 export function writeFileAtomicSync(file, data) {
   const tmp = tmpOf(file);

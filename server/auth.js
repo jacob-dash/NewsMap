@@ -52,8 +52,10 @@ const RELAYED = new Set(['cdn-loop', 'true-client-ip', 'x-forwarded-for', 'x-for
 // that fakes the mark only makes itself a visitor.
 export const viaCluster = (req) => Boolean(config.cluster.port && req.socket?.localPort === config.cluster.port) || req.headers?.['x-newsmap-via'] !== undefined;
 // The cluster's own callers (cluster-key.js): the key, sent straight to the cluster node port with a loopback Host,
-// counts for the AniList routes and for reading /api/status, nothing else.
-const CLUSTER_MAY = (req) => { const p = String(req.originalUrl || req.url || '').split('?')[0]; if (/\.\.|%|\\/.test(p)) return false; return p.startsWith('/api/anime/') || ((req.method === 'GET' || req.method === 'HEAD') && p === '/api/status'); };
+// counts for the AniList routes and for reading what the gateway's API serves (status, events, archive, brief),
+// nothing else.
+const CLUSTER_READS = /^\/api\/(status|events|events\/[^/]+|archive|digest)$/;
+const CLUSTER_MAY = (req) => { const p = String(req.originalUrl || req.url || '').split('?')[0]; if (/\.\.|%|\\/.test(p)) return false; return p.startsWith('/api/anime/') || ((req.method === 'GET' || req.method === 'HEAD') && CLUSTER_READS.test(p)); };
 export function clusterOwner(req) {
   if (!config.cluster.port || req.socket?.localPort !== config.cluster.port || req.headers?.['x-newsmap-via'] !== undefined) return false;
   if (!LOOPBACK_IP.test(String(req.socket?.remoteAddress || ''))) return false;

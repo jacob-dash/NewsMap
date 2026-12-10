@@ -4,9 +4,10 @@
 // (config.cluster), where nothing is this PC, and the two callers that need more than a visitor gets (the anime site
 // for the AniList routes, the gateway's API connectors for /api/status) send this key:
 //   - as "X-NewsMap-Cluster: <key>", straight to the cluster node port (never through the edge, which drops the header);
-//   - good for /api/anime/* and GET /api/status only (auth.js clusterOwner). Not notes, clipboard, desktop or the vault.
+//   - good for /api/anime/* and for reading the status, events, archive and brief (auth.js clusterOwner). Not notes,
+//     clipboard, desktop, admin or the vault.
 // The key is data/cluster.key (made at startup, readable by this Windows account only); the pods get it as the secret
-// newsmap-cluster (sphere-server/k8s/scripts/sync-newsmap-cluster-key.ps1). Deleting the file revokes it at once.
+// newsmap-cluster (sphere-server/k8s/scripts/sync-newsmap-cluster-key.sh). Deleting the file revokes it at once.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

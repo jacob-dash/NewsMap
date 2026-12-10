@@ -15,3 +15,6 @@ data/*
 !data/officials.json
 !data/regional_feeds.json
 !data/rss-directory.json
+
+# Anubis for Linux (deploy/linux/install-anubis.sh)
+/tools/

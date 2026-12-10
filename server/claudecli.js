@@ -6,12 +6,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
+import { fileURLToPath } from 'node:url';
 
 export class ClaudeCliError extends Error {}
 
 // The names NewsMap's own .env sets: its session secret and API keys are no business of a child process.
+// Under systemd there is no .env (the unit's EnvironmentFile, root-only, fills the environment instead), so every
+// name the documented examples know (.env.example, deploy/linux/newsmap.env.example, commented-out ones too) counts
+// as NewsMap's own as well.
+const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+export function exampleKeys(text) {
+  return [...String(text).matchAll(/^[ \t]*#?[ \t]*([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]);
+}
 function ownEnvKeys() {
-  try { return new Set(Object.keys(dotenv.parse(fs.readFileSync(path.join(process.cwd(), '.env')))).map((k) => k.toUpperCase())); } catch { return new Set(); }
+  const keys = new Set();
+  try { for (const k of Object.keys(dotenv.parse(fs.readFileSync(path.join(process.cwd(), '.env'))))) keys.add(k.toUpperCase()); } catch { /* no .env */ }
+  for (const f of [path.join(REPO, '.env.example'), path.join(REPO, 'deploy', 'linux', 'newsmap.env.example')]) {
+    try { for (const k of exampleKeys(fs.readFileSync(f, 'utf8'))) keys.add(k); } catch { /* not shipped */ }
+  }
+  return keys;
 }
 // The CLI caches the whole prompt, the one-off part included, as 1-hour entries (2x the input price) and reads it back
 // at a tenth. NewsMap's prompts are mostly one-off (a batch of headlines) behind a short fixed part, so a plain read of

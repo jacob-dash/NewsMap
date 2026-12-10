@@ -10,6 +10,8 @@ import { config } from './config.js';
 import { collectBrowserLinks } from './browserlinks.js';
 
 const PREFIX = '/vault';
+// The Host the engine is asked with: its own address (127.0.0.1:8765 unless VAULT_ENGINE_URL says otherwise).
+const engineHostHeader = () => `${config.vault.engineHost.includes(':') ? `[${config.vault.engineHost}]` : config.vault.engineHost}:${config.vault.port}`;
 const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
 // The Images page's upload: one picture as the raw request body (not JSON), passed through as it is.
 export const UPLOAD = /^\/api\/images\/upload\/?$/;
@@ -17,7 +19,7 @@ const UPLOAD_MAX = 64 * 1024 * 1024;
 let child = null, lastError = '', startedAt = null;
 
 const listening = () => new Promise((resolve) => {
-  const s = net.connect({ host: '127.0.0.1', port: config.vault.port });
+  const s = net.connect({ host: config.vault.engineHost, port: config.vault.port });
   s.setTimeout(1500);
   s.once('connect', () => { s.destroy(); resolve(true); });
   s.once('timeout', () => { s.destroy(); resolve(false); });
@@ -46,11 +48,14 @@ async function launch() {
 }
 
 export function startVault() {
-  if (!config.vault.dir) return;
+  if (!config.vault.keepalive) {
+    if (config.vault.enabled) console.log(`[vault] engine not started here (${config.vault.dir ? 'VAULT_KEEPALIVE=false' : 'no VAULT_DIR'}); using http://${engineHostHeader()}`);
+    return;
+  }
   process.once('exit', () => { const c = child; child = null; c?.kill(); });
   launch();
 }
-export const vaultStatus = () => ({ enabled: Boolean(config.vault.dir), managed: Boolean(child), startedAt, lastError });
+export const vaultStatus = () => ({ enabled: config.vault.enabled, keepalive: config.vault.keepalive, engine: `http://${engineHostHeader()}`, managed: Boolean(child), startedAt, lastError });
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const notice = (res, status, text) => res.status(status).set('Cache-Control', 'no-store').type('html')
@@ -66,7 +71,7 @@ export const proxyVault = (req, res, opts) => proxyVaultAt(req, res, PREFIX, typ
 // can't hold the idle lock off.
 export function proxyVaultAt(req, res, prefix, { autoWake = false, guest = false } = {}) {
   if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
-  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1', ...(guest ? { 'x-vault-guest': '1' } : {}) };
+  const headers = { host: engineHostHeader(), 'x-doujinvault': '1', ...(guest ? { 'x-vault-guest': '1' } : {}) };
   for (const h of ['range', 'if-range']) if (req.headers[h]) headers[h] = req.headers[h];
   let body = null;
   const raw = req.method === 'POST' && UPLOAD.test(req.path);
@@ -80,7 +85,7 @@ export function proxyVaultAt(req, res, prefix, { autoWake = false, guest = false
     headers['content-type'] = 'application/json';
     headers['content-length'] = body.length;
   }
-  const up = http.request({ host: '127.0.0.1', port: config.vault.port, method: req.method, path: req.url, headers, timeout: 30_000 }, (r) => {
+  const up = http.request({ host: config.vault.engineHost, port: config.vault.port, method: req.method, path: req.url, headers, timeout: 30_000 }, (r) => {
     const type = String(r.headers['content-type'] || '');
     if (type.startsWith('text/html')) {
       // The page shell: point its absolute paths at the prefix and tell its script where it lives.
@@ -124,9 +129,9 @@ export function proxyVaultAt(req, res, prefix, { autoWake = false, guest = false
 // ---- the plus button: what is open in the browsers on this PC now that the vault does not have yet ----
 const engine = (method, pathname, body, extra = {}) => new Promise((resolve, reject) => {
   const data = body ? Buffer.from(JSON.stringify(body)) : null;
-  const headers = { host: `127.0.0.1:${config.vault.port}`, 'x-doujinvault': '1', ...extra };
+  const headers = { host: engineHostHeader(), 'x-doujinvault': '1', ...extra };
   if (data) { headers['content-type'] = 'application/json'; headers['content-length'] = data.length; }
-  const req = http.request({ host: '127.0.0.1', port: config.vault.port, method, path: pathname, headers, timeout: 20_000 }, (r) => {
+  const req = http.request({ host: config.vault.engineHost, port: config.vault.port, method, path: pathname, headers, timeout: 20_000 }, (r) => {
     const parts = []; r.on('data', (c) => parts.push(c));
     r.on('end', () => { try { const j = JSON.parse(Buffer.concat(parts).toString('utf8')); if (r.statusCode === 200) resolve(j); else reject(Object.assign(new Error(j.error || `vault answered ${r.statusCode}`), { status: r.statusCode, locked: r.statusCode === 423 && Boolean(j.locked) })); } catch { reject(new Error('The vault gave an unreadable answer')); } });
   });

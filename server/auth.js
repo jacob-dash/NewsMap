@@ -9,6 +9,7 @@
 // ADMIN_GITHUB_IDS lists numeric GitHub account ids, not logins: a login can be renamed and then taken by someone else.
 // Taking an id off the list locks that account out at the next request.
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { config } from './config.js';
 import { persistEnv } from './settings.js';
 import { identity } from './sphere-auth.js';
@@ -23,7 +24,7 @@ export async function prepareAuth() {
   if (!config.sessionSecret) { config.sessionSecret = crypto.randomBytes(32).toString('hex'); updates.SESSION_SECRET = config.sessionSecret; }
   for (const k of ['ADMIN_PASSWORD', 'ADMIN_PASSWORD_HASH']) if (process.env[k] !== undefined) { updates[k] = null; delete process.env[k]; }
   if (Object.keys(updates).length) await persistEnv(updates);
-  if (!config.adminGithubIds.length) console.warn('[auth] ADMIN_GITHUB_IDS is empty: only this PC gets admin, nobody through spherein.space');
+  if (!config.adminGithubIds.length) console.warn(`[auth] ADMIN_GITHUB_IDS is empty: ${config.localOwner ? 'only this PC gets admin' : 'nobody gets admin (NM_LOCAL_OWNER is off)'}, nobody through spherein.space`);
 }
 
 // ---- This PC ----
@@ -56,9 +57,29 @@ export const viaCluster = (req) => Boolean(config.cluster.port && req.socket?.lo
 // nothing else.
 const CLUSTER_READS = /^\/api\/(status|events|events\/[^/]+|archive|digest)$/;
 const CLUSTER_MAY = (req) => { const p = String(req.originalUrl || req.url || '').split('?')[0]; if (/\.\.|%|\\/.test(p)) return false; return p.startsWith('/api/anime/') || ((req.method === 'GET' || req.method === 'HEAD') && CLUSTER_READS.test(p)); };
+// Who may present the key besides loopback (NM_CLUSTER_PEERS, config.js): pods that reach a Linux host over the node's
+// bridge arrive from the pod network, not from loopback.
+export function peerList(list) {
+  const b = new net.BlockList();
+  for (const p of list) {
+    const [ip, bits] = p.split('/');
+    const v = net.isIP(ip);
+    if (!v) { console.warn(`[cluster] NM_CLUSTER_PEERS: "${p}" is not an address; ignored`); continue; }
+    const type = v === 6 ? 'ipv6' : 'ipv4';
+    if (bits === undefined) b.addAddress(ip, type); else b.addSubnet(ip, Number(bits), type);
+  }
+  return b;
+}
+const clusterPeers = peerList(config.cluster.peers || []);
+export function clusterPeer(addr) {
+  const a = String(addr || '').replace(/^::ffff:(?=\d+\.)/i, '');
+  if (LOOPBACK_IP.test(a)) return true;
+  const v = net.isIP(a);
+  return Boolean(v) && clusterPeers.check(a, v === 6 ? 'ipv6' : 'ipv4');
+}
 export function clusterOwner(req) {
   if (!config.cluster.port || req.socket?.localPort !== config.cluster.port || req.headers?.['x-newsmap-via'] !== undefined) return false;
-  if (!LOOPBACK_IP.test(String(req.socket?.remoteAddress || ''))) return false;
+  if (!clusterPeer(req.socket?.remoteAddress)) return false;
   let host;
   try { host = new URL(`http://${req.headers?.host}`).hostname; } catch { return false; }
   return LOOPBACK_NAME.test(host) && CLUSTER_MAY(req) && clusterKeyOk(req);
@@ -66,6 +87,7 @@ export function clusterOwner(req) {
 // A program that may call without a visitor's limits: one on this PC, or the cluster's with its key.
 export const ownProgram = (req) => thisPc(req) || clusterOwner(req);
 export function thisPc(req) {
+  if (!config.localOwner) return false; // pipeline role: nobody on this machine is the owner (config.js)
   if (!LOOPBACK_IP.test(String(req.socket?.remoteAddress || ''))) return false;
   if (viaCluster(req)) return false;
   const h = req.headers || {};

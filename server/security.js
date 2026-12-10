@@ -52,7 +52,7 @@ export function rateLimit(scope, limit = 30, windowMs = 60_000) {
   };
 }
 // The vault's short address: the anime page checks it can reach it before "Open vault" links there.
-const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ? new URL(config.vault.url).origin : ''; } catch { return ''; } })();
+const vaultOrigin = (() => { try { return config.vault.enabled && config.vault.url ? new URL(config.vault.url).origin : ''; } catch { return ''; } })();
 // Scripts come from this server only (Leaflet is vendored under public/vendor), so an injected tag cannot pull in a
 // library from a public CDN. Only the hosts the page really uses: map tiles from ArcGIS, cover art from AniList, figure
 // pictures from MyFigureCollection. http://ipc.localhost is the desktop shell's own bridge. A new image or API host must
@@ -69,7 +69,7 @@ const PAGE_STYLES = "; style-src 'self'; style-src-elem 'self'; style-src-attr '
 const CSP = `${cspBase(false)}${PAGE_STYLES}`, CSP_SIGNED_IN = `${cspBase(true)}${PAGE_STYLES}`;
 const VAULT_CSP = `${cspBase(true)}; style-src 'self' 'unsafe-inline'`;
 const signedIn = (req) => { try { return isAuthed(req); } catch { return false; } };
-const onVaultHost = (req) => Boolean(config.vault.dir && config.vault.host && String(req.headers?.host || '').toLowerCase() === config.vault.host);
+const onVaultHost = (req) => Boolean(config.vault.enabled && config.vault.host && String(req.headers?.host || '').toLowerCase() === config.vault.host);
 // Names only ever reached over HTTPS: an https PUBLIC_URL, and the PUBLIC_HOSTS names (VAULT_HOST is one of them),
 // which arrive through the Cloudflare Tunnel. Not sent for http://localhost, where a browser would ignore it anyway.
 const httpsOnly = (req) => config.publicUrl.startsWith('https://') || config.publicHosts.includes(String(req.headers?.host || '').toLowerCase());
@@ -110,6 +110,7 @@ export function notFound(_req, res) {
 const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
 const TUNNEL_HEADERS = ['cf-connecting-ip', 'cf-ray', 'cdn-loop', 'true-client-ip', 'x-client-ip', 'fly-client-ip', 'x-azure-clientip', 'x-original-forwarded-for', 'ngrok-trace-id', 'x-ngrok-trace-id'];
 export function isLocalRequest(req) {
+  if (!config.localOwner) return false; // pipeline role: see config.js localOwner
   if (viaCluster(req)) return false; // hostlink's connections are loopback too (auth.js)
   if (!LOOPBACK.test(req.socket?.remoteAddress || '') || !LOOPBACK.test(clientIp(req)) || !LOOPBACK.test(req.ip || req.socket?.remoteAddress || '')) return false;
   // The Host header itself, not req.hostname: with TRUST_PROXY set, Express would take a client-supplied

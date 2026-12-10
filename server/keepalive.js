@@ -16,9 +16,15 @@ export function startVaultOnce() { if (vaultStarted) return; vaultStarted = true
 
 // Only in the server process (the test runner imports modules one by one and must not spawn anything).
 if (process.env.NEWSMAP_STORE !== 'memory' && !process.env.NODE_TEST_CONTEXT) {
-  startNova();
-  startAnimeSite();
-  startT3Pins();
-  startDiscord();
+  if (config.desktopAgent) {
+    startNova();
+    startAnimeSite();
+    startT3Pins();
+    startDiscord();
+  } else {
+    // The pipeline role (config.js NM_ROLE) is a server: none of the owner's desktop programs are started or watched.
+    console.log(`[role] ${config.role}: Nova, the Discord bridge, the anime site and the T3 pin watcher are not kept alive here`);
+  }
+  // The vault engine: only with VAULT_DIR and VAULT_KEEPALIVE (default on in the full role, off in the pipeline role).
   if (config.sessionSecret) startVaultOnce();
 }

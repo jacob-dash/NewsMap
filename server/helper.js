@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DATA_DIR } from './config.js';
 
 const SOURCE = fileURLToPath(new URL('../scripts/nm-helper.cs', import.meta.url));
-const TOOLS = path.join(process.cwd(), 'data', 'tools');
+const TOOLS = path.join(DATA_DIR, 'tools');
 
 function compiler() {
   const win = process.env.WINDIR || 'C:\\Windows';

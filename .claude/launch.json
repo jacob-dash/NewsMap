@@ -9,7 +9,7 @@
     {
       "name": "newsmap-dev",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["server/index.js"],
+      "runtimeArgs": ["--experimental-sqlite", "--disable-warning=ExperimentalWarning", "server/index.js"],
       "port": 3000
     }
   ]

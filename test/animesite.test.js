@@ -51,3 +51,13 @@ test('the anime site is not started again when its on-note is removed during a c
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the anime health check takes the plain ok and the shared JSON body', async () => {
+  const { healthBody } = await import('../server/animesite.js');
+  assert.equal(healthBody('ok\n'), true);
+  assert.equal(healthBody('{"ok":true,"providers":3}'), true);
+  assert.equal(healthBody('{"ok":false}'), false);
+  assert.equal(healthBody('{"ok":"true"}'), false);
+  assert.equal(healthBody('<html>'), false);
+  assert.equal(healthBody(''), false);
+});

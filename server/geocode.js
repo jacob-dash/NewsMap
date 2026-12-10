@@ -1,23 +1,22 @@
 // Nominatim (OpenStreetMap) refinement with a disk cache and a strict 1 request/second queue (their usage policy).
 // Claude provides approximate coordinates; this snaps city/region-level places to exact ones when possible.
-import fs from 'node:fs';
-import path from 'node:path';
-import { DATA_DIR, config } from './config.js';
+import { config } from './config.js';
 import { countryCentroid, countryCode, countryName, findPlaceInText } from './gazetteer.js';
-import { haversineKm, writeFileAtomicSync } from './util.js';
+import { haversineKm } from './util.js';
+import { take, write } from './pg/ready.js';
 
-const CACHE_FILE = path.join(DATA_DIR, 'geocache.json');
-let cache = {};
-try { cache = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')); } catch { /* empty */ }
-// Misses are asked again once per run: older builds also stored rate-limited (429) and failed requests as misses.
-let dirty = false;
-for (const k of Object.keys(cache)) if (!cache[k]) { delete cache[k]; dirty = true; }
-// A failed write (the file held open by a sync client, a full disk) is tried again next minute; thrown from a timer
-// it would end the server.
+// Hits are kept in PostgreSQL (table geocache, one row per place; data/newsmap.db and geocache.json until 2026-12-09).
+const cache = {};
+// Misses are asked again once per run (only hits are saved): older builds also stored rate-limited (429) and failed
+// requests as misses.
+for (const { key, data } of take('geocache')) if (data) cache[key] = data;
+const added = new Set(); // keys of hits not yet saved
+// A failed write (a locked database, a full disk) is tried again next minute; thrown from a timer it would end the server.
 setInterval(() => {
-  if (!dirty) return;
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeFileAtomicSync(CACHE_FILE, JSON.stringify(cache)); dirty = false; }
-  catch (e) { console.warn(`[geocode] cache not saved; will retry: ${e.code || e.message}`); }
+  if (!added.size) return;
+  const keys = [...added].filter((k) => cache[k]);
+  added.clear();
+  write(keys.map((key) => ({ t: 'geo', key, data: cache[key] }))).catch((e) => { for (const k of keys) added.add(k); console.warn(`[geocode] cache not saved; will retry: ${e.code || e.message}`); });
 }, 60_000).unref();
 
 const queue = [];
@@ -36,7 +35,7 @@ async function drain() {
       if (!res.ok) { slow = res.status === 429 ? 30_000 : 5000; console.warn(`[geocode] Nominatim HTTP ${res.status}`); }
       const j = res.ok ? await res.json() : [];
       const hit = j[0] ? { lat: Number(j[0].lat), lon: Number(j[0].lon), display: j[0].display_name, type: j[0].type } : null;
-      if (res.ok) { cache[key] = hit; dirty = true; }
+      if (res.ok) { cache[key] = hit; if (hit) added.add(key); }
       resolve(hit);
     } catch { resolve(null); }
     finally { pending.delete(key); }

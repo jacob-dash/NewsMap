@@ -1,12 +1,10 @@
 // Token ledger. Every Claude call (screen, desk, brief) is booked per day, per hour, per model and per stage, persisted
 // to data/usage.json so numbers survive restarts, with a cost estimate from list prices. The admin page shows it;
 // the server logs an hourly line.
-import fs from 'node:fs';
-import { writeFileAtomicSync } from './util.js';
-import path from 'node:path';
-import { DATA_DIR } from './config.js';
+import { readDoc, writeDocSoon } from './pg/ready.js';
 
-const FILE = path.join(DATA_DIR, 'usage.json');
+// kv row 'doc:usage.json' in PostgreSQL (data/usage.json until 2026-12-09).
+const DOC = 'usage.json';
 const KEEP_DAYS = 60, KEEP_HOURS = 72;
 
 // List prices, USD per million tokens: input, output, cache read, cache write (5-minute = 1.25x input, 1-hour = 2x).
@@ -26,11 +24,11 @@ export function costOf(model, u) {
 }
 
 let ledger = { days: {}, hours: {} };
-try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); if (j && j.days) ledger = { days: j.days, hours: j.hours || {} }; } catch { /* first run */ }
+try { const j = readDoc(DOC); if (j && j.days) ledger = { days: j.days, hours: j.hours || {} }; } catch { /* first run */ }
 let dirty = false;
 function flush() {
   if (!dirty) return;
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeFileAtomicSync(FILE, JSON.stringify(ledger)); dirty = false; } catch (e) { console.error('[usage] save failed', e.message); }
+  writeDocSoon(DOC, structuredClone(ledger)); dirty = false;
 }
 setInterval(flush, 60_000).unref();
 process.on('exit', flush);

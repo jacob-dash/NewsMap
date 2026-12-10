@@ -1,6 +1,7 @@
 // Routes for the morning brief and the figure release list.
 import { requireAuth, isAuthed } from '../auth.js';
 import { notesKeyOk } from '../notes-key.js';
+import { requirePrivate } from '../local-key.js';
 import { rateLimit, publicView } from '../security.js';
 import { getDigest, generateDigest } from '../digest.js';
 import { getFigures, refreshFigures, setFigureUser, figuresStatus } from '../figures.js';
@@ -24,11 +25,12 @@ export function extraRoutes(app) {
   const noteErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : 500).json({ error: e.status ? e.message : 'The note could not be saved' });
   const writes = rateLimit('notes-write', 600, 10 * 60_000);
   const saveNote = (req, res) => { updateNote(String(req.params.id), req.body).then((n) => res.json(n)).catch((e) => noteErr(res, e)); };
-  // Listing and adding also take Nova's notes key (notes-key.js); editing and deleting need the user's session.
-  const signedInOrNova = (req, res, next) => (notesKeyOk(req) ? next() : requireAuth(req, res, next));
+  // Listing and adding also take Nova's notes key (notes-key.js); editing and deleting need the user's session. On this PC
+  // that means its per-boot key too (local-key.js), so a plain local request reads no notes.
+  const signedInOrNova = (req, res, next) => (notesKeyOk(req) ? next() : requirePrivate(req, res, next));
   app.get('/api/notes', signedInOrNova, (_req, res) => res.json({ notes: listNotes() }));
   app.post('/api/notes', signedInOrNova, writes, (req, res) => { createNote(req.body).then((n) => res.status(201).json(n)).catch((e) => noteErr(res, e)); });
-  app.put('/api/notes/:id', requireAuth, writes, saveNote);
-  app.post('/api/notes/:id/save', requireAuth, writes, saveNote); // the same save for navigator.sendBeacon, which can only POST
-  app.delete('/api/notes/:id', requireAuth, writes, (req, res) => { deleteNote(String(req.params.id)).then(() => res.status(204).end()).catch((e) => noteErr(res, e)); });
+  app.put('/api/notes/:id', requirePrivate, writes, saveNote);
+  app.post('/api/notes/:id/save', requirePrivate, writes, saveNote); // the same save for navigator.sendBeacon, which can only POST
+  app.delete('/api/notes/:id', requirePrivate, writes, (req, res) => { deleteNote(String(req.params.id)).then(() => res.status(204).end()).catch((e) => noteErr(res, e)); });
 }

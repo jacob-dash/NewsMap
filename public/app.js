@@ -803,5 +803,16 @@
   const me = () => (meOnce ||= fetch('/api/me').then((r) => r.json()).then((s) => { setAuthed(s.authed); return s; }).catch((e) => { meOnce = null; throw e; }));
   document.addEventListener('nm:auth', (e) => setAuthed(e.detail?.authed), true);
   me().catch(() => {});
-  window.NewsMap = { map, $, esc, safeUrl, me, authed: () => authed, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
+  // fetch for the private add-ons (clipboard, notes, desktop). On this PC they want this boot's key, which comes as a
+  // cookie with every page load; a page opened before NewsMap made the key asks for it once (server/local-key.js).
+  let keyAsk = null;
+  async function privateFetch(url, opts) {
+    const r = await fetch(url, opts);
+    if (r.status !== 401) return r;
+    const j = await r.clone().json().catch(() => null);
+    if (!j?.localKey) return r;
+    keyAsk ||= fetch('/api/local-session', { cache: 'no-store' }).then((k) => k.ok).catch(() => false).finally(() => { setTimeout(() => { keyAsk = null; }, 30_000); });
+    return (await keyAsk) ? fetch(url, opts) : r;
+  }
+  window.NewsMap = { map, $, esc, safeUrl, me, privateFetch, authed: () => authed, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
 })();

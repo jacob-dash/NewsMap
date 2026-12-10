@@ -12,17 +12,16 @@
 // every write updates in place, and one markWatched rule.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { writeFileAtomic } from './util.js';
 import path from 'node:path';
 import { config, DATA_DIR } from './config.js';
 import { watchStatus } from './watch.js';
 import { readSecret, writeSecret } from './secret-store.js';
 import { allowInlineStyle } from './security.js';
+import { readDoc, writeDocSoon } from './pg/ready.js';
 
 const API = 'https://graphql.anilist.co';
 const AUTHORIZE = 'https://anilist.co/api/v2/oauth/authorize';
 const TOKEN = 'https://anilist.co/api/v2/oauth/token';
-const SCHEDULE_FILE = path.join(DATA_DIR, 'anime-schedule.json');
 const TOKEN_FILE = path.join(DATA_DIR, 'anilist.json');
 const STATE_COOKIE = 'nm_anilist';
 const STATUSES = ['CURRENT', 'PLANNING', 'COMPLETED', 'PAUSED', 'DROPPED', 'REPEATING'];
@@ -69,10 +68,10 @@ const SAVE_MUTATION = `mutation ($mediaId: Int, $status: MediaListStatus, $progr
 }`;
 const DELETE_MUTATION = `mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }`;
 
-const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-const writeJson = (f, v) => writeFileAtomic(f, JSON.stringify(v)).catch((e) => console.warn(`[anime] cannot write ${path.basename(f)}: ${e.message}`));
 
-let schedule = readJson(SCHEDULE_FILE, null); // { items, fetchedAt, from, to }
+// The week's schedule is kv row 'doc:anime-schedule.json' in PostgreSQL (a file until 2026-12-09). The AniList token
+// stays a sealed file (secret-store.js): secrets are not kept in the database.
+let schedule = (() => { try { return readDoc('anime-schedule.json'); } catch { return null; } })(); // { items, fetchedAt, from, to }
 let account = readSecret(TOKEN_FILE); // { accessToken, expiresAt, user: { id, name, avatar, url } }
 let listCache = null; // { at, lists }
 let listVersion = 0; // bumped on every write, so the calendar knows when to refetch
@@ -189,7 +188,7 @@ async function fetchSchedule() {
 }
 export function refreshSchedule() {
   if (refreshing) return refreshing;
-  refreshing = fetchSchedule().then((s) => { schedule = s; lastError = null; writeJson(SCHEDULE_FILE, s); console.log(`[anime] schedule: ${s.items.length} episodes this week`); return s; })
+  refreshing = fetchSchedule().then((s) => { schedule = s; lastError = null; writeDocSoon('anime-schedule.json', s); console.log(`[anime] schedule: ${s.items.length} episodes this week`); return s; })
     .catch((e) => { lastError = e.message; console.warn(`[anime] schedule refresh failed: ${e.message}`); })
     .finally(() => { refreshing = null; });
   return refreshing;

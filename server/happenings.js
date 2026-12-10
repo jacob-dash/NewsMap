@@ -1,17 +1,16 @@
 // Happenings layer: what is on today, by city. Concerts, nightlife, sports, theatre and film from Ticketmaster's
 // Discovery API (free key, ~60 markets), festivals / fairs / conventions from Wikidata (keyless). Nothing here touches
 // Claude. Positions are kept in memory and served per viewport: city bubbles when zoomed out, venues when zoomed in.
-import fs from 'node:fs';
-import path from 'node:path';
-import { config, DATA_DIR } from './config.js';
+import { config } from './config.js';
 import { countryName, countryCentroid, CITIES } from './gazetteer.js';
 import { lookup as geocodeLookup } from './geocode.js';
-import { httpUrl, haversineKm, writeFileAtomic } from './util.js';
+import { httpUrl, haversineKm } from './util.js';
 import { translate } from './translate.js';
+import { readDoc, writeDocSoon } from './pg/ready.js';
 
 const c = config.happenings;
-const FILE = path.join(DATA_DIR, 'happenings.json');
-const RA_AREAS_FILE = path.join(DATA_DIR, 'ra-areas.json');
+// kv rows in PostgreSQL (data/happenings.json and data/ra-areas.json until 2026-12-09).
+const DOC = 'happenings.json', RA_AREAS_DOC = 'ra-areas.json';
 const TM = 'https://app.ticketmaster.com/discovery/v2/events.json';
 const SPARQL = 'https://query.wikidata.org/sparql';
 const log = (...a) => console.log('[happenings]', ...a);
@@ -187,7 +186,7 @@ const RA = 'https://ra.co/graphql';
 const RA_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const RA_CC = { TK: 'TR', UK: 'GB' }; // RA's own quirks
 let raAreas = {};
-try { raAreas = JSON.parse(fs.readFileSync(RA_AREAS_FILE, 'utf8')); } catch { /* first run */ }
+try { raAreas = readDoc(RA_AREAS_DOC) || {}; } catch { /* first run */ }
 async function raQuery(query, variables) {
   happenings.status.ra.calls++;
   const r = await fetch(RA, { method: 'POST', headers: { 'Content-Type': 'application/json', Referer: 'https://ra.co/events', 'User-Agent': RA_UA }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) });
@@ -203,7 +202,7 @@ async function raArea(name) {
   const list = d?.areas || [];
   const a = list.find((x) => x.name.toLowerCase() === k) || list.find((x) => x.country?.name?.toLowerCase() === k && x.isCountry) || list[0] || null;
   raAreas[k] = a ? { id: Number(a.id), name: a.name, isCountry: Boolean(a.isCountry), tz: a.ianaTimeZone || 'UTC', country: a.country?.name || '', cc: RA_CC[a.country?.urlCode] || a.country?.urlCode || '' } : null;
-  writeFileAtomic(RA_AREAS_FILE, JSON.stringify(raAreas, null, 1)).catch(() => {});
+  writeDocSoon(RA_AREAS_DOC, raAreas);
   await sleep(300);
   return raAreas[k];
 }
@@ -286,7 +285,7 @@ async function refreshAll() {
   happenings.events = [...keep('tm', tm), ...keep('ra', ra), ...keep('wd', wd)];
   // Event names in other scripts (Cyrillic, CJK, Arabic...) get an English version; cached, so only new names cost anything.
   for (const e of happenings.events) if (!e.nameEn) translate(e.name, '', (en) => { e.nameEn = en; });
-  writeFileAtomic(FILE, JSON.stringify({ fetchedAt: new Date().toISOString(), events: happenings.events })).catch(() => {});
+  writeDocSoon(DOC, { fetchedAt: new Date().toISOString(), events: happenings.events });
 }
 
 // ---- Queries ----
@@ -329,7 +328,7 @@ export function startHappenings() {
   if (!c.enabled) { log('disabled (HAPPENINGS=false)'); return; }
   let age = Infinity;
   try {
-    const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    const saved = readDoc(DOC);
     if (Array.isArray(saved.events)) {
       // Entries saved before venue placement existed may sit on placeholder coordinates: drop them and refresh soon.
       happenings.events = saved.events.filter((e) => !placeholder(e.lat, e.lon));

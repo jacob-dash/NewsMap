@@ -1,11 +1,10 @@
 // Elections layer: a calendar of elections happening now or soon, from Wikidata (CC0, keyless SPARQL endpoint).
 // Status is derived from the dates; live numbers are not available from a free global source, so the client shows
 // related headlines from the news pipeline next to each election instead.
-import { httpUrl, writeFileAtomic } from './util.js';
-import fs from 'node:fs';
-import path from 'node:path';
-import { config, DATA_DIR } from './config.js';
+import { httpUrl } from './util.js';
+import { config } from './config.js';
 import { countryCentroid, findPlaceInText } from './gazetteer.js';
+import { readDoc, writeDocSoon } from './pg/ready.js';
 
 // Centroids for US states and territories: Wikidata often lacks a jurisdiction link on state-level races, and
 // dropping them all on Washington would be misleading.
@@ -13,7 +12,7 @@ const US_STATES = { Alabama: [32.8, -86.8], Alaska: [64.2, -152.5], Arizona: [34
 const US_STATE_RE = new RegExp(`\\b(${Object.keys(US_STATES).sort((a, b) => b.length - a.length).join('|')})\\b`);
 const SUB_RE = / in |municipal|mayoral|\bcity\b|county|council|\bboard\b|commission|comptroller|attorney general|secretary of state|treasurer|auditor|supreme court|state election|gubernatorial|regional|local election|provincial|district|by-election|special election|school|judicial|assembly election|house of representatives election\b/i;
 
-const FILE = path.join(DATA_DIR, 'elections.json');
+const DOC = 'elections.json'; // kv row in PostgreSQL (data/elections.json until 2026-12-09)
 const SPARQL = 'https://query.wikidata.org/sparql';
 const c = config.elections;
 const GENERIC_TYPES = new Set(['future election', 'election', 'elections', 'general election', 'legislative election', 'by-election']);
@@ -89,7 +88,7 @@ export async function refreshElections() {
     if (!list.length) throw new Error('Wikidata returned no elections');
     elections.list = list;
     elections.status.lastOk = new Date().toISOString(); elections.status.lastError = null; elections.status.count = list.length;
-    writeFileAtomic(FILE, JSON.stringify({ fetchedAt: elections.status.lastOk, list }, null, 1)).catch(() => {});
+    writeDocSoon(DOC, { fetchedAt: elections.status.lastOk, list });
     log(`${list.length} elections (${list.filter((e) => e.level === 'national').length} national) in window`);
   } catch (e) {
     elections.status.lastError = String(e?.message || e).slice(0, 200);
@@ -121,7 +120,7 @@ export function startElections() {
   if (!c.enabled) { log('disabled (ELECTIONS=false)'); return; }
   let age = Infinity;
   try {
-    const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    const saved = readDoc(DOC);
     if (Array.isArray(saved.list)) { elections.list = saved.list.filter((e) => e && /^Q\d{1,12}$/.test(String(e.id))); elections.status.count = saved.list.length; elections.status.lastOk = saved.fetchedAt || null; age = Date.now() - Date.parse(saved.fetchedAt || 0) || Infinity; }
   } catch { /* first run */ }
   // A restart does not re-run the two Wikidata queries (minutes of SPARQL) while the saved list is still fresh.

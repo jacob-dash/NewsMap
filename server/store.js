@@ -1,11 +1,11 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { SeenSet, readSeen, writeSeen, compactSeenFile, seenLine } from './seen.js';
-import { DATA_DIR, config } from './config.js';
+import { SeenSet, seenKeyText } from './seen.js';
+import { config } from './config.js';
 import { tokens, tokensOf, jaccard, hoursAgo, haversineKm } from './util.js';
 import { translate } from './translate.js';
 import { countryAnchor } from './gazetteer.js';
+import { take, kvGet, write, archiveSearch, archiveHay } from './pg/ready.js';
 
 // A pin at country level sits at the country's capital (see gazetteer CAPITALS), whichever pass set it.
 function anchorCountryPin(e) {
@@ -16,41 +16,40 @@ function anchorCountryPin(e) {
   return true;
 }
 
-const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const ARCHIVE_DIR = path.join(DATA_DIR, 'archive');
+// The live events, queues and source yields live in PostgreSQL (server/pg): table events (one row per event, its
+// JSON) and kv rows 'queues' and 'sourceHealth'. Until 2026-12-09 they were data/newsmap.db (SQLite), and before that
+// one state.json of ~27 MB rewritten every minute; server/pg/legacy.js imports the old files once.
+// A short fingerprint of an event's saved JSON, for the hourly check that catches edits nobody marked (see flush).
+const fingerprint = (json) => crypto.createHash('sha1').update(json).digest('base64').slice(0, 12);
 
 // ---- Seen ids ----
-// Over a million ids (every feed item of the last six days). They used to be saved with the rest of the state every
-// 30 s: a 90 MB file rebuilt in memory each time, which froze the server for a moment and now and then pushed the
-// heap to the restart limit. They live in their own file now: new ids are appended, and the whole file is rewritten
-// in small pieces at startup and once a day. One id per line: "<id> <time in base 36>". In memory they are a compact
-// table of 64-bit keys (seen.js), not the ids themselves, so that rewrite filters the file rather than dumping memory.
-const SEEN_FILE = path.join(DATA_DIR, 'seen.txt');
+// Over a million ids (every feed item of the last six days). In memory they are a compact table of 64-bit keys
+// (seen.js), not the ids themselves; in the database they are table seen (key, time in seconds). New keys are written
+// with each flush; expired ones are deleted once a day. (Until 2026-12-09 they were data/seen.txt.)
 
-// Events that age out of the live store are appended to data/archive/YYYY-MM-DD.jsonl (the day they started), so the
-// map can search past days and a pin's link keeps working. One line per event, trimmed to what the page shows.
+// Events that age out of the live store go to table archive (one row per event, the day it started), so the map can
+// search past days and a pin's link keeps working. Each row is trimmed to what the page shows. Days older than
+// ARCHIVE_DAYS are deleted. (Until 2026-12-09 these were data/archive/YYYY-MM-DD.jsonl files.)
 function archive(events) {
-  try {
-    fs.mkdirSync(ARCHIVE_DIR, { recursive: true });
-    const byDay = new Map();
-    for (const e of events) {
-      const day = String(e.firstSeen || e.lastUpdate).slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-      const slim = { ...e, sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
-      (byDay.get(day) || byDay.set(day, []).get(day)).push(JSON.stringify(slim));
-    }
-    for (const [day, lines] of byDay) fs.appendFileSync(path.join(ARCHIVE_DIR, `${day}.jsonl`), lines.join('\n') + '\n');
-    // Keep ARCHIVE_DAYS of history.
-    const keep = config.archiveDays;
-    for (const f of fs.readdirSync(ARCHIVE_DIR)) if (/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f) && f.slice(0, 10) < new Date(Date.now() - keep * 86400_000).toISOString().slice(0, 10)) fs.unlinkSync(path.join(ARCHIVE_DIR, f));
-  } catch (e) { console.error('[store] archive', e.message); }
+  const ops = [], now = Date.now();
+  let n = 0;
+  for (const e of events) {
+    const day = String(e.firstSeen || e.lastUpdate).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const slim = { ...e, sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
+    ops.push({ t: 'archive', id: String(e.id), day, archivedMs: now + n++, hay: archiveHay(slim), data: slim });
+  }
+  ops.push({ t: 'archivePrune', before: new Date(Date.now() - config.archiveDays * 86400_000).toISOString().slice(0, 10) });
+  return write(ops).catch((e) => console.error('[store] archive', e.code || e.message));
 }
 
-// Search the archive: free text over headline, summary, place and country; optional day range (inclusive, UTC) and
-// a single event id. Files are read newest first until `limit` hits are found; a month of days is a few MB.
-// A search reads day files from disk. Anyone can ask for one (the map's "older" window, event links), so the reads are
-// asynchronous and only two searches run at a time; a short queue waits behind them and anything beyond it is turned
-// away, so a crowd of requests cannot hold the server up.
+// Kept for callers of the file era; finished days are no longer files, so there is nothing to gzip.
+export const gzipArchive = () => 0;
+
+// Search the archive: free text over headline, summary, place, country and category; optional day range (inclusive,
+// UTC) and a single event id. Anyone can ask for one (the map's "older" window, event links), so only two searches run
+// at a time; a short queue waits behind them and anything beyond it is turned away, so a crowd of requests cannot hold
+// the server (or the database) up.
 const ARCHIVE_SCANS = 2, ARCHIVE_QUEUE = 20;
 let scans = 0;
 const waiting = [];
@@ -63,29 +62,7 @@ function scanDone() { const next = waiting.shift(); if (next) next(); else scans
 
 export async function searchArchive(query = {}) {
   await scanSlot();
-  try { return await scanArchive(query); } finally { scanDone(); }
-}
-async function scanArchive({ q = '', from = '', to = '', id = '', limit = 200 }) {
-  const out = [];
-  let files = [];
-  try { files = (await fs.promises.readdir(ARCHIVE_DIR)).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse(); } catch { return out; }
-  const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
-  for (const f of files) {
-    const day = f.slice(0, 10);
-    if ((from && day < from) || (to && day > to)) continue;
-    let text = '';
-    try { text = await fs.promises.readFile(path.join(ARCHIVE_DIR, f), 'utf8'); } catch { continue; }
-    for (const line of text.split('\n')) {
-      if (!line) continue;
-      if (id && !line.includes(`"id":"${id}"`)) continue;
-      let e; try { e = JSON.parse(line); } catch { continue; }
-      if (id && e.id !== id) continue;
-      if (terms.length) { const hay = `${e.headline} ${e.summary || ''} ${e.place || ''} ${e.country || ''} ${e.category}`.toLowerCase(); if (!terms.every((t) => hay.includes(t))) continue; }
-      out.push(e);
-      if (out.length >= limit) return out;
-    }
-  }
-  return out;
+  try { return await archiveSearch(query); } finally { scanDone(); }
 }
 
 // Wide-net items (cheap model, pre-filtered, capped): low-trust tier 3/4 sources and the Google News country editions.
@@ -103,8 +80,9 @@ const FUZZY_SOURCES = 100;
 // The first entry and the newest ones stay. Without a cap one feed sending thousands of look-alike titles grew an
 // event, and the state file written every minute, without end; some events had collected over 400 headline updates.
 const MAX_SOURCES = 4000, MAX_UPDATES = 200;
-const FLUSH_MS = 60_000;
-const SAVE_BUF = Buffer.allocUnsafe(1 << 20); // reused by every save (see flush)
+// Rows are written one per changed event, so a save every 15 s costs little and a restart loses at most that much.
+const FLUSH_MS = 15_000;
+const SWEEP_MS = 3600_000; // how often flush also looks for edits nobody marked
 const capList = (list, max) => { if (list.length > max) list.splice(1, list.length - max); };
 
 class Store extends EventEmitter {
@@ -112,119 +90,134 @@ class Store extends EventEmitter {
     super();
     this.events = new Map();     // eventId -> event
     this.seen = new SeenSet();   // itemId -> ts (dedupe), 12 bytes an id
-    this.seenNew = [];           // lines not yet appended to the seen file
-    this.seenFile = false;       // false until the seen file is known good; until then new ids wait in seenNew
-    this.seenCompactedAt = 0;
+    this.seenNew = { k: [], ts: [] }; // keys not yet written to table seen
+    this.seenPrunedAt = Date.now();
     this.queue = [];             // curated / trusted items waiting for triage (main model)
     this.wideQueue = [];         // wide-net items (tier 3/4, trust 1) waiting for stage 1 (pre-filtered, capped)
     this.candidates = [];        // items that passed stage 1, waiting for the desk (stage 2)
     this.sourceHealth = new Map();
     this.stats = { ingested: 0, triaged: 0, shown: 0, dropped: 0, apiCalls: 0, apiErrors: 0, inputTokens: 0, outputTokens: 0, cacheRead: 0, startedAt: new Date().toISOString(), lastTriageAt: null, lastError: null, mode: 'heuristic' };
+    // What the next flush writes: `dirty` = the queues and source yields (anyone may set it); `changed` = ids of events
+    // edited since (touch). Events added or removed without either are found by comparing with `saved`.
     this.dirty = false;
+    this.changed = new Set();
+    this.saved = new Map();      // eventId -> fingerprint of the row in the database
+    this.sweptAt = Date.now();
+    this.lastFlush = null;       // { at, ms, rows, deleted, bytes } of the last save that wrote anything
+    this.flushing = null;        // the save in flight (one at a time)
     this.load();
-    // Once a minute: the state is ~30 MB of JSON (about 0.1 s of CPU and 30 MB of disk writes per save), and SIGINT/
-    // SIGTERM save it on the way out. Seen ids are appended in the same pass so the two files never disagree.
+    // Every FLUSH_MS, and on SIGINT/SIGTERM. Seen keys are written in the same transaction so the two never disagree.
     setInterval(() => this.flush(), FLUSH_MS).unref();
     setInterval(() => this.prune(), 10 * 60_000).unref();
     setInterval(() => { try { this.mergeDuplicates(); } catch (e) { console.error('[store] merge', e); } }, 2 * 60_000).unref();
     setTimeout(() => this.mergeDuplicates(), 2_000).unref();
   }
 
+  // Marks an event as edited, so the next flush saves its row.
+  touch(e) { if (e?.id) this.changed.add(e.id); }
+
   load() {
     try {
-      const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      for (const e of s.events || []) {
+      for (const e of take('events')) {
+        if (!e?.id) continue;
+        this.saved.set(e.id, fingerprint(JSON.stringify(e))); // the row as saved, for the hourly check
         // One-time backfill for events saved before the two clocks existed: activity moves to lastSeen, and the
         // development time becomes the last headline change (or the start, when there was none).
         if (!e.lastSeen) {
           e.lastSeen = e.lastUpdate;
           const upd = (e.updates || []).map((u) => Date.parse(u.ts)).filter(Number.isFinite);
           e.lastUpdate = new Date(Math.max(Date.parse(e.firstSeen), ...upd)).toISOString();
-          this.dirty = true;
+          this.touch(e);
         }
-        if (anchorCountryPin(e)) this.dirty = true;
+        if (anchorCountryPin(e)) this.touch(e);
         this.events.set(e.id, e);
       }
-      // Ids from the seen file; a state file from before that file existed still carries them.
-      if (!readSeen(SEEN_FILE, this.seen) && s.seen?.length) {
-        for (const [k, v] of s.seen) this.seen.set(k, v);
-        try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeSeen(SEEN_FILE, s.seen); } catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
-      }
+      const seen = take('seen')[0];
+      if (seen) for (let i = 0; i < seen.n; i++) this.seen.setKey(seen.hi[i], seen.lo[i], seen.ts[i]);
       // Per-source yield counters (items sent on, items that became or joined an event) survive restarts; the poll
       // state does not, so a feed starts "pending" again but keeps its record.
-      for (const [id, h] of s.sourceHealth || []) this.sourceHealth.set(id, { ok: 0, fail: 0, items: h.items || 0, shown: h.shown || 0 });
+      for (const [id, h] of kvGet('sourceHealth', []) || []) this.sourceHealth.set(id, { ok: 0, fail: 0, items: h.items || 0, shown: h.shown || 0 });
       // Re-split persisted queues so wide-net items never end up on the main model after a restart.
-      const all = [...(Array.isArray(s.queue) ? s.queue : []), ...(Array.isArray(s.wideQueue) ? s.wideQueue : [])];
+      const q = kvGet('queues', {}) || {};
+      const all = [...(Array.isArray(q.queue) ? q.queue : []), ...(Array.isArray(q.wideQueue) ? q.wideQueue : [])];
       this.queue = all.filter((it) => !isWideItem(it));
       this.wideQueue = all.filter(isWideItem);
-      this.candidates = Array.isArray(s.candidates) ? s.candidates : [];
+      this.candidates = Array.isArray(q.candidates) ? q.candidates : [];
       console.log(`[store] loaded ${this.events.size} events, ${this.seen.size} seen ids, ${this.queue.length} + ${this.wideQueue.length} queued items`);
       for (const e of this.recentEvents(24, 400)) this.translateEvent(e);
-    } catch { /* fresh start */ }
+    } catch (e) { console.error('[store] load', e.message); }
     this.prune();
-    this.compactSeen();
   }
 
-  // Rewrites the seen file without the expired ids, after adding the ones not yet written.
-  compactSeen() {
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      if (this.seenNew.length) fs.appendFileSync(SEEN_FILE, this.seenNew.join(''));
-      compactSeenFile(SEEN_FILE, hoursAgo(config.maxAgeHours * 2));
-      // A state.json from before the seen file existed still holds the old copy: save it again without.
-      if (!this.seenFile) this.dirty = true;
-      this.seenFile = true; this.seenNew = []; this.seenCompactedAt = Date.now();
-    } catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
+  // Saves what changed since the last flush, in one transaction: the rows of edited, new and removed events, new seen
+  // keys, and the queues when `dirty`. Hourly (and on the way out, `sweep`) every event's JSON is also compared with
+  // what was saved, which catches an edit made in place without touch(); that costs one stringify of the store an hour.
+  // Returns a promise for the save (resolves either way; a failure is logged and everything stays pending for the next
+  // flush). A flush called while one is running waits for it and then runs.
+  flush(opts = {}) {
+    const run = () => this.flushNow(opts).finally(() => { if (this.flushing === p) this.flushing = null; });
+    const p = this.flushing ? this.flushing.then(run) : run();
+    this.flushing = p;
+    return p;
   }
 
-  flush() {
-    if (this.seenNew.length) {
-      if (!this.seenFile) this.compactSeen();
-      else {
-        try { fs.appendFileSync(SEEN_FILE, this.seenNew.join('')); this.seenNew = []; }
-        catch (e) { console.warn(`[store] seen ids not saved; will retry: ${e.code || 'filesystem error'}`); }
-      }
+  async flushNow({ sweep = Date.now() - this.sweptAt >= SWEEP_MS } = {}) {
+    const t0 = performance.now();
+    const ids = new Set(this.changed), gone = [], json = new Map();
+    for (const id of this.saved.keys()) if (!this.events.has(id)) gone.push(id);
+    for (const [id, e] of this.events) {
+      if (!this.saved.has(id)) ids.add(id);
+      else if (sweep && !ids.has(id)) { const j = JSON.stringify(e); if (fingerprint(j) !== this.saved.get(id)) { ids.add(id); json.set(id, j); } }
     }
-    if (!this.dirty) return;
-    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
-    const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
+    if (sweep) this.sweptAt = Date.now();
+    const seenNew = this.seenNew;
+    if (!this.dirty && !ids.size && !gone.length && !seenNew.k.length) return;
+    this.seenNew = { k: [], ts: [] };
+    const wasDirty = this.dirty;
+    this.dirty = false;
+    let bytes = 0, rows = 0;
+    const ops = [], prints = new Map();
+    for (const id of ids) {
+      const e = this.events.get(id);
+      if (!e) continue;
+      const j = json.get(id) || JSON.stringify(e);
+      // The row is the event as it is now; the fingerprint is of the same text, so a later edit shows up as a change.
+      ops.push({ t: 'event', id, lastSeenMs: activity(e) || Date.now(), json: j });
+      prints.set(id, fingerprint(j)); bytes += j.length; rows++;
+    }
+    for (const id of gone) ops.push({ t: 'eventDel', id });
+    if (seenNew.k.length) ops.push({ t: 'seen', k: seenNew.k, ts: seenNew.ts });
+    if (wasDirty) {
+      const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
+      ops.push({ t: 'kv', key: 'queues', value: { queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates } });
+      ops.push({ t: 'kv', key: 'sourceHealth', value: health });
+    }
     try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      // The state is ~30 MB of JSON. Building it as one string each save swung the heap by 60-90 MB; writing it 250
-      // events at a time still made 140 MB of garbage a minute (each joined piece, and the bytes each piece became on
-      // its way to the file: a fifth of everything this server allocated). Each event's JSON now goes straight into
-      // one buffer that every save reuses (SAVE_BUF), written out when full; the file is byte for byte the same.
-      const fd = fs.openSync(tmp, 'w');
-      try {
-        let used = 0;
-        const drain = () => { if (used) { fs.writeSync(fd, SAVE_BUF, 0, used); used = 0; } };
-        // A character is at most 3 bytes of UTF-8 per UTF-16 unit; a string too long for the buffer goes out by itself.
-        const put = (str) => {
-          if (str.length * 3 > SAVE_BUF.length - used) drain();
-          if (str.length * 3 > SAVE_BUF.length) fs.writeSync(fd, str); else used += SAVE_BUF.write(str, used);
-        };
-        put('{"events":[');
-        let first = true;
-        for (const e of this.events.values()) { if (!first) put(','); first = false; put(JSON.stringify(e)); }
-        put(`],${JSON.stringify({ queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates, sourceHealth: health }).slice(1)}`);
-        drain();
-      } finally { fs.closeSync(fd); }
-      fs.renameSync(tmp, STATE_FILE);
-      this.dirty = false;
+      await write(ops);
+      for (const [id, p] of prints) this.saved.set(id, p);
+      for (const id of gone) this.saved.delete(id);
+      for (const id of ids) this.changed.delete(id);
+      this.lastFlush = { at: new Date().toISOString(), ms: Math.round(performance.now() - t0), rows, deleted: gone.length, seen: seenNew.k.length, bytes, sweep };
     } catch (e) {
-      // Keep dirty so the next flush retries; a transient filesystem failure must not kill the server.
-      console.warn(`[store] save failed; will retry: ${e.code || 'filesystem error'}`);
-    } finally { try { fs.unlinkSync(tmp); } catch { /* renamed or already removed */ } }
+      // Nothing is marked saved, so the next flush retries; a transient failure (the database restarting) must not
+      // kill the server or lose the changes.
+      if (wasDirty) this.dirty = true;
+      this.seenNew = { k: seenNew.k.concat(this.seenNew.k), ts: seenNew.ts.concat(this.seenNew.ts) };
+      console.warn(`[store] save failed; will retry: ${e.code || e.message || 'database error'}`);
+    }
   }
 
   prune() {
     const cutoff = hoursAgo(config.maxAgeHours);
     const gone = [];
-    for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); gone.push(e); this.dirty = true; }
+    for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); gone.push(e); }
     if (gone.length) archive(gone);
     const seenCutoff = hoursAgo(config.maxAgeHours * 2);
     this.seen.prune(seenCutoff);
-    if (this.seenCompactedAt && Date.now() - this.seenCompactedAt > 24 * 3600_000) this.compactSeen();
+    if (Date.now() - this.seenPrunedAt > 24 * 3600_000) {
+      this.seenPrunedAt = Date.now();
+      write([{ t: 'seenPrune', before: Math.floor(seenCutoff / 1000) }]).catch((e) => console.warn(`[store] seen prune failed: ${e.code || e.message}`));
+    }
   }
 
   // Yield bookkeeping per source: `items` = items that entered the queues, `shown` = items that became an event or
@@ -237,7 +230,7 @@ class Store extends EventEmitter {
   }
 
   hasSeen(id) { return this.seen.has(id); }
-  markSeen(id) { const now = Date.now(); this.seen.set(id, now); this.seenNew.push(seenLine(id, now)); }
+  markSeen(id) { const now = Date.now(); this.seen.set(id, now); this.seenNew.k.push(seenKeyText(this.seen.kh, this.seen.kl)); this.seenNew.ts.push(Math.floor(now / 1000)); }
 
   enqueue(item) {
     item.qAt = Date.now();
@@ -338,7 +331,7 @@ class Store extends EventEmitter {
     if (activity(drop) > activity(keep)) keep.lastSeen = drop.lastSeen || drop.lastUpdate;
     if (keep.lat == null && drop.lat != null) { keep.lat = drop.lat; keep.lon = drop.lon; keep.place = drop.place; keep.country = drop.country; keep.countryCode = drop.countryCode; keep.precision = drop.precision; }
     if (keep.sourceCount >= 3 || (keep.sourceCount >= 2 && keep.maxTrust >= 3)) keep.status = 'confirmed'; else if (keep.sourceCount >= 2) keep.status = 'developing';
-    this.events.delete(drop.id); this.dirty = true;
+    this.events.delete(drop.id); this.touch(keep);
     this.emit('event.remove', { id: drop.id });
     this.emit('event.update', keep);
     return keep;
@@ -377,7 +370,7 @@ class Store extends EventEmitter {
     anchorCountryPin(event);
     const isNew = !this.events.has(event.id);
     this.events.set(event.id, event);
-    this.dirty = true;
+    this.touch(event);
     this.emit(isNew ? 'event.new' : 'event.update', event);
     if (isNew) { this.stats.shown++; this.translateEvent(event); }
     return event;
@@ -386,9 +379,9 @@ class Store extends EventEmitter {
   // English for what the desk did not write: raw outlet titles (the popup shows the last eight) and a headline that is
   // still an outlet title (keyword mode). Answers arrive later, in batches, and are pushed to clients as an update.
   translateEvent(event, n = 8) {
-    for (const src of event.sources.slice(-n)) if (!src.titleEn) translate(src.title, src.lang, (en) => { src.titleEn = en; this.dirty = true; this.emit('event.update', event); });
+    for (const src of event.sources.slice(-n)) if (!src.titleEn) translate(src.title, src.lang, (en) => { src.titleEn = en; this.touch(event); this.emit('event.update', event); });
     const h = event.headline;
-    translate(h, '', (en) => { if (event.headline === h && en !== h) { event.headlineOrig = h; event.headline = en; this.dirty = true; this.emit('event.update', event); } });
+    translate(h, '', (en) => { if (event.headline === h && en !== h) { event.headlineOrig = h; event.headline = en; this.touch(event); this.emit('event.update', event); } });
   }
 
   addSourceToEvent(event, item, { headline, summary } = {}) {
@@ -398,7 +391,7 @@ class Store extends EventEmitter {
     event.sources.push(src);
     capList(event.sources, MAX_SOURCES);
     this.creditSource(item.sourceId);
-    translate(src.title, src.lang, (en) => { src.titleEn = en; this.dirty = true; this.emit('event.update', event); });
+    translate(src.title, src.lang, (en) => { src.titleEn = en; this.touch(event); this.emit('event.update', event); });
     event.sourceCount = new Set(event.sources.map((s) => s.sourceId)).size;
     const now = new Date().toISOString();
     event.lastSeen = item.ts > (event.lastSeen || event.lastUpdate) ? item.ts : now;
@@ -430,5 +423,7 @@ class Store extends EventEmitter {
 }
 
 export const store = new Store();
-process.on('SIGINT', () => { store.flush(); process.exit(0); });
-process.on('SIGTERM', () => { store.flush(); process.exit(0); });
+// The last save on the way out, given up to 5 s.
+const finalSave = () => Promise.race([store.flush({ sweep: true }), new Promise((r) => setTimeout(r, 5000).unref())]).finally(() => process.exit(0));
+process.on('SIGINT', finalSave);
+process.on('SIGTERM', finalSave);

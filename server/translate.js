@@ -1,26 +1,32 @@
 // English translation for the non-English text that reaches the screen. The desk already writes event headlines and
 // summaries in English; what is left is raw outlet titles in the source list, keyword-mode headlines, and the names
 // of concerts and club nights. Those go to the fast tier (llm.js) in batches (up to 100 strings, every 6 minutes), each string
-// once: results are cached on disk (data/translations.json), so a restart or a happenings refresh costs nothing.
+// once: results are cached (table translations in PostgreSQL; data/newsmap.db and before that a translations.json of
+// 6 MB rewritten every minute, until 2026-12-09), so a restart or a happenings refresh costs nothing. A save writes only new rows.
 // A full day is a few thousand short strings, a few cents.
-import fs from 'node:fs';
-import { writeFileAtomicSync } from './util.js';
-import path from 'node:path';
 import { askModel, llmAvailable } from './llm.js';
 import { z } from 'zod';
-import { DATA_DIR } from './config.js';
+import { take, write } from './pg/ready.js';
 
-const FILE = path.join(DATA_DIR, 'translations.json');
 const MAX_CACHE = 30_000;
 const cache = new Map(); // text -> English, or '' when the model returned it unchanged (already English)
-try { for (const [k, v] of JSON.parse(fs.readFileSync(FILE, 'utf8'))) cache.set(k, v); } catch { /* first run */ }
-let dirty = false;
+// Oldest first (insertion order, like the Map's), so the oldest are the first to go.
+for (const { text, en } of take('translations')) cache.set(text, en);
+const added = new Set(), removed = new Set(); // keys to write / delete at the next flush
+const remember = (text, en) => { cache.set(text, en); added.add(text); removed.delete(text); };
 function flush() {
-  if (!dirty) return;
-  // The oldest entries go from memory as well as from the file; the Map used to grow for as long as the server ran.
-  for (const k of cache.keys()) { if (cache.size <= MAX_CACHE) break; cache.delete(k); }
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); writeFileAtomicSync(FILE, JSON.stringify([...cache.entries()])); dirty = false; }
-  catch (e) { console.error('[translate] save failed', e.message); }
+  // The oldest entries go from memory as well as from the database; the Map used to grow for as long as the server ran.
+  for (const k of cache.keys()) { if (cache.size <= MAX_CACHE) break; cache.delete(k); added.delete(k); removed.add(k); }
+  if (!added.size && !removed.size) return;
+  const ops = [...[...removed].map((text) => ({ t: 'trDel', text })), ...[...added].filter((k) => !removed.has(k)).map((text) => ({ t: 'tr', text, en: cache.get(text) ?? '' }))];
+  const wasAdded = [...added], wasRemoved = [...removed];
+  added.clear(); removed.clear();
+  // Kept for the next minute when the write fails (unless the key changed meanwhile).
+  write(ops).catch((e) => {
+    for (const k of wasAdded) if (!removed.has(k) && cache.has(k)) added.add(k);
+    for (const k of wasRemoved) if (!added.has(k)) removed.add(k);
+    console.error('[translate] save failed', e.code || e.message);
+  });
 }
 setInterval(flush, 60_000).unref();
 process.on('exit', flush);
@@ -95,9 +101,8 @@ async function run() {
       if (en === undefined) return;
       // A translation is about as long as its original. One that is many times longer is not a translation (the
       // strings are untrusted text and share a batch): the original stays.
-      if (en.length > Math.max(120, text.length * 4)) { cache.set(text, ''); dirty = true; return; }
-      cache.set(text, en && en !== text ? en : '');
-      dirty = true;
+      if (en.length > Math.max(120, text.length * 4)) { remember(text, ''); return; }
+      remember(text, en && en !== text ? en : '');
       if (en && en !== text) for (const cb of cbs) { try { cb(en); } catch (e) { console.error('[translate] callback', e.message); } }
     });
   } catch (e) {

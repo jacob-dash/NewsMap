@@ -1,13 +1,17 @@
 import './log.js';
 import './heapdiag.js';
+// Nova, the Discord bridge, the vault engine, the anime site and the T3 pin watcher start here, before anything below
+// waits for PostgreSQL (server/pg/ready.js), so a database outage never takes them down.
+import { startVaultOnce } from './keepalive.js';
 import express from 'express';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { config, DATA_DIR } from './config.js';
-import { writeFileAtomic } from './util.js';
+import { config } from './config.js';
 import { store, searchArchive } from './store.js';
+import { writeDocSoon, dbState } from './pg/ready.js';
+import { startPublisher, publisherStatus } from './pg/publish.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
 import { startGeoCheck, geoCheckStatus } from './geocheck.js';
@@ -18,7 +22,7 @@ import { startHappenings, happeningsStatus } from './happenings.js';
 import { requireAuth, isAuthed, me, prepareAuth } from './auth.js';
 import { ensureNotesKey } from './notes-key.js';
 import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound, isLocalRequest, siteOrigin } from './security.js';
-import { healthRoute, eventListRoute, streamSlots } from './public-feeds.js';
+import { healthRoute, eventListRoute, streamSlots, publicProblems } from './public-feeds.js';
 import { startMemoryGuard, startFetchPoolSweep } from './memory.js';
 import { usageSummary, startUsageLog } from './usage.js';
 import { llmAvailable, llmStatus } from './llm.js';
@@ -30,17 +34,17 @@ import { extraRoutes } from './routes/extras.js';
 import { scheduleRoutes } from './routes/schedule.js';
 import { startDigest } from './digest.js';
 import { startFigures, figuresStatus } from './figures.js';
-import { startVault, vaultStatus } from './vault.js';
+import { vaultStatus } from './vault.js';
 import { startNetguard, netguardStatus } from './netguard.js';
 import { vaultRoutes, vaultHostGate } from './routes/vault.js';
 import { startDesktop, desktopStatus } from './desktop.js';
 import { desktopRoutes } from './routes/desktop.js';
 import { startContext, contextStatus } from './context.js';
 import { startWallFeed, wallFeedStatus } from './wallfeed.js';
-import { startNova, novaStatus } from './nova.js';
-import { startAnimeSite, animeSiteStatus } from './animesite.js';
-import { startT3Pins, t3PinsStatus } from './t3pins.js';
-import { startDiscord, discordStatus } from './discord.js';
+import { novaStatus } from './nova.js';
+import { animeSiteStatus } from './animesite.js';
+import { t3PinsStatus } from './t3pins.js';
+import { discordStatus } from './discord.js';
 import { startMuteKey } from './mutekey.js';
 import { startActivity } from './activity.js';
 import { startClipboard } from './clipboard.js';
@@ -48,16 +52,19 @@ import { startTunnel, tunnelStatus } from './tunnel.js';
 import { startSites, sitesStatus } from './sites.js';
 import { startGatewayManager } from './omniroute.js';
 import { clipboardRoutes } from './routes/clipboard.js';
+import { gatewaySettings, startAnubis, anubisStatus } from './anubis.js';
+import { localKey, localKeyCookie, localSession } from './local-key.js';
 import { clients, broadcast, openStream, pingAll } from './stream.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 await prepareAuth();
 ensureNotesKey();
+localKey(); // this boot's key for the private add-ons (local-key.js), made now so scripts find the file
 app.disable('x-powered-by');
 // Trust forwarding headers only from an explicitly configured proxy network.
 if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY.split(',').map((s) => s.trim()));
-app.use(securityHeaders, sameOrigin);
+app.use(securityHeaders, sameOrigin, localKeyCookie);
 app.use('/api', rateLimit('api', 300));
 app.use('/api/archive', rateLimit('archive', 20));
 app.use(express.json({ limit: '256kb' }));
@@ -88,7 +95,7 @@ app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   res.type('html').send(indexHtml.replace('<title>News</title>', () => head).replace(/(href|src)="([^"/:#][^":]*)"/g, '$1="/$2"'));
 });
 // Liveness for an uptime probe (public answer only { ok }: public-feeds.js).
-healthRoute(app, () => {
+const healthCheck = () => {
   const t = triageStatus();
   const lastPoll = sourceSummary().lastPollAt;
   const stale = (iso, mins) => !iso || Date.now() - Date.parse(iso) > mins * 60_000;
@@ -96,10 +103,17 @@ healthRoute(app, () => {
   if (stale(lastPoll, 15)) problems.push('no source polled in 15 min');
   if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt || store.stats.startedAt, 30)) problems.push('triage has not run in 30 min');
   if (t.mode === 'heuristic' && llmAvailable()) problems.push(t.reason);
+  if (!dbState.ok) problems.push('database unreachable');
   // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
   const tunnel = tunnelStatus().state;
   return { problems, details: { tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
-});
+};
+healthRoute(app, healthCheck);
+// What the public tier (server/public) shows about the pipeline: kv row public:status, written by the publisher.
+const publicFeedStatus = () => {
+  const t = triageStatus(), { problems, details } = healthCheck();
+  return { triage: { mode: t.mode, ...(t.label ? { label: String(t.label).slice(0, 40) } : {}) }, events: store.events.size, problems: publicProblems(problems), categories: CATEGORIES, maxAgeHours: config.maxAgeHours, lastPollAt: details.lastPollAt, lastTriageAt: details.lastTriageAt };
+};
 // Past events (older than the live window) from data/archive: ?q=words&from=YYYY-MM-DD&to=YYYY-MM-DD&id=ev_x&limit=200
 app.get('/api/archive', async (req, res) => {
   if (!archiveBudget(req)) return res.set('Retry-After', '60').status(429).json({ error: 'The archive is busy. Try again in a minute.' });
@@ -114,8 +128,9 @@ app.get('/api/me', me);
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
-app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { writeFileAtomic(path.join(DATA_DIR, 'perf-last.json'), JSON.stringify(req.body, null, 1)).catch(() => {}); res.json({ ok: true }); });
+app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { writeDocSoon('perf-last.json', req.body); res.json({ ok: true }); });
 animeRoutes(app);
+app.get('/api/local-session', localSession);
 clipboardRoutes(app);
 
 // ---- SSE ----
@@ -164,9 +179,10 @@ setInterval(pingAll, 20000).unref();
 function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
-    stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, clients: clients.size,
+    stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, lastSave: store.lastFlush, clients: clients.size,
     traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), t3Pins: t3PinsStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
-    sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled },
+    db: dbState, publish: publisherStatus(),
+    sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled, gateway: anubisStatus() },
   };
 }
 
@@ -216,38 +232,47 @@ startAnime();
 startWatch();
 startDigest();
 startFigures();
-startVault();
+startVaultOnce();
 startNetguard();
 startTunnel();
 startDesktop();
 startContext();
 startWallFeed();
-startNova();
-startAnimeSite();
-startT3Pins();
 startSites();
-startDiscord();
 startMuteKey();
 startActivity();
 startClipboard();
 startUsageLog();
 startMemoryGuard(() => store.flush());
-// A crash (uncaught exception) saves the state on the way out too. Here rather than in store.js, so a test that
-// imports the store never writes to the real data folder.
-process.on('exit', () => store.flush());
+// (A save on 'exit' is gone: the database write is asynchronous and would never finish there. The store saves every
+// 15 s and on SIGINT/SIGTERM.)
 startFetchPoolSweep();
+// The scheduled task runs this server through sphere-run with NM_GATEWAY=self: the server then runs the whole front
+// itself, the edge on the public port (below) and Anubis behind it (server/anubis.js). The old supervisor
+// (scripts/run-server.ps1, kept as a fallback) sets EDGE_BIND and starts Anubis on its own instead.
+const selfGateway = process.env.NM_GATEWAY === 'self';
+if (selfGateway) {
+  if (config.anubisEnabled) {
+    const g = gatewaySettings();
+    process.env.EDGE_BIND = `127.0.0.1:${g.publicPort}`;
+    process.env.EDGE_TARGET = `http://127.0.0.1:${g.anubisPort}`;
+  } else { delete process.env.EDGE_BIND; delete process.env.EDGE_TARGET; }
+}
 const server = app.listen(config.port, config.bindHost, () => {
   console.log(`NewsMap listening on http://localhost:${config.port}`);
   console.log(`Triage: ${JSON.stringify(triageStatus())}`);
   startScheduler();
   startTriage();
   startGeoCheck();
+  // The public tier's feed (table event_wire + the public status), from this process: the only writer.
+  startPublisher({ status: publicFeedStatus });
   // With Anubis on, the supervisor (scripts/run-server.ps1) sets EDGE_BIND: the public port's small proxy in front of
   // Anubis runs here instead of in its own node process. Without its public port the site is unreachable, so a failure
   // ends this process and the supervisor starts everything again.
   if (process.env.EDGE_BIND) {
     import('./edge.js').then((m) => m.startEdge()).catch((e) => { console.error(`[edge] could not listen on ${process.env.EDGE_BIND}: ${e.code || e.message}`); process.exit(1); });
   }
+  if (selfGateway && config.anubisEnabled) startAnubis();
 });
 function hardenServer(listener) {
   listener.headersTimeout = 15_000;

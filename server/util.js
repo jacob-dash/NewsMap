@@ -1,25 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { writeAtomic } from './sphere-kit.js';
 
 export const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 
 // Saves a data file by writing beside it and renaming over it, so a crash mid-write leaves the old copy rather than a
-// cut-off file (which every loader reads as "nothing saved yet": the ship classes, the usage ledger, the figures...).
-let tmpSeq = 0;
-const tmpOf = (file) => `${file}.${process.pid}.${++tmpSeq}.tmp`;
-// On Windows a rename over a file another program has open just then (a virus scanner, a backup, a reader) fails with
-// EPERM, EBUSY or EACCES; it goes through a moment later, so it is tried a few more times (about 0.6 s in all).
-async function renameOver(tmp, file) {
-  for (let i = 0; ; i++) {
-    try { return await fs.promises.rename(tmp, file); }
-    catch (e) { if (i >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; await sleep(20 * 2 ** i); }
-  }
-}
-export async function writeFileAtomic(file, data) {
-  const tmp = tmpOf(file);
-  try { await fs.promises.writeFile(tmp, data); await renameOver(tmp, file); }
-  catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
-}
+// cut-off file (which every loader reads as "nothing saved yet": the usage ledger, the figures...). Both forms are
+// sphere-kit's writeAtomic (unique temp file, fsync, rename retried while Windows holds the target); the async one
+// keeps the old promise interface for its callers. The files are small (the large state moved to db.js).
+export async function writeFileAtomic(file, data) { writeAtomic(file, data); }
+export const writeFileAtomicSync = (file, data) => writeAtomic(file, data);
 // Changes a JSON settings file: reads what is there, lays the keys `change(current)` returns over it and saves it
 // atomically. Changes to one file run one at a time, each reading the file inside its turn, so two that arrive
 // together cannot write over each other or leave a cut-off file. A file that is missing or not JSON counts as {}.
@@ -35,11 +25,6 @@ export function updateJsonFile(file, change) {
   });
   jsonTurns.set(file, task.catch(() => {}));
   return task;
-}
-export function writeFileAtomicSync(file, data) {
-  const tmp = tmpOf(file);
-  try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, file); }
-  catch (e) { try { fs.unlinkSync(tmp); } catch { /* never written */ } throw e; }
 }
 export const hoursAgo = (h) => Date.now() - h * 3600_000;
 

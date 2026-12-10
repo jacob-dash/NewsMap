@@ -9,7 +9,7 @@
 
   // ---- Server ----
   async function api(method, url, body) {
-    const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const r = await NM.privateFetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
     if (r.status === 401) { setAuthed(false); close(); throw new Error('Sign in to use notes'); }
     const j = r.status === 204 ? null : await r.json().catch(() => null);
     if (!r.ok) throw new Error(j?.error || `Could not reach the server (${r.status})`);

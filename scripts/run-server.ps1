@@ -36,7 +36,7 @@ while ($true) {
     } else { Remove-Item Env:EDGE_BIND, Env:EDGE_TARGET -ErrorAction SilentlyContinue }
     # Anubis's Go settings (set below) are for Anubis only, not for the server and what it starts.
     Remove-Item Env:GOMEMLIMIT, Env:GOGC -ErrorAction SilentlyContinue
-    $newsChild = Start-Process -FilePath $NodePath -ArgumentList 'server/index.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/server-$newsRun.log" -RedirectStandardError "data/server-$newsRun-error.log" -PassThru
+    $newsChild = Start-Process -FilePath $NodePath -ArgumentList '--experimental-sqlite --disable-warning=ExperimentalWarning server/index.js' -WorkingDirectory $newsRoot -WindowStyle Hidden -RedirectStandardOutput "data/server-$newsRun.log" -RedirectStandardError "data/server-$newsRun-error.log" -PassThru
     Add-Content -LiteralPath 'data/supervisor.log' -Value "$(Get-Date -Format o) Started server PID $($newsChild.Id)."
     if ($newsConfig.anubis) {
       # A normal start listens in ~15 s, but with the PC pegged (builds, Defender scans) loading the store took over

@@ -13,6 +13,14 @@ export const seenLine = (id, ts) => `${String(id).replace(/[\r\n]/g, ' ')} ${ts.
 // one-in-ten-trillion chance per lookup at this size, and the cost would be one skipped feed item.
 // The ids themselves are not kept: the file is the only full copy (see compactSeenFile).
 const HEX16 = /^[0-9a-f]{16}/;
+// The 64-bit key of an id, as two unsigned 32-bit halves [hi, lo].
+export function seenKey(id) {
+  let s = String(id);
+  if (!HEX16.test(s)) s = crypto.createHash('sha1').update(s).digest('hex');
+  return [parseInt(s.slice(0, 8), 16), parseInt(s.slice(8, 16), 16)];
+}
+// The same key as PostgreSQL's signed bigint, in decimal (the seen table, server/pg).
+export const seenKeyText = (hi, lo) => BigInt.asIntN(64, (BigInt(hi) << 32n) | BigInt(lo)).toString();
 // The table doubles at 85 % full and a prune sizes it to at most 70 %. Linear probing over flat typed arrays stays a
 // handful of reads even at 85 %, and the old 60 % / 50 % rule had 1.4 million ids in a 4-million-slot table (48 MB)
 // instead of a 2-million one (24 MB).
@@ -33,6 +41,14 @@ export class SeenSet {
     return ~i;
   }
   has(id) { return this.find(id) >= 0; }
+  // Adds a key read back from the database (time in seconds); a key already present keeps the later time.
+  setKey(hi, lo, sec) {
+    if (this.size + 1 > this.cap * MAX_LOAD) this.rebuild(this.cap * 2, 0);
+    let i = lo & this.mask;
+    while (this.ts[i]) { if (this.hi[i] === hi && this.lo[i] === lo) { if (sec > this.ts[i]) this.ts[i] = sec; return this; } i = (i + 1) & this.mask; }
+    this.hi[i] = hi; this.lo[i] = lo; this.ts[i] = Math.max(1, sec); this.size++;
+    return this;
+  }
   get(id) { const i = this.find(id); return i >= 0 ? this.ts[i] * 1000 : undefined; }
   set(id, ms) {
     let i = this.find(id);

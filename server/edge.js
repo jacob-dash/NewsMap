@@ -28,9 +28,12 @@ import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 export const SCOPE_HEADER = 'x-newsmap-pass-scope';
+// What the cluster edge marks its requests with (auth.js viaCluster), and the cluster's key (cluster-key.js), which is
+// only ever sent straight to the node: neither is taken from a client.
+export const VIA_HEADER = 'x-newsmap-via';
 const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
 // Request headers that describe one connection only, or that only the edge may set.
-const DROP = new Set(['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade', 'x-real-ip', 'x-forwarded-for', 'forwarded', SCOPE_HEADER]);
+const DROP = new Set(['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade', 'x-real-ip', 'x-forwarded-for', 'forwarded', SCOPE_HEADER, VIA_HEADER, 'x-newsmap-cluster']);
 const DROP_REPLY = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'trailer', 'upgrade']);
 
 // The client's address: see 1. above.
@@ -65,13 +68,14 @@ export function badPath(url) {
 }
 
 // The headers sent on to the gateway.
-export function forwardHeaders(req, trustForwarded = false) {
+export function forwardHeaders(req, trustForwarded = false, via = '') {
   const out = {};
   for (const [k, v] of Object.entries(req.headers)) if (!DROP.has(k)) out[k] = v;
   const ip = edgeClientIp(req.socket?.remoteAddress, req.headers, trustForwarded);
   out['x-real-ip'] = ip;
   out['x-forwarded-for'] = ip;
   out[SCOPE_HEADER] = `${String(req.headers.host || '').toLowerCase()}|${scopeKey(ip)}`;
+  if (via) out[VIA_HEADER] = via;
   return out;
 }
 
@@ -82,14 +86,15 @@ const plain = (res, status, text) => {
 };
 
 // backend + trusted: see 4. above (trusted(req) says whether a request may skip the gateway).
-export function createEdge({ target, backend, trusted, trustForwarded = false }) {
+// via: a mark for everything this edge passes on (the cluster edge: 'cluster').
+export function createEdge({ target, backend, trusted, trustForwarded = false, via = '' }) {
   const to = new URL(target), direct = backend ? new URL(backend) : null;
   if (to.protocol !== 'http:' || (direct && direct.protocol !== 'http:')) throw new Error('EDGE_TARGET must be an http:// address');
   const agent = new http.Agent({ keepAlive: true, maxSockets: 512 });
   const server = http.createServer((req, res) => {
     if (badPath(req.url)) return plain(res, 404, 'Not found');
-    const via = direct && trusted?.(req) ? direct : to;
-    const up = http.request({ host: via.hostname, port: via.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req, trustForwarded), agent }, (reply) => {
+    const dest = direct && trusted?.(req) ? direct : to;
+    const up = http.request({ host: dest.hostname, port: dest.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req, trustForwarded, via), agent }, (reply) => {
       const headers = {};
       for (const [k, v] of Object.entries(reply.headers)) if (!DROP_REPLY.has(k)) headers[k] = v;
       res.writeHead(reply.statusCode || 502, headers);
@@ -125,6 +130,14 @@ export async function startEdge({ bind = process.env.EDGE_BIND || '127.0.0.1:300
   const edge = createEdge({ target, backend, trusted });
   await new Promise((resolve, reject) => { edge.once('error', reject); edge.listen(port, host, () => { edge.off('error', reject); resolve(); }); });
   console.log(`[edge] http://${bind} -> ${target} (signed-in admins -> ${backend})`);
+  // The cluster's way in (hostlink): the same edge on a port of its own. What it passes on is marked, and a signed-in
+  // request goes to the node's cluster port, so nothing that arrives here is ever taken for this PC.
+  if (config.cluster.edgePort && config.cluster.edgePort !== port) {
+    const clusterBackend = `http://127.0.0.1:${config.cluster.port}`;
+    const clusterEdge = createEdge({ target, backend: clusterBackend, trusted, via: 'cluster' });
+    clusterEdge.on('error', (e) => console.error(`[edge] the cluster port ${config.cluster.edgePort} is not available: ${e.code || e.message}`));
+    clusterEdge.listen(config.cluster.edgePort, '127.0.0.1', () => console.log(`[edge] cluster: http://127.0.0.1:${config.cluster.edgePort} -> ${target} (signed-in admins -> ${clusterBackend})`));
+  }
   return edge;
 }
 

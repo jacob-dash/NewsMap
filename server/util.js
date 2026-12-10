@@ -98,7 +98,8 @@ export function stripHtml(s) {
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    // A number that is no character (too large, or half a surrogate pair) becomes U+FFFD instead of a RangeError.
+    .replace(/&#(\d+);/g, (_, n) => { const c = Number(n); return c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF) ? '�' : String.fromCodePoint(c); })
     .replace(/\s+/g, ' ')
     .trim();
 }

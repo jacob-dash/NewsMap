@@ -248,5 +248,11 @@ export const config = {
     python: (process.env.NOVA_PYTHON || '').trim(),
     show: (process.env.NOVA_SHOW ?? 'true') !== 'false',
   },
+  // Where hostlink (the k3s cluster's way to this PC) ends: a node port and an edge port of their own, on which no
+  // request is ever "this PC" (auth.js). NM_CLUSTER_PORT=0 turns both off. See cluster-key.js for the key.
+  cluster: (() => {
+    const port = num(process.env.NM_CLUSTER_PORT, num(process.env.PORT, 3000) + 10);
+    return { port: port > 0 ? port : 0, edgePort: port > 0 ? num(process.env.NM_CLUSTER_EDGE_PORT, port - 1) : 0, keyFile: path.join(DATA_DIR, 'cluster.key') };
+  })(),
   userAgent: 'NewsMap/0.1 (personal live news map; contact: local)',
 };

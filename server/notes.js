@@ -51,7 +51,7 @@ function load() {
     console.warn(`[notes] data/notes.json cannot be read: ${e.message}`);
     throw fail(500, 'The notes file cannot be read');
   }
-  if (Array.isArray(raw)) { notes = raw; save(); console.log('[notes] encrypted the notes file'); return notes; } // older plain file
+  if (Array.isArray(raw)) { notes = raw; save().catch(() => {}); console.log('[notes] encrypted the notes file'); return notes; } // older plain file
   try { return (notes = openNotes(raw)); } catch (e) {
     if (e.status) throw e;
     console.warn(`[notes] data/notes.json cannot be decrypted: ${e.message}`);
@@ -63,8 +63,10 @@ function load() {
 let writing = Promise.resolve();
 function save() {
   const body = sealNotes(notes);
-  writing = writing.then(() => writeDoc('notes.json', JSON.parse(body))).catch((e) => console.warn(`[notes] cannot save: ${e.code || e.message}`));
-  return writing;
+  const saved = writing.then(() => writeDoc('notes.json', JSON.parse(body)));
+  writing = saved.catch(() => {}); // the next save still runs
+  // A save that failed is the caller's to know: it puts the note back as it was and the page says so.
+  return saved.catch((e) => { console.warn(`[notes] cannot save: ${e.code || e.message}`); throw fail(503, 'The note could not be saved. Try again in a moment.'); });
 }
 
 // Only the fields a client may set, each checked. Unknown fields are dropped; a wrong type is an error.
@@ -84,19 +86,22 @@ export async function createNote(input) {
   if (list.length >= LIMITS.notes) throw fail(409, `There is room for ${LIMITS.notes} notes; delete one first`);
   const now = new Date().toISOString();
   const note = { id: crypto.randomBytes(9).toString('base64url'), title: '', body: '', pinned: false, ...cleanNote(input), createdAt: now, updatedAt: now };
-  list.push(note); await save();
+  list.push(note);
+  try { await save(); } catch (e) { const i = list.indexOf(note); if (i >= 0) list.splice(i, 1); throw e; }
   return note;
 }
 export async function updateNote(id, input) {
   const note = load().find((n) => n.id === id);
   if (!note) throw fail(404, 'That note no longer exists');
   const patch = cleanNote(input), edited = (patch.title !== undefined && patch.title !== note.title) || (patch.body !== undefined && patch.body !== note.body);
+  const before = { ...note };
   Object.assign(note, patch); if (edited) note.updatedAt = new Date().toISOString(); // pinning does not reorder by time
-  await save();
+  try { await save(); } catch (e) { Object.assign(note, before); throw e; }
   return note;
 }
 export async function deleteNote(id) {
   const list = load(), i = list.findIndex((n) => n.id === id);
   if (i < 0) throw fail(404, 'That note no longer exists');
-  list.splice(i, 1); await save();
+  const [gone] = list.splice(i, 1);
+  try { await save(); } catch (e) { list.splice(Math.min(i, list.length), 0, gone); throw e; }
 }

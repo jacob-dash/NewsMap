@@ -14,7 +14,10 @@ function open(d) {
   try {
     fs.mkdirSync(DIR, { recursive: true });
     stream?.end();
-    stream = fs.createWriteStream(path.join(DIR, `${d}.log`), { flags: 'a' });
+    const next = fs.createWriteStream(path.join(DIR, `${d}.log`), { flags: 'a' });
+    // A full disk or a locked file must not end the server (an 'error' nobody listens for does): stdout only then.
+    next.on('error', () => { if (stream === next) stream = null; });
+    stream = next;
     day = d;
     for (const f of fs.readdirSync(DIR)) if (/^\d{4}-\d{2}-\d{2}\.log$/.test(f) && f.slice(0, 10) < new Date(Date.now() - KEEP_DAYS * 86400_000).toISOString().slice(0, 10)) fs.unlinkSync(path.join(DIR, f));
   } catch { stream = null; }

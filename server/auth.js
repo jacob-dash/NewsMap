@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { config } from './config.js';
 import { persistEnv } from './settings.js';
 import { identity } from './sphere-auth.js';
+import { clusterKeyOk } from './cluster-key.js';
 
 const allowed = (id) => typeof id === 'string' && /^\d{1,20}$/.test(id) && config.adminGithubIds.includes(id);
 
@@ -45,8 +46,26 @@ export async function prepareAuth() {
 const LOOPBACK_IP = /^(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i;
 const LOOPBACK_NAME = /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\])$/i;
 const RELAYED = new Set(['cdn-loop', 'true-client-ip', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded']);
+// A request that came in from the k3s cluster: on the cluster node port (hostlink ends there, config.cluster), or
+// through the cluster edge, which marks what it passes on with X-NewsMap-Via (the edge drops any copy a client sends).
+// Its connection is loopback too (the ssh tunnel), so it must be told apart from a program on this PC. A local program
+// that fakes the mark only makes itself a visitor.
+export const viaCluster = (req) => Boolean(config.cluster.port && req.socket?.localPort === config.cluster.port) || req.headers?.['x-newsmap-via'] !== undefined;
+// The cluster's own callers (cluster-key.js): the key, sent straight to the cluster node port with a loopback Host,
+// counts for the AniList routes and for reading /api/status, nothing else.
+const CLUSTER_MAY = (req) => { const p = String(req.originalUrl || req.url || '').split('?')[0]; if (/\.\.|%|\\/.test(p)) return false; return p.startsWith('/api/anime/') || ((req.method === 'GET' || req.method === 'HEAD') && p === '/api/status'); };
+export function clusterOwner(req) {
+  if (!config.cluster.port || req.socket?.localPort !== config.cluster.port || req.headers?.['x-newsmap-via'] !== undefined) return false;
+  if (!LOOPBACK_IP.test(String(req.socket?.remoteAddress || ''))) return false;
+  let host;
+  try { host = new URL(`http://${req.headers?.host}`).hostname; } catch { return false; }
+  return LOOPBACK_NAME.test(host) && CLUSTER_MAY(req) && clusterKeyOk(req);
+}
+// A program that may call without a visitor's limits: one on this PC, or the cluster's with its key.
+export const ownProgram = (req) => thisPc(req) || clusterOwner(req);
 export function thisPc(req) {
   if (!LOOPBACK_IP.test(String(req.socket?.remoteAddress || ''))) return false;
+  if (viaCluster(req)) return false;
   const h = req.headers || {};
   let host;
   try { host = new URL(`http://${h.host}`).hostname; } catch { return false; }
@@ -54,8 +73,9 @@ export function thisPc(req) {
   for (const k of Object.keys(h)) if (RELAYED.has(k) || k.startsWith('cf-') || k.startsWith('x-sphere-')) return false;
   if (h['x-real-ip'] !== undefined && !LOOPBACK_IP.test(String(h['x-real-ip']).trim())) return false;
   if ([undefined, 'none', 'same-origin'].includes(h['sec-fetch-site'])) return true;
-  // A link from elsewhere still opens the page as the owner (as a SameSite=Lax cookie would), but nothing else does.
-  return (req.method === 'GET' || req.method === 'HEAD') && h['sec-fetch-mode'] === 'navigate';
+  // A link from elsewhere still opens the page as the owner (as a SameSite=Lax cookie would), but nothing else does:
+  // only the top-level page load itself, not a frame another site puts this address in.
+  return (req.method === 'GET' || req.method === 'HEAD') && h['sec-fetch-mode'] === 'navigate' && h['sec-fetch-dest'] === 'document';
 }
 
 // The PUBLIC_HOSTS name a request was addressed to (a Cloudflare Tunnel name, always https), or ''.
@@ -79,8 +99,10 @@ export function sphereSession(req) {
 }
 // This PC's owner has no GitHub id: it is never the vault's owner (no unlock without the passphrase from here).
 const LOCAL = Object.freeze({ u: 'this PC', v: 'local', i: 0, local: true });
+const CLUSTER = Object.freeze({ u: 'cluster', v: 'cluster', i: 0, cluster: true });
 export function session(req) {
   if (thisPc(req)) return LOCAL;
+  if (clusterOwner(req)) return CLUSTER;
   return sphereSession(req);
 }
 // A guest (vault name only, see sphereSession) is never signed in as far as NewsMap is concerned.

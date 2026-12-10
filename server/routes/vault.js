@@ -32,7 +32,15 @@ const wake = (req, res, s) => {
 // Guest links (vault name only): the library may be read while the owner has it open, nothing else. No unlock, no
 // writes of any kind (adding, favourites, deleting, settings, passphrase, lock), no queue, stats or lock state.
 const GUEST_READ = /^\/api\/(?:(?:galleries|videos|images)(?:\/\d{1,12})?|images\/tags|tags|suggest)\/?$/;
-export const guestMay = (req) => isRead(req) && (!req.path.startsWith('/api/') || GUEST_READ.test(req.path));
+// Express leaves req.path percent-encoded and the engine decodes it, so /%61pi/queue would pass a test of the raw path
+// and reach /api/queue. A guest path is decoded first, and any that still holds a '%' (encoded, or double-encoded) is
+// refused: the library's own paths never need one (file names are plain, see the engine's SAFE_NAME).
+export const guestMay = (req) => {
+  if (!isRead(req) || String(req.path).includes('%')) return false;
+  let p;
+  try { p = decodeURIComponent(req.path); } catch { return false; }
+  return !p.startsWith('/api/') || GUEST_READ.test(p);
+};
 async function guest(req, res, proxy) {
   if (!guestMay(req)) return refuse(res, 403, 'Guests can only browse the library');
   // The page shell and its files are not library content. Everything else only while the vault is already open (the

@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { isAuthed } from './auth.js';
 import { clientIp, clientKey, isLocalRequest, rateLimit } from './security.js';
 import { listWire } from './stream.js';
+import { health } from './sphere-kit.js';
 
 const gzip = promisify(zlib.gzip);
 
@@ -21,7 +22,18 @@ export function healthRoute(app, check) {
     if (!isLocalRequest(req) && !isAuthed(req)) return res.status(status).json({ ok: !problems.length });
     res.status(status).json({ ok: !problems.length, problems, ...details });
   });
+  // The shared spherein.space health path (auth-spherein-space docs/conventions.md): { ok, problems }, 200 or 503,
+  // from the same check. Open like /api/health; the public answer names only the problems with fixed wording (a
+  // triage fallback reason can carry an upstream error message), this PC and signed-in users get them as they are.
+  app.get('/healthz', (req, res) => {
+    const { problems } = check();
+    const full = isLocalRequest(req) || isAuthed(req);
+    const shown = full ? problems : publicProblems(problems);
+    res.set('Cache-Control', 'no-store').status(problems.length ? 503 : 200).json(health(!problems.length, { problems: shown }));
+  });
 }
+const PUBLIC_PROBLEMS = new Set(['no source polled in 15 min', 'triage has not run in 30 min', 'database unreachable']);
+export const publicProblems = (problems) => [...new Set(problems.map((p) => (PUBLIC_PROBLEMS.has(p) ? p : 'triage is in fallback mode')))];
 
 // The live list is the biggest public answer (thousands of events). Each event travels trimmed to what the map and
 // its popup show (listWire); the story timeline fetches one event in full. The serialised list is kept for a few

@@ -6,7 +6,7 @@
   const list = $('#clipboardList'), find = $('#clipboardFind'), message = $('#clipboardMessage');
   let authed = false, open = false, entries = [], paused = false, generation = 0, signature = '', copying = false;
   async function api(method = 'GET', body, suffix = '') {
-    const r = await fetch(`/api/clipboard${suffix}`, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const r = await window.NewsMap.privateFetch(`/api/clipboard${suffix}`, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
     if (r.status === 401) { setAuth(false); throw new Error('Sign in to use clipboard history.'); }
     if (!r.ok) throw new Error('Clipboard history could not be updated. Try again.');
     return r.json();

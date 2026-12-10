@@ -1,15 +1,14 @@
 // Morning brief: one short summary of the last 24 hours, written once a day by the small model. It is the only
 // scheduled Claude call outside triage, and it is small: about sixty event lines in, a few hundred words out. Nothing
 // a visitor does can trigger it; only the clock here and the signed-in refresh button. DIGEST=false turns it off.
-import fs from 'node:fs';
-import { writeFileAtomic } from './util.js';
-import path from 'node:path';
 import { askModel, llmAvailable } from './llm.js';
-import { config, DATA_DIR } from './config.js';
+import { config } from './config.js';
 import { store } from './store.js';
+import { readDoc, writeDoc } from './pg/ready.js';
 import { countryName, findPlaceInText } from './gazetteer.js';
 
-const FILE = path.join(DATA_DIR, 'digest.json');
+// Saved as kv row 'doc:digest.json' in PostgreSQL (data/digest.json until 2026-12-09); the public tier reads it there.
+const DOC = 'digest.json';
 // The brief is grouped here, not left to the model: small models asked to "merge the same story" still list every
 // event on its own line, so the same country turns up five times. Code sorts the events into groups (a country, or a
 // war that spans borders); the model writes exactly one bullet per group.
@@ -129,7 +128,7 @@ export function trimBullets(text, n) {
 }
 
 let digest = null;
-try { digest = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* none yet */ }
+try { digest = readDoc(DOC); } catch { /* none yet */ }
 // A brief saved by an older version may still hold links; new ones are cleaned when written (generateDigest).
 if (digest?.text) digest.text = plainBrief(digest.text);
 let running = null, lastError = null, lastTry = 0;
@@ -189,7 +188,7 @@ export function generateDigest() {
     if (msg.refusal || !text) throw new Error(`The model returned no brief${msg.refusal ? ' (refusal)' : ''}`);
     digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: msg.model, cost: msg.cost };
     lastError = null;
-    await writeFileAtomic(FILE, JSON.stringify(digest)).catch((e) => console.warn(`[digest] cannot save: ${e.message}`));
+    await writeDoc(DOC, digest).catch((e) => console.warn(`[digest] cannot save: ${e.code || e.message}`));
     console.log(`[digest] brief written from ${ctx.count} events on ${msg.model}${msg.cost != null ? ` ($${msg.cost.toFixed(4)})` : ''}`);
     return digest;
   })().catch((e) => { lastError = e.message; console.warn(`[digest] failed: ${e.message}`); throw e; }).finally(() => { running = null; });

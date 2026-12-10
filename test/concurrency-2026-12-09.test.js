@@ -45,10 +45,11 @@ test('a change sees what the change before it saved, and a broken or missing fil
 
 test('writeFileAtomic tries again when Windows refuses the rename for a moment', async () => {
   const file = path.join(dir, 'busy.json');
-  const real = fs.promises.rename;
+  const real = fs.renameSync; // sphere-kit's writeAtomic renames synchronously
   let refusals = 3;
-  fs.promises.rename = async (...a) => { if (refusals-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' }); return real(...a); };
-  try { await writeFileAtomic(file, 'saved'); } finally { fs.promises.rename = real; }
+  fs.renameSync = (...a) => { if (refusals-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' }); return real(...a); };
+  try { await writeFileAtomic(file, 'saved'); } finally { fs.renameSync = real; }
+  assert.ok(refusals < 0, 'the rename was retried');
   assert.equal(fs.readFileSync(file, 'utf8'), 'saved');
 });
 

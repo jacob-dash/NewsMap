@@ -2,15 +2,13 @@
 // shape (fires, storm tracks, volcanoes), rocket launches, shipping chokepoints, areas where aircraft report degraded
 // GPS, submarine cables, military sites and public cameras. Every feed is keyless, is refreshed on its own slow
 // timer, is kept on disk between restarts, and never touches the news pipeline or Claude.
-import fs from 'node:fs';
-import path from 'node:path';
-import { config, DATA_DIR } from './config.js';
-import { haversineKm, httpUrl, writeFileAtomic } from './util.js';
+import { config } from './config.js';
+import { haversineKm, httpUrl } from './util.js';
 import { shipsNear, setTrafficWatch } from './traffic.js';
 import { fetchPublic, readBytes } from './ingest/network.js';
+import { readDoc, writeDocSoon } from './pg/ready.js';
 
 const c = config.context;
-const DIR = path.join(DATA_DIR, 'context');
 const log = (...a) => console.log('[context]', ...a);
 const MIN = 60_000, HOUR = 3600_000, DAY = 86400_000;
 
@@ -32,14 +30,14 @@ const r3 = (n) => Math.round(n * 1000) / 1000;
 // One feed: load what the last run saved, refresh when that is older than `every`, then keep refreshing.
 function feed(name, every, fetcher, { delay = 0, after } = {}) {
   const st = status[name] = { enabled: true, count: 0, lastOk: null, lastError: null };
-  const file = path.join(DIR, `${name}.json`);
+  const doc = `context/${name}.json`; // kv row in PostgreSQL (data/context/<name>.json until 2026-12-09)
   const set = (value) => { data[name] = value; st.count = value.length; after?.(value); };
-  try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (Array.isArray(saved.data)) { set(saved.data); st.lastOk = saved.at; } } catch { /* first run */ }
+  try { const saved = readDoc(doc); if (Array.isArray(saved?.data)) { set(saved.data); st.lastOk = saved.at; } } catch { /* first run */ }
   const run = async () => {
     try {
       const value = await fetcher();
       set(value); st.lastOk = new Date().toISOString(); st.lastError = null;
-      writeFileAtomic(file, JSON.stringify({ at: st.lastOk, data: value })).catch(() => {});
+      writeDocSoon(doc, { at: st.lastOk, data: value });
     } catch (e) { st.lastError = String(e?.message || e).slice(0, 160); log(`${name} failed: ${st.lastError}`); }
   };
   // A due check once a minute rather than one long timer: Node cannot hold a timer longer than about 24 days (it
@@ -304,7 +302,6 @@ export function contextStatus() { return { enabled: c.enabled, feeds: status }; 
 
 export function startContext() {
   if (!c.enabled) { log('disabled (CONTEXT=false)'); return; }
-  fs.mkdirSync(DIR, { recursive: true });
   feed('hazards', 30 * MIN, fetchHazards, { delay: 8000 });
   feed('launches', HOUR, fetchLaunches, { delay: 12_000 });
   feed('chokepoints', 7 * DAY, fetchChokepoints, { delay: 16_000 });

@@ -14,7 +14,9 @@ export function scheduleRoutes(app) {
       const url = new URL(`http://127.0.0.1:${Number(cfg.port) || 8777}/api/schedule`);
       url.searchParams.set('start', start);
       url.searchParams.set('days', '42');
-      const r = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: 'error' });
+      // Nova's /api wants her local key, rewritten at each of her starts (waifu/app/local_token.py).
+      const token = (await fs.readFile(path.join(process.env.LOCALAPPDATA || '', 'waifu', 'nova-local.token'), 'utf8').catch(() => '')).trim();
+      const r = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: 'error', headers: token ? { 'X-Nova-Token': token } : {} });
       if (!r.ok) throw new Error('unavailable');
       res.json({ ...await r.json(), briefUrl: `http://127.0.0.1:${Number(cfg.port) || 8777}/brief` });
     } catch { res.status(503).json({ error: 'Nova’s schedule is unavailable. Check that Nova is running, then retry.' }); }

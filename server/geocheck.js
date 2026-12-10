@@ -72,7 +72,7 @@ export function startGeoCheck() {
   try {
     const ids = JSON.parse(fs.readFileSync(file, 'utf8'));
     let n = 0;
-    for (const id of ids) { const e = store.events.get(id); if (e?.geoChecked) { delete e.geoChecked; n++; } }
+    for (const id of ids) { const e = store.events.get(id); if (e?.geoChecked) { delete e.geoChecked; store.touch(e); n++; } }
     fs.renameSync(file, path.join(DATA_DIR, 'geo-recheck.done.json'));
     console.log(`[geocheck] ${n} event(s) queued for another review`);
   } catch { /* none */ }
@@ -118,7 +118,7 @@ async function checkBatch(batch) {
   const res = await askModel({ stage: 'geocheck', tier: 'smart', items: batch.length, system: SYSTEM, prompt: input, schema: Output, maxTokens: 6000, thinking: 'auto' });
   // Checked once either way: a batch the model could not answer is not sent again and again.
   const now = Date.now();
-  for (const e of batch) { e.geoChecked = now; store.dirty = true; }
+  for (const e of batch) { e.geoChecked = now; store.touch(e); }
   const parsed = Output.safeParse(res.data);
   if (!parsed.success) throw new Error(`unparsable answer from ${res.model}`);
   const fixes = parsed.data.fixes.map((f) => ({ ...f, id: batch[Number(String(f.id).replace(/^p/, ''))]?.id || '' }));

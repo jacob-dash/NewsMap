@@ -46,7 +46,17 @@ test("Nova's notes key", async () => {
     const nova = { Authorization: `Bearer ${key}` };
 
     assert.equal((await send('GET', '/api/notes')).status, 401, 'no key, no session');
-    assert.equal((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined })).status, 200, 'this PC itself is the owner');
+    // This PC is the owner only with its per-boot key (local-key.js), as a header or as the page's cookie.
+    const { localKey, LOCAL_KEY_FILE } = await import('../server/local-key.js');
+    const here = localKey();
+    assert.equal((await fs.readFile(LOCAL_KEY_FILE, 'utf8')).trim().split(' ')[1], here, 'scripts find the key in its file');
+    assert.equal((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined })).status, 401, 'this PC without its key');
+    assert.equal((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined, 'X-NewsMap-Local': here })).status, 200, 'this PC with its key');
+    assert.equal((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined, Cookie: `a=b; nm_local=${here}` })).status, 200, "the page's cookie");
+    assert.equal((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined, 'X-NewsMap-Local': '0'.repeat(64) })).status, 401, 'a wrong key');
+    assert.equal((await send('GET', '/api/notes', { 'X-NewsMap-Local': here })).status, 401, 'the key from another site');
+    assert.equal(JSON.parse((await send('GET', '/api/notes', { 'Sec-Fetch-Site': undefined })).body).localKey, true, 'the page is told to ask for the key');
+    assert.equal((await send('PUT', '/api/notes/x', { 'Sec-Fetch-Site': undefined }, { title: 't' })).status, 401, 'no edits without the key');
     assert.equal((await send('GET', '/api/notes', { Authorization: `Bearer ${'0'.repeat(64)}` })).status, 401, 'a wrong key');
     assert.equal((await send('GET', '/api/notes', { Authorization: key })).status, 401, 'not a bearer header');
 

@@ -1,16 +1,16 @@
 // Live traffic overlays: civil aircraft (OpenSky), military aircraft (adsb.lol) and ships (aisstream.io AIS).
 // Everything is held in memory and served per viewport; nothing here touches the news pipeline or Claude.
-import fs from 'node:fs';
-import path from 'node:path';
 import WebSocket from 'ws';
-import { config, DATA_DIR } from './config.js';
-import { haversineKm, writeFileAtomic } from './util.js';
+import { config } from './config.js';
+import { haversineKm } from './util.js';
+import { take, write } from './pg/ready.js';
 
 const OSKY_URL = 'https://opensky-network.org/api/states/all?extended=1';
 const OSKY_TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
 const MIL_URL = 'https://api.adsb.lol/v2/mil';
 const AIS_URL = 'wss://stream.aisstream.io/v0/stream';
-const STATIC_FILE = path.join(DATA_DIR, 'ship-static.json');
+// Ship classes are kept in PostgreSQL (table ship_static, one row per vessel; until 2026-12-09 data/newsmap.db, and
+// before that a 5 MB ship-static.json rewritten every 5 minutes).
 
 const t = config.traffic;
 const feed = (extra) => ({ enabled: true, count: 0, lastOk: null, lastError: null, ...extra });
@@ -161,13 +161,18 @@ const shipClass = (ty) => {
   if (ty >= 50 && ty < 60) return 'special';
   return 'other';
 };
+const shipChanged = new Set(); // mmsi with a new or changed record since the last save
+let shipCleared = false;       // the whole table goes at the next save (see the size cap in startTraffic)
 function loadShipStatic() {
-  try { for (const [k, v] of JSON.parse(fs.readFileSync(STATIC_FILE, 'utf8'))) shipStatic.set(Number(k), v); log(`ship classes loaded for ${shipStatic.size} vessels`); } catch { /* first run */ }
+  for (const { mmsi, data } of take('ship_static')) if (data) shipStatic.set(Number(mmsi), data);
+  log(`ship classes loaded for ${shipStatic.size} vessels`);
 }
-let staticDirty = false;
 function saveShipStatic() {
-  if (!staticDirty) return; staticDirty = false;
-  writeFileAtomic(STATIC_FILE, JSON.stringify([...shipStatic])).catch((e) => log('ship static save failed:', e.message));
+  if (!shipChanged.size && !shipCleared) return;
+  const ids = [...shipChanged], cleared = shipCleared;
+  const ops = [...(cleared ? [{ t: 'shipClear' }] : []), ...ids.map((id) => ({ id, v: shipStatic.get(id) })).filter((x) => x.v).map((x) => ({ t: 'ship', mmsi: x.id, data: x.v }))];
+  shipChanged.clear(); shipCleared = false;
+  write(ops).catch((e) => { for (const id of ids) shipChanged.add(id); if (cleared) shipCleared = true; log('ship static save failed:', e.code || e.message); });
 }
 let aisWs = null, aisBackoff = 5_000, lastOkMs = 0;
 let aisTimer = null;
@@ -205,7 +210,7 @@ function connectAis() {
       const d = m.Message?.ShipStaticData || {};
       const rec = { name: (d.Name || md.ShipName || '').trim(), tc: shipClass(d.Type), dest: (d.Destination || '').trim() };
       const old = shipStatic.get(id);
-      if (!old || old.tc !== rec.tc || old.name !== rec.name || old.dest !== rec.dest) { shipStatic.set(id, rec); staticDirty = true; }
+      if (!old || old.tc !== rec.tc || old.name !== rec.name || old.dest !== rec.dest) { shipStatic.set(id, rec); shipChanged.add(id); }
       const v = traffic.sea.get(id); if (v) { v.tc = rec.tc; if (rec.name) v.name = rec.name; v.dest = rec.dest; }
     }
   });
@@ -347,6 +352,6 @@ export function startTraffic() {
   mode = 'idle'; idleSince = new Date().toISOString();
   setTimeout(idleTick, 1000).unref();
   setInterval(idleTick, Math.min(30_000, Math.max(5_000, IDLE_MS / 4))).unref();
-  setInterval(() => { expire(traffic.sea, 3 * 3600_000); if (shipStatic.size > 400_000) shipStatic.clear(); }, 10 * 60_000).unref();
+  setInterval(() => { expire(traffic.sea, 3 * 3600_000); if (shipStatic.size > 400_000) { shipStatic.clear(); shipChanged.clear(); shipCleared = true; } }, 10 * 60_000).unref();
   setInterval(saveShipStatic, 5 * 60_000).unref();
 }

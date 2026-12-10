@@ -150,6 +150,10 @@ test("vault host: only the owner's GitHub account; only the vault page's own POS
     const req = (method, p) => ({ method, path: p });
     assert.equal(guestMay(req('GET', '/api/galleries/12/')), true);
     for (const p of ['/api/galleries/1/favorite', '/api/vault/state', '/api/queue', '/api/stats', '/api/status']) assert.equal(guestMay(req('GET', p)), false, p);
+    // Encoded paths the engine would decode into a blocked route, and any other '%'.
+    for (const p of ['/%61pi/queue', '/%2561pi/queue', '/api%2Fstats', '/%61pi/vault/state', '/media/galleries/5/%31.webp', '/%']) assert.equal(guestMay(req('GET', p)), false, p);
+    assert.equal(guestMay(req('GET', '/media/galleries/5/1.webp')), true);
+    assert.equal(guestMay(req('POST', '/api/galleries')), false);
   } finally {
     process.chdir(oldCwd);
     await new Promise((resolve) => (server ? server.close(resolve) : resolve()));

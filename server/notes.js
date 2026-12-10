@@ -9,8 +9,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.js';
 import { readSecret, writeSecret } from './secret-store.js';
+import { readDoc, writeDoc } from './pg/ready.js';
 
-const FILE = path.join(DATA_DIR, 'notes.json');
 const KEY_FILE = path.join(DATA_DIR, 'notes.key');
 export const LIMITS = { notes: 500, title: 200, body: 100_000 };
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -44,7 +44,9 @@ let notes = null; // read on first use, so importing this module touches neither
 function load() {
   if (notes) return notes;
   let raw;
-  try { raw = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch (e) {
+  // The sealed notes are kv row 'doc:notes.json' in PostgreSQL (data/notes.json until 2026-12-09); the key that opens
+  // them stays in data/notes.key on this PC, so a database dump holds no readable note.
+  try { raw = readDoc('notes.json'); } catch (e) {
     if (e.code === 'ENOENT') return (notes = []);
     console.warn(`[notes] data/notes.json cannot be read: ${e.message}`);
     throw fail(500, 'The notes file cannot be read');
@@ -61,11 +63,7 @@ function load() {
 let writing = Promise.resolve();
 function save() {
   const body = sealNotes(notes);
-  writing = writing.then(async () => {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    await fs.promises.writeFile(`${FILE}.tmp`, body, { mode: 0o600 });
-    await fs.promises.rename(`${FILE}.tmp`, FILE);
-  }).catch((e) => console.warn(`[notes] cannot save: ${e.message}`));
+  writing = writing.then(() => writeDoc('notes.json', JSON.parse(body))).catch((e) => console.warn(`[notes] cannot save: ${e.code || e.message}`));
   return writing;
 }
 

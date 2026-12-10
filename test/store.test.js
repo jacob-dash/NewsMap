@@ -18,15 +18,60 @@ const ev = (id, headline, over = {}) => ({
   sources: [{ sourceId: 's1', name: 'Outlet', title: headline, url: `https://x/${id}`, ts: new Date().toISOString(), trust: 2 }], updates: [], ...over,
 });
 
-test('failed state-file replacement keeps changes pending and retries without crashing', (t) => {
+test('a failed save keeps changes pending and retries without crashing', async () => {
+  const state = await import('../server/pg/state.js');
+  store.events.clear(); await store.flush();
+  store.upsertEvent(ev('keep1', 'Ferry sinks off Lesbos'));
   store.dirty = true;
-  const rename = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('temporary filesystem failure'), { code: 'ENOENT' }); });
-  assert.doesNotThrow(() => store.flush());
+  store.markSeen('item-1');
+  // Every write fails until the table is back (the memory backend's stand-in for a database that went away).
+  const tables = state.memoryTables, events = tables.events;
+  Object.defineProperty(tables, 'events', { configurable: true, get() { throw Object.assign(new Error('connection lost'), { code: 'ECONNRESET' }); } });
+  await assert.doesNotReject(store.flush());
+  Object.defineProperty(tables, 'events', { configurable: true, writable: true, value: events });
   assert.equal(store.dirty, true);
-  rename.mock.restore();
-  store.flush();
+  assert.ok(store.changed.has('keep1'));
+  assert.equal(store.seenNew.k.length, 1, 'seen keys stay pending too');
+  await store.flush();
   assert.equal(store.dirty, false);
-  assert.ok(fs.existsSync(path.join(tmp, 'data', 'state.json')));
+  assert.equal(store.changed.size, 0);
+  assert.equal(store.seenNew.k.length, 0);
+  assert.ok(events.has('keep1'));
+  assert.equal(tables.seen.size >= 1, true);
+  assert.ok(!fs.existsSync(path.join(tmp, 'data', 'state.json')), 'no state file is written');
+  assert.ok(!fs.existsSync(path.join(tmp, 'data', 'newsmap.db')), 'no SQLite file is written');
+});
+
+test('a flush writes only the events that changed, and removed events lose their row', async () => {
+  const { memoryTables: t } = await import('../server/pg/state.js');
+  store.events.clear(); await store.flush();
+  for (const id of ['r1', 'r2', 'r3']) store.upsertEvent(ev(id, `Storm ${id} hits coast`));
+  await store.flush();
+  assert.equal(store.lastFlush.rows, 3);
+  await store.flush(); // nothing changed: nothing written
+  assert.equal(store.lastFlush.rows, 3);
+  const e = store.events.get('r2');
+  e.severity = 5; store.upsertEvent(e);
+  await store.flush();
+  assert.equal(store.lastFlush.rows, 1);
+  store.events.delete('r3'); // the way the admin delete route does it, without telling the store
+  await store.flush();
+  assert.equal(store.lastFlush.deleted, 1);
+  assert.deepEqual([...t.events.keys()].sort(), ['r1', 'r2']);
+  assert.equal(t.events.get('r2').data.severity, 5);
+});
+
+test('an edit made in place without touch() is saved by the hourly check', async () => {
+  const { memoryTables: t } = await import('../server/pg/state.js');
+  store.events.clear(); await store.flush();
+  store.upsertEvent(ev('s1', 'Wildfire spreads near Athens'));
+  await store.flush();
+  store.events.get('s1').summary = 'edited in place';
+  await store.flush({ sweep: false });
+  assert.equal(t.events.get('s1').data.summary, '');
+  await store.flush({ sweep: true });
+  assert.equal(store.lastFlush.rows, 1);
+  assert.equal(t.events.get('s1').data.summary, 'edited in place');
 });
 
 test('two outlets wording one strike differently are duplicate candidates; a different city is not', () => {

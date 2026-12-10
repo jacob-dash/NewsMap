@@ -19,7 +19,10 @@ const files = args.length
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'newsmap-test-'));
 let status = 1;
 try {
-  const r = spawnSync(process.execPath, ['--test', ...files], { cwd: dir, stdio: 'inherit' });
+  // node:sqlite (server/db.js) needs the flag on Node 22.12; the test runner passes it on to each test file's process.
+  const sqlite = process.allowedNodeEnvironmentFlags.has('--experimental-sqlite') ? ['--experimental-sqlite', '--disable-warning=ExperimentalWarning'] : [];
+  // NEWSMAP_STORE=memory: the state layer (server/pg) keeps everything in memory, so no test needs or touches PostgreSQL.
+  const r = spawnSync(process.execPath, [...sqlite, '--test', ...files], { cwd: dir, stdio: 'inherit', env: { ...process.env, NEWSMAP_STORE: 'memory' } });
   status = r.status ?? 1;
 } finally {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

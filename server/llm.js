@@ -150,14 +150,38 @@ function anthropicApi() {
   return apiClient;
 }
 
-async function viaApi({ model, system, cacheSystem, prompt, schema, maxTokens, effort, thinking }) {
-  const params = {
+// Prompt caching on the API. A request is laid out fixed part first: the output schema and the leading `cacheSystem`
+// system blocks (the stage's rules, module constants with no time or counter in them), then the user turn with this
+// call's items (and any timestamp, as the brief puts its "Current time" there). One breakpoint, on the last fixed block.
+// Haiku 5.5, Sonnet 5.5 and Opus 5.5 cache from 512 tokens; the screen's fixed part is about 1.9k, the desk's about
+// 3.5k (rules plus schema). A shorter prefix is silently not cached and costs nothing extra.
+// TTL: 1 hour. The desk runs every 4-6 minutes and the screen every 1-4, so a 5-minute entry would often lapse
+// between calls; a 1-hour write costs 2x input once, each read 0.1x. A prefix is only marked when the same stage sent
+// it within the last hour: the brief (daily), the review and other rare calls would pay the write and never read it.
+export const CACHE_TTL_MS = 3600_000;
+const lastSent = new Map(); // stage|model|fixed text -> start time of the last call
+export function cachePlan(key, now = Date.now()) {
+  const prev = lastSent.get(key);
+  lastSent.set(key, now);
+  if (lastSent.size > 200) lastSent.delete(lastSent.keys().next().value);
+  return prev != null && now - prev < CACHE_TTL_MS;
+}
+
+export function apiParams({ model, system, cacheSystem = 1, prompt, schema, maxTokens, effort, thinking }, cache = false) {
+  const mark = cache ? Math.min(cacheSystem, system.length) - 1 : -1;
+  return {
     model, max_tokens: maxTokens,
-    system: system.map((text, i) => ({ type: 'text', text, ...(i < cacheSystem ? { cache_control: { type: 'ephemeral' } } : {}) })),
+    system: system.map((text, i) => ({ type: 'text', text, ...(i === mark ? { cache_control: { type: 'ephemeral', ttl: '1h' } } : {}) })),
     messages: [{ role: 'user', content: prompt }],
     output_config: { effort, ...(schema ? { format: zodOutputFormat(schema) } : {}) },
     ...thinkingParam(model, thinking),
   };
+}
+
+async function viaApi({ stage, ...req }) {
+  const { model, system, cacheSystem, schema } = req;
+  const fixed = system.slice(0, cacheSystem).join('\n\n');
+  const params = apiParams(req, fixed ? cachePlan(`${stage}|${model}|${fixed}`) : false);
   // Sonnet 5.5 and Opus 5.5 can decline (stop_reason "refusal") on war and terror headlines; the server-side fallback
   // re-runs such a request on another Claude model inside the same call.
   const res = /claude-(sonnet|opus)-5-5|claude-fable/.test(model)
@@ -172,6 +196,10 @@ async function viaApi({ model, system, cacheSystem, prompt, schema, maxTokens, e
 // 19 s -> 7 s, the same items kept), so calls that want thinking off get this line.
 const NO_THINKING = 'This is quick triage: judge each item at a glance and answer directly, without deliberating item by item.';
 
+// CLI calls stay uncached (claudecli.js sets DISABLE_PROMPT_CACHING unless CLAUDE_CLI_CACHE=true). Measured 2026-12-09:
+// with caching on, the CLI puts its one breakpoint after the user turn with a 1-hour TTL, so every call writes its
+// one-off batch at 2x input to read the fixed ~2.6k (CLI ~640 + rules ~1.3k + schema tool ~660 on the screen) at
+// 0.1x; with the batch longer than the fixed part (screen ~3.6k, desk ~10k) that costs more than no cache at all.
 async function viaCli({ model, system, prompt, schema, effort, thinking, timeoutMs }) {
   // The CLI takes text only; pictures (the stream wall's frames) are left out and the text decides.
   const text = Array.isArray(prompt) ? prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : prompt;
@@ -209,7 +237,7 @@ export async function askModel({ stage, tier = 'fast', lane, system, cacheSystem
   if (r.provider === 'claude' && gatewayReady() && gatewayModelFor(tier, lane) && spentToday() >= 0.9 * capFor(tier)) warmGateway();
   if (r.provider === 'claude') {
     try {
-      out = await (config.claude.mode === 'api' ? viaApi : viaCli)({ ...req, model: r.model });
+      out = await (config.claude.mode === 'api' ? viaApi : viaCli)({ ...req, stage, model: r.model });
       fails = 0;
     } catch (e) {
       if (e instanceof Anthropic.BadRequestError) throw e; // our request is wrong; another provider will not fix it

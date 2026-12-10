@@ -1,6 +1,7 @@
 {
   "bots": [
     { "name": "health-check", "path_regex": "^/api/health$", "action": "ALLOW" },
+    { "name": "healthz", "path_regex": "^/healthz$", "action": "ALLOW" },
     { "name": "robots", "path_regex": "^/robots\\.txt$", "action": "ALLOW" },
     {
       "name": "verify-browser",

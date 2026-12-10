@@ -1,8 +1,9 @@
-import { requireAuth } from '../auth.js';
+import { requirePrivate } from '../local-key.js';
 import { clipboardHistory, clipboardStatus, CLIP_TEXT_LIMIT } from '../clipboard.js';
 
 export function clipboardRoutes(app) {
-  app.use('/api/clipboard', requireAuth);
+  // This PC also needs its per-boot key (local-key.js): any program could read the history otherwise.
+  app.use('/api/clipboard', requirePrivate);
   app.get('/api/clipboard', (_req, res) => res.json({ entries: clipboardHistory.list(), ...clipboardStatus() }));
   app.post('/api/clipboard', (req, res) => {
     if (typeof req.body?.text !== 'string' || req.body.text.length > CLIP_TEXT_LIMIT) return res.status(400).json({ error: 'Use text up to 64,000 characters.' });

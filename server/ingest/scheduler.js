@@ -1,20 +1,19 @@
 // Polls every source on its tier interval, dedupes, and pushes new items onto the triage queue.
-import fs from 'node:fs';
-import path from 'node:path';
-import { config, DATA_DIR } from '../config.js';
+import { config } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS, feedSkips } from './fetchers.js';
-import { httpUrl, pLimit, hoursAgo, detachStrings, updateJsonFile } from '../util.js';
+import { httpUrl, pLimit, hoursAgo, detachStrings } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
 import { withPollDeadline } from './network.js';
+import { readDoc, writeDoc } from '../pg/ready.js';
 
 const limit = pLimit(config.fetchConcurrency);
 let sources = [];
 const nextPoll = new Map();
 // Sources switched off by hand on the admin page, kept in data/settings.json so a restart does not revive them.
-const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return {}; } };
+// kv row 'doc:settings.json' in PostgreSQL (data/settings.json until 2026-12-09).
+const readSettings = () => { try { return readDoc('settings.json') || {}; } catch { return {}; } };
 const savedOff = readSettings().disabledSources;
 const disabled = new Set(Array.isArray(savedOff) ? savedOff : []);
 // Only the sources switched off by hand are saved. `disabled` also holds the ones given up on automatically, and
@@ -22,7 +21,7 @@ const disabled = new Set(Array.isArray(savedOff) ? savedOff : []);
 // Saved one at a time and atomically (updateJsonFile): two quick toggles used to write at once and could leave a
 // cut-off file, which reads back as {} and revived every source switched off by hand at the next restart. The list
 // is taken when the save's turn comes, so the last save always holds the latest state.
-const saveDisabled = () => updateJsonFile(SETTINGS_FILE, () => ({ disabledSources: [...disabled].filter((id) => !store.sourceHealth.get(id)?.autoDisabled) })).catch((e) => console.warn(`[scheduler] cannot write settings.json: ${e.message}`));
+const saveDisabled = () => writeDoc('settings.json', { ...readSettings(), disabledSources: [...disabled].filter((id) => !store.sourceHealth.get(id)?.autoDisabled) }).catch((e) => console.warn(`[scheduler] cannot save settings: ${e.code || e.message}`));
 let firstRunCutoff = hoursAgo(config.bootstrapHours);
 let started = false;
 const QUIET_AFTER = 300, QUIET_FACTOR = 8;

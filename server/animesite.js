@@ -35,10 +35,17 @@ function settings() {
   };
 }
 
+// The shared {"ok":true} JSON body (docs/conventions.md), or the plain `ok` older copies answer with.
+export function healthBody(text) {
+  const t = String(text).trim();
+  if (t === 'ok') return true;
+  try { return JSON.parse(t)?.ok === true; } catch { return false; }
+}
+
 async function healthy(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(5000) });
-    return r.ok && (await r.text()).trim() === 'ok';
+    return r.ok && healthBody(await r.text());
   } catch { return false; }
 }
 

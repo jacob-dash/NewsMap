@@ -3,24 +3,26 @@
 import http from 'node:http';
 import { config } from '../config.js';
 import { searchCameras, cameraById } from '../context.js';
-import { isAuthed, requireAuth } from '../auth.js';
+import { privateAccess, refusePrivate, requirePrivate } from '../local-key.js';
 import { rateLimit } from '../security.js';
 import { getDesktop, setDesktop, proxyWall, proxyMarket } from '../desktop.js';
 
 export function desktopRoutes(app) {
   if (!config.desktop.dir) return;
-  app.get('/api/desktop', requireAuth, (_req, res) => { getDesktop().then((s) => res.json(s)).catch(() => res.status(502).json({ error: 'The desktop tools could not be read' })); });
-  app.post('/api/desktop/:id/:verb', requireAuth, rateLimit('desktop', 30), (req, res) => {
+  // On this PC these also need its per-boot key (local-key.js), so a plain local request starts nothing.
+  app.get('/api/desktop', requirePrivate, (_req, res) => { getDesktop().then((s) => res.json(s)).catch(() => res.status(502).json({ error: 'The desktop tools could not be read' })); });
+  app.post('/api/desktop/:id/:verb', requirePrivate, rateLimit('desktop', 30), (req, res) => {
     setDesktop(String(req.params.id), String(req.params.verb)).then(() => getDesktop()).then((s) => res.json(s))
       .catch((e) => res.status(e.status >= 400 && e.status < 600 ? e.status : 500).json({ error: e.status ? e.message : 'That did not work' }));
   });
   const writes = rateLimit('streamwall-write', 240);
   const gate = (req, res, next) => {
     res.set('X-Robots-Tag', 'noindex, nofollow');
-    if (!isAuthed(req)) {
+    // A page load from this PC gets in (and takes the key's cookie with it); everything else from this PC needs the key.
+    if (!privateAccess(req, { pages: true })) {
       res.set('Cache-Control', 'no-store');
       if (req.method === 'GET' && req.accepts(['json', 'html']) === 'html') return res.redirect(`/admin?next=${encodeURIComponent(req.originalUrl)}`);
-      return res.status(401).json({ error: 'login required' });
+      return refusePrivate(req, res);
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return writes(req, res, next);
     next();

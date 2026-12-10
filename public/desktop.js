@@ -46,7 +46,7 @@
   async function refresh() {
     if (!authed || document.hidden) return;
     try {
-      const r = await fetch('/api/desktop');
+      const r = await window.NewsMap.privateFetch('/api/desktop');
       if (r.status === 401) { authed = false; data = null; } else if (r.ok) data = await r.json();
     } catch { /* keep the last picture */ }
     paint();
@@ -54,7 +54,7 @@
   async function act(id, verb) {
     busy = id; paint();
     try {
-      const r = await fetch(`/api/desktop/${encodeURIComponent(id)}/${verb}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const r = await window.NewsMap.privateFetch(`/api/desktop/${encodeURIComponent(id)}/${verb}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       const next = await r.json().catch(() => ({}));
       if (r.ok) data = next; else data = { ...data, error: next.error || 'That did not work' };
     } catch { /* the next refresh shows the truth */ }

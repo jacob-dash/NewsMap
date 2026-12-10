@@ -6,8 +6,8 @@
   "main": "server/index.js",
   "scripts": {
     "postinstall": "node scripts/patch-undici.mjs",
-    "start": "node server/index.js",
-    "dev": "node --watch server/index.js",
+    "start": "node --experimental-sqlite --disable-warning=ExperimentalWarning server/index.js",
+    "dev": "node --experimental-sqlite --disable-warning=ExperimentalWarning --watch server/index.js",
     "test": "node scripts/test.mjs",
     "lint": "eslint . --max-warnings 0",
     "smoke": "node test/smoke.e2e.mjs",

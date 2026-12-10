@@ -4,21 +4,21 @@
 // browsers, so the read drives the Edge that ships with Windows in a real window parked off-screen for a few seconds.
 // Only what a signed-out visitor sees is read: items MFC hides from guests are missing here.
 // Kept in data/figures.json. No Claude tokens.
-import fs from 'node:fs';
-import { writeFileAtomic } from './util.js';
-import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { config, DATA_DIR } from './config.js';
+import { config } from './config.js';
 import { persistEnv } from './settings.js';
 
-const FILE = path.join(DATA_DIR, 'figures.json');
+// kv row 'doc:figures.json' in PostgreSQL (data/figures.json until 2026-12-09). The scrape worker (inWorker) loads this
+// module again; only the main thread waits for the database.
+const DOC = 'figures.json';
+const db = isMainThread ? await import('./pg/ready.js') : null;
 const SITE = 'https://myfigurecollection.net';
 const IMG = 'https://static.myfigurecollection.net/';
 let saved = null; // { user, fetchedAt, items, details: { [itemId]: { v, releases, offers, at } }, resale: { [itemId]: { at, price, buy, gcode, stock } }, fx }
-try { saved = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* nothing yet */ }
+try { saved = db ? db.readDoc(DOC) : null; } catch { /* nothing yet */ }
 let lastError = null, lastTry = 0, running = null;
-const save = () => fs.promises.mkdir(DATA_DIR, { recursive: true }).then(() => writeFileAtomic(FILE, JSON.stringify(saved)));
+const save = () => db.writeDoc(DOC, saved);
 
 export const validUser = (u) => typeof u === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(u);
 
@@ -285,7 +285,7 @@ export async function setFigureUser(user) {
   if (next && !validUser(next)) throw Object.assign(new Error('That is not a MyFigureCollection username'), { status: 400 });
   await persistEnv({ MFC_USER: next || null });
   config.mfc.user = next; lastError = null;
-  if (saved && saved.user !== next) { saved = null; await fs.promises.unlink(FILE).catch(() => {}); }
+  if (saved && saved.user !== next) { saved = null; await db.writeDoc(DOC, null).catch(() => {}); }
   if (next) refreshFigures().catch(() => {});
   return figuresStatus();
 }

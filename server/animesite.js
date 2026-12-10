@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, execFile } from 'node:child_process';
+import dotenv from 'dotenv';
 import { config } from './config.js';
 
 // Every 20 s while it answers; every 4 s once it misses, so an outage is noticed and fixed in seconds.
@@ -55,13 +56,25 @@ function endHung(port) {
   return new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true, timeout: 30_000 }, () => resolve()));
 }
 
+// The site's environment: this server's own, without what NewsMap's .env put in it (model keys, the database URL,
+// admin ids: none of the site's business), except the settings meant for the site.
+export function siteEnv(s, env = process.env, own = ownEnvKeys()) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) { const K = k.toUpperCase(); if (!own.has(K) || /^(ANIME|ANIMDL)/.test(K)) out[k] = v; }
+  out.ANIMDL_DIR = s.animdl;
+  return out;
+}
+function ownEnvKeys() {
+  try { return new Set(Object.keys(dotenv.parse(fs.readFileSync(path.join(process.cwd(), '.env')))).map((k) => k.toUpperCase())); } catch { return new Set(); }
+}
+
 function launch(s) {
   const python = path.join(s.animdl, '.venv', 'Scripts', 'pythonw.exe'), script = path.join(s.dir, 'server.py');
   for (const [p, what] of [[python, "AnimDL's pythonw"], [script, 'AnimeViewer server.py']]) {
     if (!fs.existsSync(p)) { state.lastError = `${what} missing at ${p}`; return; }
   }
   const c = spawn(python, [script, '--port', String(s.port), '--hostname', s.hostname], {
-    cwd: s.dir, env: { ...process.env, ANIMDL_DIR: s.animdl }, windowsHide: true, detached: true, stdio: 'ignore',
+    cwd: s.dir, env: siteEnv(s), windowsHide: true, detached: true, stdio: 'ignore',
   });
   c.once('error', (e) => { state.lastError = `cannot start: ${e.code || e.message}`; console.warn(`[anime-site] ${state.lastError}`); });
   c.unref();

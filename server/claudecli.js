@@ -93,6 +93,9 @@ function spawnClaude({ prompt, timeoutMs, run, exe, ...opts }) {
         reject(code && unread ? new ClaudeCliError(`Claude CLI exited ${code}: ${(err || out).trim().slice(0, 200)}`) : e);
       }
     });
+    // A CLI that exits before it has read the prompt breaks the pipe: without a listener that EPIPE is an uncaught
+    // 'error' and ends the server. 'close' above reports what happened.
+    for (const s of [child.stdin, child.stdout, child.stderr]) s?.on('error', () => {});
     child.stdin.end(prompt);
   });
 }

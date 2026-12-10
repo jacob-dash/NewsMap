@@ -19,13 +19,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { boot, dbState, pingDb, archiveSearch } from '../pg/state.js';
 import { getPool } from '../pg/conn.js';
 import { WireFeed } from './feed.js';
 import { startCache, getBuf, setBuf, countMinute, cacheStatus } from './cache.js';
 import { clients, broadcast, openStream, pingAll, listWire } from '../stream.js';
-import { createEdge } from '../edge.js';
+import { createEdge, scopeKey } from '../edge.js';
+import { LAYERS, MAX_CACHED, layerPath } from './layers.js';
+
+const gzip = promisify(zlib.gzip);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = process.env.PUBLIC_DIR || path.join(here, '..', '..', 'public');
@@ -90,10 +94,16 @@ function sendJson(res, status, obj, cache = 'no-store', extra = {}) {
   res.writeHead(status, { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': cache, 'Content-Length': body.length, ...extra });
   res.end(body);
 }
+// JSON bytes already at hand (from the shared cache): sent as they are, not parsed and written out again.
+function sendJsonBytes(req, res, body, cache) {
+  res.writeHead(200, { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': cache, 'Content-Length': body.length });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
 // A JSON answer prepared once (compressed for the internet) for many requests.
-function prepareJson(obj, cache) {
+// Compressed off the main thread: the event list is a few MB, and every open request would wait for a gzipSync.
+async function prepareJson(obj, cache) {
   const body = Buffer.from(JSON.stringify(obj));
-  return { body, gz: zlib.gzipSync(body, { level: 6 }), br: null, etag: `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 22)}"`, type: 'application/json; charset=utf-8', cache };
+  return { body, gz: await gzip(body, { level: 6 }), br: null, etag: `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 22)}"`, type: 'application/json; charset=utf-8', cache };
 }
 
 // ---- the visitor ----
@@ -101,8 +111,7 @@ function prepareJson(obj, cache) {
 // Cloudflare's, passed on by the gateway. An IPv6 visitor counts by its /64.
 function clientKey(req) {
   const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.socket.remoteAddress || '').trim();
-  if (!net.isIPv6(ip)) return ip;
-  return ip.split(':').slice(0, 4).join(':');
+  return net.isIP(ip) ? scopeKey(ip) : 'unknown'; // the edge's rule: IPv4 whole, IPv6 by its /64, however it is written
 }
 // Per-pod limits per visitor, in the spirit of the Windows ones (security.js rateLimit). With several pods a visitor can
 // get up to that many times as much; the gateway's own per-address limit and Cloudflare's rule sit in front.
@@ -110,10 +119,17 @@ const hits = new Map();
 function allow(scope, req, limit, windowMs = 60_000) {
   const k = `${scope}|${clientKey(req)}`, now = Date.now();
   let h = hits.get(k);
-  if (!h || now - h.start > windowMs) { h = { start: now, n: 0 }; hits.set(k, h); }
+  if (!h || now - h.start > windowMs) {
+    // Bounded: a flood of new addresses drops the finished windows first and then, at the cap, refuses new visitors
+    // (those already counted carry on) instead of growing without end.
+    if (!h && hits.size >= MAX_HITS) { sweepHits(now, windowMs); if (hits.size >= MAX_HITS) return false; }
+    h = { start: now, n: 0, windowMs }; hits.set(k, h);
+  }
   return ++h.n <= limit;
 }
-setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (now - h.start > 300_000) hits.delete(k); }, 60_000).unref();
+const MAX_HITS = 200_000;
+function sweepHits(now = Date.now()) { for (const [k, h] of hits) if (now - h.start > (h.windowMs || 60_000)) hits.delete(k); }
+setInterval(sweepHits, 60_000).unref();
 const tooMany = (res, sec = 60) => sendJson(res, 429, { error: 'Too many requests. Try again later.' }, 'no-store', { 'Retry-After': String(sec) });
 
 // ---- the pipeline's status and the brief, from the database ----
@@ -164,11 +180,17 @@ const lists = new Map(); // hours -> { version, at, prepared }
 async function eventList(hours) {
   const hit = lists.get(hours);
   if (hit && (hit.version === feed.version || Date.now() - hit.at < LIST_MS)) return hit.prepared;
-  const s = await pipelineStatus();
-  const events = feed.list(hours).slice(0, MAX_LIST).map(listWire);
-  const prepared = prepareJson({ events, categories: s?.categories || [], now: new Date().toISOString() }, 'public, max-age=5, s-maxage=10, stale-while-revalidate=30');
-  lists.set(hours, { version: feed.version, at: Date.now(), prepared });
-  return prepared;
+  if (hit?.building) return hit.building; // one build at a time; everyone waiting gets it
+  const version = feed.version;
+  const building = (async () => {
+    const s = await pipelineStatus();
+    const events = feed.list(hours).slice(0, MAX_LIST).map(listWire);
+    const prepared = await prepareJson({ events, categories: s?.categories || [], now: new Date().toISOString() }, 'public, max-age=5, s-maxage=10, stale-while-revalidate=30');
+    lists.set(hours, { version, at: Date.now(), prepared });
+    return prepared;
+  })();
+  lists.set(hours, { ...(hit || { version: -1, at: 0, prepared: null }), building });
+  try { return await building; } catch (e) { if (lists.get(hours)?.building === building) lists.delete(hours); throw e; }
 }
 
 // One event in full (the story timeline): the pipeline's own row, at most one flush (15 s) old; an event too new for
@@ -190,7 +212,7 @@ async function fullEvent(id) {
 // Same budget as on Windows: every visitor together gets ARCHIVE_PER_MIN searches a minute that miss the shared cache,
 // and each pod runs two at a time with a short queue.
 const ARCHIVE_PER_MIN = 120, SCANS = 2, QUEUE = 20;
-let scans = 0;
+let scans = 0, localBudget = { minute: 0, n: 0 };
 const waiting = [];
 async function slot() {
   if (scans < SCANS) { scans++; return; }
@@ -202,8 +224,10 @@ async function archive(query) {
   const key = `arch:${crypto.createHash('sha1').update(JSON.stringify(query)).digest('base64url')}`;
   const cached = await getBuf(key);
   if (cached) return JSON.parse(cached);
-  const n = await countMinute('arch-budget');
-  if (n !== null && n > ARCHIVE_PER_MIN) throw Object.assign(new Error('budget'), { status: 429 });
+  // The budget is one counter for all pods; with the cache away each pod keeps its own, so there is always one.
+  let n = await countMinute('arch-budget');
+  if (n === null) { const m = Math.floor(Date.now() / 60_000); if (localBudget.minute !== m) localBudget = { minute: m, n: 0 }; n = ++localBudget.n; }
+  if (n > ARCHIVE_PER_MIN) throw Object.assign(new Error('budget'), { status: 429 });
   await slot();
   try {
     const events = await archiveSearch(query);
@@ -229,54 +253,68 @@ const agent = new http.Agent({ keepAlive: true, maxSockets: 256 });
 const MAX_INFLIGHT = Number(env.WINDOWS_MAX_INFLIGHT) || 64;
 let inflight = 0;
 const stats = { proxied: 0, proxyErrors: 0, cached: 0, refused: 0 };
-function proxy(req, res, { cacheKey = null, ttl = 0 } = {}) {
+// path: what to ask Windows for (default: the request's own URL).
+function proxy(req, res, { cacheKey = null, ttl = 0, path: upPath = req.url } = {}) {
   if (inflight >= MAX_INFLIGHT) { stats.refused++; return sendJson(res, 503, { error: 'Busy. Try again in a moment.' }, 'no-store', { 'Retry-After': '5' }); }
   inflight++; stats.proxied++;
+  // One release per request, whichever of end, error, timeout or a closed client comes first (or several of them).
+  let released = false;
+  const release = () => { if (!released) { released = true; inflight--; } };
   const headers = {};
   for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k)) headers[k] = v;
-  const up = http.request({ host: WINDOWS.hostname, port: WINDOWS.port || 80, method: req.method, path: req.url, headers, agent, timeout: 60_000 }, (reply) => {
+  const up = http.request({ host: WINDOWS.hostname, port: WINDOWS.port || 80, method: req.method, path: upPath, headers, agent, timeout: 60_000 }, (reply) => {
     const out = {};
     for (const [k, v] of Object.entries(reply.headers)) if (!HOP.has(k)) out[k] = v;
     const json = /^application\/json/.test(String(reply.headers['content-type'] || ''));
-    if (cacheKey && reply.statusCode === 200 && json && !reply.headers['set-cookie'] && !reply.headers['content-encoding']) {
+    const size = Number(reply.headers['content-length']);
+    // Kept for everyone only when it is a plain JSON answer of a known, modest size.
+    if (cacheKey && reply.statusCode === 200 && json && !reply.headers['set-cookie'] && !reply.headers['content-encoding'] && size >= 0 && size <= MAX_CACHED) {
       const chunks = [];
-      reply.on('data', (c) => chunks.push(c));
+      let got = 0;
+      reply.on('data', (c) => { got += c.length; if (got > MAX_CACHED) { release(); reply.destroy(); res.destroy(); return; } chunks.push(c); });
       reply.on('end', () => {
-        inflight--;
+        release();
+        if (res.destroyed) return;
         const body = Buffer.concat(chunks);
         setBuf(cacheKey, body, ttl);
         res.writeHead(200, { ...out, 'cache-control': `public, max-age=${ttl}`, 'content-length': body.length });
-        res.end(body);
+        res.end(req.method === 'HEAD' ? undefined : body);
       });
-      reply.on('error', () => { inflight--; res.destroy(); });
+      reply.on('error', () => { release(); res.destroy(); });
       return;
     }
     res.writeHead(reply.statusCode || 502, out);
     res.socket?.setNoDelay?.(true);
     reply.pipe(res);
-    let released = false;
-    const release = () => { if (!released) { released = true; inflight--; } };
-    reply.on('end', release); reply.on('error', () => { release(); res.destroy(); }); res.on('close', release);
+    reply.on('end', release); reply.on('error', () => { release(); res.destroy(); });
   });
   up.on('timeout', () => up.destroy(new Error('timeout')));
   up.on('error', () => {
-    inflight--; stats.proxyErrors++;
+    if (!released) stats.proxyErrors++;
+    release();
     if (!res.headersSent) sendJson(res, 502, { error: 'This part of NewsMap is not answering right now. Try again in a moment.' });
     else res.destroy();
   });
-  res.on('close', () => { if (!res.writableFinished) up.destroy(); });
+  res.on('close', () => { release(); if (!res.writableFinished) up.destroy(); });
   req.pipe(up);
 }
-// Map layers whose data is still in the Windows pipeline's memory: how long one fetched answer serves everyone.
-const LAYER_TTL = [[/^\/api\/traffic(\/|$)/, 5], [/^\/api\/context\/camera$/, 0], [/^\/api\/context(\/|$)/, 30], [/^\/api\/happenings(\/|$)/, 60], [/^\/api\/elections$/, 300]];
-async function proxyCached(req, res, pathname, ttl) {
-  const key = `layer:${crypto.createHash('sha1').update(req.url).digest('base64url')}`;
+// Map layers whose data is still in the Windows pipeline's memory: how long one fetched answer serves everyone, and
+// the query parameters each one reads (server/routes/layers.js). The cache key and the request sent on are built from
+// those alone, in one order, so a made-up parameter neither misses the cache nor fills it; a visitor also gets a
+// budget of misses, and an answer over MAX_CACHED is passed on but not kept (Valkey is shared with the gateway).
+const LAYER_MISSES_PER_MIN = 120;
+async function proxyCached(req, res, url, ttl, allowed) {
+  const upPath = layerPath(url.pathname, url.searchParams, allowed);
+  const key = `layer:${crypto.createHash('sha1').update(upPath).digest('base64url')}`;
   const body = await getBuf(key);
-  if (body) { stats.cached++; return sendJson(res, 200, JSON.parse(body), `public, max-age=${ttl}`); }
-  proxy(req, res, { cacheKey: key, ttl });
+  if (body) { stats.cached++; return sendJsonBytes(req, res, body, `public, max-age=${ttl}`); }
+  if (!allow('layer-miss', req, LAYER_MISSES_PER_MIN)) return tooMany(res, 30);
+  proxy(req, res, { cacheKey: key, ttl, path: upPath });
 }
 
 // ---- requests ----
+// A path segment as text; null when it is not valid percent-encoding (a 400, not a thrown URIError).
+const segment = (v) => { try { return decodeURIComponent(v); } catch { return null; } };
 const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const siteOrigin = (req) => { const h = String(req.headers.host || '').toLowerCase(); return `https://${PUBLIC_HOSTS.includes(h) ? h : PUBLIC_HOSTS[0]}`; };
 
@@ -301,7 +339,9 @@ async function handle(req, res) {
   let m;
   if ((m = /^\/api\/events\/([^/]{1,80})$/.exec(p))) {
     if (!allow('events-one', req, 60)) return tooMany(res);
-    const event = await fullEvent(decodeURIComponent(m[1]));
+    const id = segment(m[1]);
+    if (id === null) return sendJson(res, 400, { error: 'Bad request' });
+    const event = await fullEvent(id);
     return event ? sendJson(res, 200, { event }, 'public, max-age=10') : sendJson(res, 404, { error: 'Not found' }, 'public, max-age=10');
   }
   if (p === '/api/archive') {
@@ -319,15 +359,23 @@ async function handle(req, res) {
     if (!allow('stream-open', req, 30)) return tooMany(res, 30);
     const k = clientKey(req), n = streams.get(k) || 0;
     if (clients.size >= STREAM_TOTAL || n >= STREAM_PER_CLIENT) return sendJson(res, 429, { error: 'Too many open streams' }, 'no-store', { 'Retry-After': '30' });
-    streams.set(k, n + 1);
+    // The status first: a slot taken before an await is never given back when the visitor leaves during it, or when
+    // it throws (openStream is what hooks the release to the connection).
+    const status = await publicStatus();
+    if (req.destroyed || res.destroyed) return;
+    const open = streams.get(k) || 0;
+    if (clients.size >= STREAM_TOTAL || open >= STREAM_PER_CLIENT) return sendJson(res, 429, { error: 'Too many open streams' }, 'no-store', { 'Retry-After': '30' });
+    streams.set(k, open + 1);
     let released = false;
-    const release = () => { if (released) return; released = true; const left = (streams.get(k) || 1) - 1; if (left) streams.set(k, left); else streams.delete(k); };
+    const release = () => { if (released) return; released = true; const left = (streams.get(k) || 1) - 1; if (left > 0) streams.set(k, left); else streams.delete(k); };
     // openStream takes an Express-like res; Node's res has everything it uses.
-    return openStream(req, res, await publicStatus(), release);
+    try { return openStream(req, res, status, release); } catch (e) { release(); throw e; }
   }
   if ((m = /^\/e\/([^/]{1,200})$/.exec(p))) {
     if (!allow('share', req, 30)) return tooMany(res);
-    const id = decodeURIComponent(m[1]).slice(0, 40);
+    const raw = segment(m[1]);
+    if (raw === null) return sendJson(res, 400, { error: 'Bad request' });
+    const id = raw.slice(0, 40);
     let ev = feed.get(id);
     if (!ev && /^[\w-]{1,40}$/.test(id)) ev = (await archive({ q: '', from: '', to: '', id, limit: 1 }).catch(() => []))[0];
     const title = ev ? ev.headline : 'News';
@@ -335,9 +383,9 @@ async function handle(req, res) {
     const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${siteOrigin(req)}/e/${encodeURIComponent(id)}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
     const html = indexHtml.replace('<title>News</title>', () => `<title>${escHtml(title)}</title>${meta}`).replace(/(href|src)="([^"/:#][^":]*)"/g, '$1="/$2"');
     const body = Buffer.from(html);
-    return sendPrepared(req, res, { body, gz: zlib.gzipSync(body), etag: `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20)}"`, type: 'text/html; charset=utf-8', cache: 'public, max-age=60' });
+    return sendPrepared(req, res, { body, gz: await gzip(body), etag: `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20)}"`, type: 'text/html; charset=utf-8', cache: 'public, max-age=60' });
   }
-  for (const [re, ttl] of LAYER_TTL) if (re.test(p)) return ttl ? proxyCached(req, res, p, ttl) : proxy(req, res);
+  for (const [re, ttl, allowed] of LAYERS) if (re.test(p)) return ttl ? proxyCached(req, res, url, ttl, allowed) : proxy(req, res);
   const f = files.get(p === '/' ? '/index.html' : p === '/admin' ? '/admin.html' : p);
   if (f) return sendPrepared(req, res, f);
   return proxy(req, res);

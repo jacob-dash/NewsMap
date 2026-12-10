@@ -166,6 +166,9 @@ export async function fetchRss(source, { signal } = {}) {
   if (feed === UNCHANGED) return Object.assign([], { unchanged: true });
   const out = [];
   for (const it of (feed.items || []).slice(0, MAX_ITEMS)) {
+    // One item this code cannot read must not cost the feed's other items (the body is remembered above, so an
+    // error here would skip the whole feed until its body changed).
+    try {
     const title = stripHtml(txt(it.title).slice(0, 4000)).slice(0, MAX_TITLE);
     if (!title) continue;
     let url = clipUrl(txt(it.link)) || clipUrl(txt(it.guid)) || '';
@@ -181,6 +184,7 @@ export async function fetchRss(source, { signal } = {}) {
       sourceId: source.id, source: source.name, trust: source.trust, lang: source.lang || '',
       title: cleanTitle, text, url, ts,
     });
+    } catch { /* skip this item */ }
   }
   return out;
 }

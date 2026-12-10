@@ -1,6 +1,6 @@
 // Anime routes: the AniList calendar, the connected account's list, and watch detection. No Claude tokens involved.
 import { config } from '../config.js';
-import { requireAuth, isAuthed, thisPc } from '../auth.js';
+import { requireAuth, isAuthed, ownProgram } from '../auth.js';
 import { rateLimit, allowAttempt } from '../security.js';
 import { getSchedule, getMedia, searchAnime, accountInfo, getLists, getSeason, getStats, saveEntry, removeEntry, markWatched, getWatching, getArtSources, disconnect as animeDisconnect, connectStart, connectCallback } from '../anime.js';
 import { nowPayload, skipCurrent, addCurrent, testTitle } from '../watch.js';
@@ -34,7 +34,7 @@ export function animeRoutes(app) {
   // Programs on this PC (AnimeViewer, Nova) ask through here for every visitor of theirs; the AniList gate in anime.js
   // already paces the real requests, so they are not held to one browser's budget.
   const animeLimit = rateLimit('anime', 90);
-  app.use('/api/anime', (req, res, next) => (thisPc(req) ? next() : animeLimit(req, res, next)));
+  app.use('/api/anime', (req, res, next) => (ownProgram(req) ? next() : animeLimit(req, res, next)));
   app.get('/api/anime/media/:id', visitor, (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' }); getMedia(id).then((m) => (req.visitor && m?.adult ? res.status(404).json({ error: 'Not found' }) : res.json(m))).catch((e) => lookupErr(req, res, e)); });
   app.get('/api/anime/search', visitor, (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); if (q.length < 2) return res.json({ results: [] }); const n = Math.min(20, Math.max(1, Number(req.query.n) || 12)); searchAnime(q).then((results) => res.json({ results: noAdult(req, results).slice(0, n) })).catch((e) => lookupErr(req, res, e)); });
   app.get('/api/anime/season', visitor, (req, res) => getSeason(String(req.query.season || '').toUpperCase(), Number(req.query.year)).then((items) => res.json({ items: noAdult(req, items) })).catch((e) => lookupErr(req, res, e)));

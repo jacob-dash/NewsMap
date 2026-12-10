@@ -55,7 +55,7 @@ export class WireFeed extends EventEmitter {
     // Tell live-stream listeners about what changed across the reload.
     if (this.loaded) {
       for (const id of this.events.keys()) if (!next.has(id)) this.emit('remove', { id });
-      for (const [id, v] of next) { const old = this.events.get(id); if (!old) this.emit('new', v.e); else if (old.e !== v.e) this.emit('update', v.e); }
+      for (const [id, v] of next) { const old = this.events.get(id); if (!old) this.emit('new', v.e); else if (old.lastSeenMs !== v.lastSeenMs || old.lastUpdate !== v.lastUpdate) this.emit('update', v.e); }
     }
     this.events = next;
     this.seq = Number(top);

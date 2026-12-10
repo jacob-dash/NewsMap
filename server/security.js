@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import { config } from './config.js';
 import { ipv6Groups } from './ingest/network.js';
-import { isAuthed } from './auth.js';
+import { isAuthed, viaCluster } from './auth.js';
 
 // Per-client buckets live in a bounded table. When it is full the oldest bucket is dropped rather than refusing
 // newcomers, so a flood from many addresses cannot lock everyone out. Keys without a client part (the "-global"
@@ -110,6 +110,7 @@ export function notFound(_req, res) {
 const LOOPBACK = /^(?:127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
 const TUNNEL_HEADERS = ['cf-connecting-ip', 'cf-ray', 'cdn-loop', 'true-client-ip', 'x-client-ip', 'fly-client-ip', 'x-azure-clientip', 'x-original-forwarded-for', 'ngrok-trace-id', 'x-ngrok-trace-id'];
 export function isLocalRequest(req) {
+  if (viaCluster(req)) return false; // hostlink's connections are loopback too (auth.js)
   if (!LOOPBACK.test(req.socket?.remoteAddress || '') || !LOOPBACK.test(clientIp(req)) || !LOOPBACK.test(req.ip || req.socket?.remoteAddress || '')) return false;
   // The Host header itself, not req.hostname: with TRUST_PROXY set, Express would take a client-supplied
   // X-Forwarded-Host instead, and the gateway passes that header through untouched.

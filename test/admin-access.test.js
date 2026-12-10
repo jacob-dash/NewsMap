@@ -95,7 +95,7 @@ test('admin: this PC or the gateway, nothing else', async () => {
       ['the edge\'s X-Real-IP', { host: 'localhost:3000', 'x-real-ip': '127.0.0.1' }],
       ['opened from the address bar', { host: 'localhost:3000', 'sec-fetch-site': 'none' }],
       ['the page itself', { host: 'localhost:3000', 'sec-fetch-site': 'same-origin' }],
-      ['a link from another site', { host: 'localhost:3000', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' }],
+      ['a link from another site', { host: 'localhost:3000', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }],
     ]) assert.equal(auth.thisPc(req(h, remote)), true, why);
     for (const [why, h, remote, method] of [
       ['a LAN peer', { host: 'localhost:3000' }, '192.168.1.5'],

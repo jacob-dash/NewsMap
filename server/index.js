@@ -19,7 +19,8 @@ import { resumeTranslate, translateStatus } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
-import { requireAuth, isAuthed, me, prepareAuth } from './auth.js';
+import { requireAuth, isAuthed, me, prepareAuth, ownProgram } from './auth.js';
+import { ensureClusterKey } from './cluster-key.js';
 import { ensureNotesKey } from './notes-key.js';
 import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound, isLocalRequest, siteOrigin } from './security.js';
 import { healthRoute, eventListRoute, streamSlots, publicProblems } from './public-feeds.js';
@@ -60,12 +61,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 await prepareAuth();
 ensureNotesKey();
+ensureClusterKey();
 localKey(); // this boot's key for the private add-ons (local-key.js), made now so scripts find the file
 app.disable('x-powered-by');
 // Trust forwarding headers only from an explicitly configured proxy network.
 if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY.split(',').map((s) => s.trim()));
 app.use(securityHeaders, sameOrigin, localKeyCookie);
-app.use('/api', rateLimit('api', 300));
+// Programs on this PC and the cluster's callers each speak for many users and share one address (loopback), so the
+// per-address budget is for visitors.
+const apiLimit = rateLimit('api', 300);
+app.use('/api', (req, res, next) => (ownProgram(req) ? next() : apiLimit(req, res, next)));
 app.use('/api/archive', rateLimit('archive', 20));
 app.use(express.json({ limit: '256kb' }));
 // The vault's own public name (VAULT_HOST) answers before anything of NewsMap can.
@@ -287,4 +292,10 @@ if (config.bindHost === '127.0.0.1') {
   const ipv6 = app.listen(config.port, '::1');
   hardenServer(ipv6);
   ipv6.on('error', (e) => console.warn('[http] IPv6 loopback listener unavailable:', e.code));
+}
+// The cluster's node port (hostlink ends here; auth.js viaCluster): the same app, where nothing is this PC.
+if (config.cluster.port && config.cluster.port !== config.port) {
+  const cluster = app.listen(config.cluster.port, '127.0.0.1');
+  hardenServer(cluster);
+  cluster.on('error', (e) => console.error(`[http] the cluster port ${config.cluster.port} is not available: ${e.code || e.message}`));
 }

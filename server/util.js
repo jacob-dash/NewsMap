@@ -7,7 +7,7 @@ export const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('h
 // Saves a data file by writing beside it and renaming over it, so a crash mid-write leaves the old copy rather than a
 // cut-off file (which every loader reads as "nothing saved yet": the usage ledger, the figures...). Both forms are
 // sphere-kit's writeAtomic (unique temp file, fsync, rename retried while Windows holds the target); the async one
-// keeps the old promise interface for its callers. The files are small (the large state moved to db.js).
+// keeps the old promise interface for its callers. The files are small (the large state is in PostgreSQL, server/pg).
 export async function writeFileAtomic(file, data) { writeAtomic(file, data); }
 export const writeFileAtomicSync = (file, data) => writeAtomic(file, data);
 // Changes a JSON settings file: reads what is there, lays the keys `change(current)` returns over it and saves it

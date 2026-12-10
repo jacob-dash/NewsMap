@@ -1,0 +1,319 @@
+// NewsMap's persistent state, on PostgreSQL (was data/newsmap.db, data/seen.txt, data/archive/*.jsonl and a dozen
+// JSON files in data/). The modules keep their working sets in memory, as before: at start they take what boot()
+// preloaded, and they hand back what changed as a list of operations (write), which goes out as one transaction.
+// Writes are serialised (one chain), so they land in the order they were made.
+//
+// Backends: 'postgres' (always, in production) and 'memory' (NEWSMAP_STORE=memory, set by scripts/test.mjs so the test
+// suite never touches a database). There is no silent fallback: without a reachable database boot() waits and retries,
+// and the server answers nothing until it is back.
+import { getPool, newClient, pgJson, pgJsonText, pgText, safeUrl, databaseUrl } from './conn.js';
+import { migrate } from './migrate.js';
+
+const MEMORY = process.env.NEWSMAP_STORE === 'memory';
+export const dbState = { backend: MEMORY ? 'memory' : 'postgres', ok: false, error: null, since: Date.now(), writes: 0, failures: 0, lastWriteMs: 0, lastWriteAt: null, preload: null };
+
+// ---- memory backend (tests) ----
+const mem = { events: new Map(), kv: new Map(), translations: new Map(), ship_static: new Map(), geocache: new Map(), seen: new Map(), archive: new Map() };
+export const memoryTables = mem; // tests look inside
+
+// ---- operations ----
+// { t: 'event', id, lastSeenMs, data | json } { t: 'eventDel', id }   (json: the event already as JSON text)
+// { t: 'kv', key, value }                       { t: 'tr', text, en }      { t: 'trDel', text }
+// { t: 'ship', mmsi, data }                     { t: 'shipClear' }         { t: 'geo', key, data }
+// { t: 'seen', k: [bigint as string], ts: [s] } { t: 'seenPrune', before: s }
+// { t: 'archive', id, day, archivedMs, hay, data }                         { t: 'archivePrune', before: 'YYYY-MM-DD' }
+function applyMemory(ops) {
+  for (const o of ops) {
+    switch (o.t) {
+      case 'event': mem.events.set(o.id, { last_seen_ms: o.lastSeenMs, data: JSON.parse(o.json !== undefined ? pgJsonText(o.json) : pgJson(o.data)) }); break;
+      case 'eventDel': mem.events.delete(o.id); break;
+      case 'kv': mem.kv.set(o.key, JSON.parse(pgJson(o.value))); break;
+      case 'tr': mem.translations.delete(o.text); mem.translations.set(o.text, o.en); break;
+      case 'trDel': mem.translations.delete(o.text); break;
+      case 'ship': mem.ship_static.set(o.mmsi, o.data); break;
+      case 'shipClear': mem.ship_static.clear(); break;
+      case 'geo': mem.geocache.set(o.key, o.data); break;
+      case 'seen': o.k.forEach((k, i) => mem.seen.set(String(k), o.ts[i])); break;
+      case 'seenPrune': for (const [k, ts] of mem.seen) if (ts < o.before) mem.seen.delete(k); break;
+      case 'archive': mem.archive.set(o.id, { day: o.day, archived_ms: o.archivedMs, hay: o.hay, data: JSON.parse(pgJson(o.data)) }); break;
+      case 'archivePrune': for (const [id, r] of mem.archive) if (r.day < o.before) mem.archive.delete(id); break;
+      default: throw new Error(`unknown operation ${o.t}`);
+    }
+  }
+}
+
+// One transaction; operations of a kind are sent together (unnest), in a fixed order: deletes of a kind never share a
+// batch with upserts of the same key (the callers keep them apart).
+async function applyPostgres(ops) {
+  const c = await getPool().connect();
+  try {
+    await c.query('BEGIN');
+    await applyOps(c, ops);
+    await c.query('COMMIT');
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { c.release(); }
+}
+
+// The statements for `ops` on client `c`, inside the caller's transaction (legacy.js uses it directly).
+export async function applyOps(c, ops) {
+  const by = new Map();
+  for (const o of ops) (by.get(o.t) || by.set(o.t, []).get(o.t)).push(o);
+  {
+    const ev = by.get('event');
+    if (ev) {
+      // The same id twice in one statement is an error in ON CONFLICT; the last one wins.
+      const last = new Map(ev.map((o) => [o.id, o]));
+      await c.query(`INSERT INTO events (id, last_seen_ms, data) SELECT * FROM unnest($1::text[], $2::bigint[], $3::jsonb[])
+        ON CONFLICT (id) DO UPDATE SET last_seen_ms = excluded.last_seen_ms, data = excluded.data`,
+      [[...last.keys()], [...last.values()].map((o) => o.lastSeenMs), [...last.values()].map((o) => (o.json !== undefined ? pgJsonText(o.json) : pgJson(o.data)))]);
+    }
+    if (by.has('eventDel')) await c.query('DELETE FROM events WHERE id = ANY($1::text[])', [by.get('eventDel').map((o) => o.id)]);
+    if (by.has('kv')) {
+      const last = new Map(by.get('kv').map((o) => [o.key, o]));
+      await c.query(`INSERT INTO kv (key, value, updated_ms) SELECT k, v, $3 FROM unnest($1::text[], $2::jsonb[]) AS u(k, v)
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms`,
+      [[...last.keys()], [...last.values()].map((o) => pgJson(o.value)), Date.now()]);
+    }
+    if (by.has('trDel')) await c.query('DELETE FROM translations WHERE text = ANY($1::text[])', [by.get('trDel').map((o) => pgText(o.text))]);
+    if (by.has('tr')) {
+      const last = new Map(by.get('tr').map((o) => [pgText(o.text), pgText(o.en)]));
+      await c.query(`INSERT INTO translations (text, en) SELECT * FROM unnest($1::text[], $2::text[])
+        ON CONFLICT (text) DO UPDATE SET en = excluded.en`, [[...last.keys()], [...last.values()]]);
+    }
+    if (by.has('shipClear')) await c.query('DELETE FROM ship_static');
+    if (by.has('ship')) {
+      const last = new Map(by.get('ship').map((o) => [o.mmsi, o.data]));
+      await c.query(`INSERT INTO ship_static (mmsi, data) SELECT * FROM unnest($1::bigint[], $2::jsonb[])
+        ON CONFLICT (mmsi) DO UPDATE SET data = excluded.data`, [[...last.keys()], [...last.values()].map(pgJson)]);
+    }
+    if (by.has('geo')) {
+      const last = new Map(by.get('geo').map((o) => [o.key, o.data]));
+      await c.query(`INSERT INTO geocache (key, data) SELECT * FROM unnest($1::text[], $2::jsonb[])
+        ON CONFLICT (key) DO UPDATE SET data = excluded.data`, [[...last.keys()].map(pgText), [...last.values()].map(pgJson)]);
+    }
+    for (const o of by.get('seen') || []) {
+      for (let i = 0; i < o.k.length; i += 50_000) {
+        // Duplicates inside one batch would trip ON CONFLICT; DISTINCT ON keeps one.
+        await c.query(`INSERT INTO seen (k, ts) SELECT DISTINCT ON (k) k, ts FROM unnest($1::bigint[], $2::int[]) AS u(k, ts) ORDER BY k, ts DESC
+          ON CONFLICT (k) DO UPDATE SET ts = GREATEST(seen.ts, excluded.ts)`, [o.k.slice(i, i + 50_000), o.ts.slice(i, i + 50_000)]);
+      }
+    }
+    for (const o of by.get('seenPrune') || []) await c.query('DELETE FROM seen WHERE ts < $1', [o.before]);
+    if (by.has('archive')) {
+      const last = new Map(by.get('archive').map((o) => [o.id, o]));
+      const rows = [...last.values()];
+      await c.query(`INSERT INTO archive (id, day, archived_ms, hay, data) SELECT * FROM unnest($1::text[], $2::date[], $3::bigint[], $4::text[], $5::jsonb[])
+        ON CONFLICT (id) DO UPDATE SET day = excluded.day, archived_ms = excluded.archived_ms, hay = excluded.hay, data = excluded.data`,
+      [rows.map((o) => o.id), rows.map((o) => o.day), rows.map((o) => o.archivedMs), rows.map((o) => pgText(o.hay)), rows.map((o) => pgJson(o.data))]);
+    }
+    for (const o of by.get('archivePrune') || []) await c.query('DELETE FROM archive WHERE day < $1::date', [o.before]);
+  }
+}
+
+let chain = Promise.resolve();
+// Applies `ops` as one transaction after every earlier write; resolves when committed, rejects when not (nothing of
+// it is then saved, and the caller keeps its changes for the next try).
+export function write(ops) {
+  if (!ops.length) return Promise.resolve();
+  const p = chain.then(async () => {
+    const t0 = performance.now();
+    try {
+      if (MEMORY) applyMemory(ops); else await applyPostgres(ops);
+      dbState.writes++; dbState.ok = true; dbState.error = null;
+      dbState.lastWriteMs = Math.round(performance.now() - t0); dbState.lastWriteAt = new Date().toISOString();
+    } catch (e) {
+      dbState.failures++; dbState.error = e.code || e.message;
+      // A refused statement is not an outage; a lost connection is.
+      if (!e.code || /^(08|57P|53)/.test(e.code) || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'].includes(e.code)) dbState.ok = false;
+      throw e;
+    }
+  });
+  chain = p.catch(() => {});
+  return p;
+}
+// Resolves when every write made so far has finished (or failed).
+export const settled = () => chain;
+
+// ---- kv and the JSON documents ----
+const kv = new Map(); // key -> value, every row, loaded by boot()
+const kvDirty = new Map(); // key -> value not yet written
+let kvTimer = null;
+function kvFlushSoon(ms = 250) {
+  if (kvTimer) return;
+  kvTimer = setTimeout(() => {
+    kvTimer = null;
+    const batch = [...kvDirty]; kvDirty.clear();
+    write(batch.map(([key, value]) => ({ t: 'kv', key, value }))).catch((e) => {
+      // Kept for the next try, unless something newer was set meanwhile.
+      for (const [k, v] of batch) if (!kvDirty.has(k)) kvDirty.set(k, v);
+      console.warn(`[pg] kv not saved; will retry: ${e.code || e.message}`);
+      kvFlushSoon(5_000);
+    });
+  }, ms);
+  kvTimer.unref?.();
+}
+export const kvGet = (key, fallback = null) => (kv.has(key) ? kv.get(key) : fallback);
+export function kvSet(key, value) { kv.set(key, value); kvDirty.set(key, value); kvFlushSoon(); }
+// Writes now and resolves when saved (for a caller that reports the result).
+export async function kvSave(key, value) { kv.set(key, value); kvDirty.delete(key); await write([{ t: 'kv', key, value }]); }
+
+// The JSON files the server kept in data/ (digest.json, elections.json, ...) are kv rows 'doc:<name>'. readDoc throws
+// an ENOENT error for a missing one, like the fs.readFileSync it replaces, so callers keep their try/catch.
+export function readDoc(name) {
+  const key = `doc:${name}`;
+  if (!kv.has(key)) throw Object.assign(new Error(`${name} not found`), { code: 'ENOENT' });
+  return structuredClone(kv.get(key));
+}
+export const writeDoc = (name, value) => kvSave(`doc:${name}`, value);
+export const writeDocSoon = (name, value) => kvSet(`doc:${name}`, value);
+
+// ---- boot and preload ----
+const preloaded = new Map(); // table -> rows, until a module takes them
+export function take(table) { const rows = preloaded.get(table) || []; preloaded.delete(table); return rows; }
+
+async function waitForDatabase(log) {
+  if (MEMORY) { dbState.ok = true; return; }
+  const url = databaseUrl();
+  let delay = 2_000, lastLog = 0;
+  for (;;) {
+    try {
+      const pool = getPool();
+      await pool.query('SELECT 1');
+      await migrate(pool, { log });
+      dbState.ok = true; dbState.error = null;
+      log(`[pg] connected to ${safeUrl(url)}`);
+      return;
+    } catch (e) {
+      dbState.ok = false; dbState.error = e.code || e.message;
+      if (Date.now() - lastLog > 30_000) { log(`[pg] PostgreSQL not reachable (${dbState.error}); retrying`); lastLog = Date.now(); }
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(30_000, delay * 2);
+    }
+  }
+}
+
+async function selectAll(sql, params = []) { return (await getPool().query(sql, params)).rows; }
+
+// Seen keys are over a million rows: read in pages into three flat arrays (what SeenSet keeps anyway).
+async function loadSeen() {
+  let hi = new Uint32Array(1 << 20), lo = new Uint32Array(1 << 20), ts = new Uint32Array(1 << 20), n = 0;
+  const grow = () => { const c = hi.length * 2; const g = (a) => { const b = new Uint32Array(c); b.set(a); return b; }; hi = g(hi); lo = g(lo); ts = g(ts); };
+  let after = null;
+  for (;;) {
+    // (Ordered by the bigint column itself: an alias k of the text cast would sort as text.)
+    const rows = await selectAll(after === null ? 'SELECT k::text AS kt, ts FROM seen ORDER BY seen.k LIMIT 200000' : 'SELECT k::text AS kt, ts FROM seen WHERE seen.k > $1::bigint ORDER BY seen.k LIMIT 200000', after === null ? [] : [after]);
+    for (const r of rows) {
+      if (n === hi.length) grow();
+      const u = BigInt.asUintN(64, BigInt(r.kt));
+      hi[n] = Number(u >> 32n); lo[n] = Number(u & 0xffffffffn); ts[n] = r.ts; n++;
+    }
+    if (rows.length < 200000) break;
+    after = rows[rows.length - 1].kt;
+  }
+  return { hi, lo, ts, n };
+}
+
+// ---- the single writer ----
+// Only one pipeline may write (ingest, triage, saves, the public feed): it holds this session advisory lock on its own
+// connection for as long as it runs. A second one waits at boot. If the lock's connection drops, the lock is taken
+// again on a new one; if someone else has it by then, this process ends (sphere-run starts it again, and it waits).
+export const PIPELINE_LOCK = 0x4e45575302;
+let leader = null;
+async function lockOnce() {
+  const c = newClient();
+  await c.connect();
+  const got = (await c.query('SELECT pg_try_advisory_lock($1) AS ok', [PIPELINE_LOCK])).rows[0].ok;
+  if (!got) { await c.end().catch(() => {}); return null; }
+  c.on('end', () => {
+    if (leader !== c) return;
+    leader = null;
+    console.warn('[pg] the pipeline lock connection closed; taking the lock again');
+    (async () => {
+      for (let i = 0; i < 60; i++) {
+        try { const again = await lockOnce(); if (again) { leader = again; console.log('[pg] pipeline lock held again'); return; } console.error('[pg] another pipeline took the lock: exiting'); process.exit(1); }
+        catch { await new Promise((r) => setTimeout(r, 5_000)); }
+      }
+      console.error('[pg] could not take the pipeline lock again within 5 minutes: exiting'); process.exit(1);
+    })();
+  });
+  return c;
+}
+async function acquireLeader(log) {
+  let lastLog = 0;
+  for (;;) {
+    try { leader = await lockOnce(); if (leader) { dbState.leader = true; return; } } catch (e) { dbState.error = e.code || e.message; }
+    if (Date.now() - lastLog > 60_000) { log('[pg] another pipeline holds the writer lock; waiting'); lastLog = Date.now(); }
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
+
+let booted = null;
+// Waits for the database, applies migrations, and (pipeline) imports the old files once and preloads every table the
+// modules keep in memory. The public tier boots with preload: false and reads what it needs itself.
+export function boot({ preload = true, legacy = true, kv: loadKv = true, log = console.log } = {}) {
+  booted ||= (async () => {
+    await waitForDatabase(log);
+    if (MEMORY) {
+      for (const [k, v] of mem.kv) kv.set(k, v);
+      if (preload) {
+        preloaded.set('events', [...mem.events.values()].map((r) => r.data));
+        preloaded.set('translations', [...mem.translations].map(([text, en]) => ({ text, en })));
+        preloaded.set('ship_static', [...mem.ship_static].map(([mmsi, data]) => ({ mmsi, data })));
+        preloaded.set('geocache', [...mem.geocache].map(([key, data]) => ({ key, data })));
+      }
+      return;
+    }
+    if (preload) await acquireLeader(log);
+    if (legacy) {
+      const { importLegacy } = await import('./legacy.js');
+      await importLegacy({ log });
+    }
+    if (loadKv) for (const r of await selectAll('SELECT key, value FROM kv')) kv.set(r.key, r.value);
+    if (!preload) return;
+    const t0 = performance.now();
+    preloaded.set('events', (await selectAll('SELECT data FROM events')).map((r) => r.data));
+    preloaded.set('translations', await selectAll('SELECT text, en FROM translations ORDER BY n'));
+    preloaded.set('ship_static', await selectAll('SELECT mmsi, data FROM ship_static'));
+    preloaded.set('geocache', await selectAll('SELECT key, data FROM geocache'));
+    preloaded.set('seen', [await loadSeen()]);
+    dbState.preload = { ms: Math.round(performance.now() - t0), events: preloaded.get('events').length, seen: preloaded.get('seen')[0].n };
+    log(`[pg] preloaded ${dbState.preload.events} events, ${dbState.preload.seen} seen ids in ${dbState.preload.ms} ms`);
+    // Whatever no module took within ten minutes is dropped (a module that is never started).
+    setTimeout(() => preloaded.clear(), 10 * 60_000).unref();
+  })();
+  return booted;
+}
+
+// The archive search (store.js searchArchive): newest day first, within a day the order events were archived (as the
+// old day files were read). Every word must
+// appear in the headline, summary, place, country or category.
+export async function archiveSearch({ q = '', from = '', to = '', id = '', limit = 200 } = {}) {
+  const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  if (MEMORY) {
+    return [...mem.archive.entries()].map(([rid, r]) => ({ rid, ...r }))
+      .filter((r) => (!id || r.rid === id) && (!from || r.day >= from) && (!to || r.day <= to) && terms.every((t) => r.hay.includes(t)))
+      .sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.archived_ms - b.archived_ms)).slice(0, limit).map((r) => r.data);
+  }
+  const where = [], params = [];
+  const p = (v) => { params.push(v); return `$${params.length}`; };
+  if (id) where.push(`id = ${p(id)}`);
+  if (from) where.push(`day >= ${p(from)}::date`);
+  if (to) where.push(`day <= ${p(to)}::date`);
+  for (const t of terms) where.push(`hay LIKE ${p(`%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)}`);
+  const sql = `SELECT data FROM archive ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY day DESC, archived_ms ASC LIMIT ${p(Math.max(1, Math.min(500, Number(limit) || 200)))}`;
+  return (await getPool().query(sql, params)).rows.map((r) => r.data);
+}
+
+// Lower-cased text the archive search looks in.
+export const archiveHay = (e) => `${e.headline || ''} ${e.summary || ''} ${e.place || ''} ${e.country || ''} ${e.category || ''}`.toLowerCase();
+
+// Ping for /healthz: true when a trivial query answers within 2 s.
+export async function pingDb() {
+  if (MEMORY) return true;
+  try {
+    await Promise.race([getPool().query('SELECT 1'), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000).unref())]);
+    dbState.ok = true; return true;
+  } catch (e) { dbState.ok = false; dbState.error = e.code || e.message; return false; }
+}

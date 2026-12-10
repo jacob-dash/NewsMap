@@ -34,9 +34,11 @@ const DROP = new Set(['connection', 'keep-alive', 'proxy-connection', 'te', 'tra
 const DROP_REPLY = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'trailer', 'upgrade']);
 
 // The client's address: see 1. above.
-export function edgeClientIp(socketAddress, headers = {}) {
+// trustForwarded: believe CF-Connecting-IP from any peer, for an edge that only the gateway can reach (the public
+// tier in the cluster, where a NetworkPolicy admits nothing else; there the gateway pods are the peer, not loopback).
+export function edgeClientIp(socketAddress, headers = {}, trustForwarded = false) {
   const socket = String(socketAddress || '');
-  if (LOOPBACK.test(socket)) {
+  if (trustForwarded || LOOPBACK.test(socket)) {
     const cf = String(headers['cf-connecting-ip'] || '').trim();
     if (net.isIP(cf)) return cf;
   }
@@ -63,10 +65,10 @@ export function badPath(url) {
 }
 
 // The headers sent on to the gateway.
-export function forwardHeaders(req) {
+export function forwardHeaders(req, trustForwarded = false) {
   const out = {};
   for (const [k, v] of Object.entries(req.headers)) if (!DROP.has(k)) out[k] = v;
-  const ip = edgeClientIp(req.socket?.remoteAddress, req.headers);
+  const ip = edgeClientIp(req.socket?.remoteAddress, req.headers, trustForwarded);
   out['x-real-ip'] = ip;
   out['x-forwarded-for'] = ip;
   out[SCOPE_HEADER] = `${String(req.headers.host || '').toLowerCase()}|${scopeKey(ip)}`;
@@ -80,14 +82,14 @@ const plain = (res, status, text) => {
 };
 
 // backend + trusted: see 4. above (trusted(req) says whether a request may skip the gateway).
-export function createEdge({ target, backend, trusted }) {
+export function createEdge({ target, backend, trusted, trustForwarded = false }) {
   const to = new URL(target), direct = backend ? new URL(backend) : null;
   if (to.protocol !== 'http:' || (direct && direct.protocol !== 'http:')) throw new Error('EDGE_TARGET must be an http:// address');
   const agent = new http.Agent({ keepAlive: true, maxSockets: 512 });
   const server = http.createServer((req, res) => {
     if (badPath(req.url)) return plain(res, 404, 'Not found');
     const via = direct && trusted?.(req) ? direct : to;
-    const up = http.request({ host: via.hostname, port: via.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req), agent }, (reply) => {
+    const up = http.request({ host: via.hostname, port: via.port || 80, method: req.method, path: req.url, headers: forwardHeaders(req, trustForwarded), agent }, (reply) => {
       const headers = {};
       for (const [k, v] of Object.entries(reply.headers)) if (!DROP_REPLY.has(k)) headers[k] = v;
       res.writeHead(reply.statusCode || 502, headers);

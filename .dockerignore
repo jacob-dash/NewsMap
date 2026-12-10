@@ -1,0 +1,14 @@
+# The build context is the whole project folder; data/ holds keys, tokens and the owner's notes. Nothing of it may
+# reach an image build, nor .env.
+data
+.env
+.env.*
+node_modules
+desktop
+docs
+test
+.git
+.claude
+*.heapsnapshot
+*.heapprofile
+*.log

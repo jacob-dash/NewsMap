@@ -4,7 +4,9 @@
 //
 // With NM_GATEWAY=self (the scheduled task runs this server through sphere-run, which sets it) the server starts
 // Anubis itself once its own port listens, starts it again when it exits, and stops it when the server exits. Anubis
-// is spawned attached, so node's own job object (libuv, kill-on-close) ends it even when the server crashes.
+// is spawned attached, so node's own job object (libuv, kill-on-close) ends it even when the server crashes. On Linux the
+// systemd unit's cgroup does the same (KillMode=control-group), and Anubis's output goes to the journal with the
+// server's own (JOURNAL_STREAM set) instead of per-run files.
 // Without NM_GATEWAY=self, scripts/run-server.ps1 (the old supervisor, kept as a fallback) starts Anubis with the
 // same settings; scripts/runtime-config.mjs prints gatewaySettings() for it.
 import fs from 'node:fs';
@@ -15,7 +17,16 @@ import { fileURLToPath } from 'node:url';
 import { config, DATA_DIR } from './config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const ANUBIS_EXE = path.join(ROOT, 'data', 'tools', 'anubis', 'v1.28.2', 'anubis-1.28.2-windows-amd64', 'bin', 'anubis.exe');
+// ANUBIS_BIN names the program. Defaults: the Windows build that scripts/install-anubis.ps1 unpacks, or on Linux the one
+// deploy/linux/install-anubis.sh puts in tools/anubis/ (both v1.28.2, checked against a pinned SHA-256).
+export const ANUBIS_VERSION = '1.28.2';
+export function anubisBin(env = process.env, platform = process.platform, root = ROOT) {
+  if ((env.ANUBIS_BIN || '').trim()) return env.ANUBIS_BIN.trim();
+  return platform === 'win32'
+    ? path.join(root, 'data', 'tools', 'anubis', `v${ANUBIS_VERSION}`, `anubis-${ANUBIS_VERSION}-windows-amd64`, 'bin', 'anubis.exe')
+    : path.join(root, 'tools', 'anubis', 'anubis');
+}
+export const ANUBIS_EXE = anubisBin();
 
 // The values the supervisor used to read from scripts/runtime-config.mjs.
 export function gatewaySettings(cfg = config, env = process.env) {
@@ -39,11 +50,11 @@ export function gatewaySettings(cfg = config, env = process.env) {
   return { port: cfg.port, host: cfg.bindHost, publicPort, anubisPort, publicHost: url.host, redirectDomains, secure, anubis: cfg.anubisEnabled };
 }
 
-// Anubis's environment: only what a Windows program needs plus its own settings. It never sees NewsMap's .env
+// Anubis's environment: only what a Windows or Linux program needs plus its own settings. It never sees NewsMap's .env
 // (session secret, API keys), which dotenv loaded into this process.
-export function anubisEnv(s, root = ROOT, env = process.env) {
+export function anubisEnv(s, root = ROOT, env = process.env, dataDir = path.join(root, 'data')) {
   const out = {};
-  for (const k of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'windir', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'ProgramData']) if (env[k]) out[k] = env[k];
+  for (const k of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'windir', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'USERNAME', 'USER', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'ProgramData', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) if (env[k]) out[k] = env[k];
   return Object.assign(out, {
     BIND: `127.0.0.1:${s.anubisPort}`,
     TARGET: `http://127.0.0.1:${s.port}`,
@@ -63,7 +74,7 @@ export function anubisEnv(s, root = ROOT, env = process.env) {
     POLICY_FNAME: path.join(root, 'security', 'anubis-policy.json'),
     SERVE_ROBOTS_TXT: 'true',
     // Signed with a key that survives restarts: a new key every start made every open page fail until refreshed.
-    ED25519_PRIVATE_KEY_HEX_FILE: path.join(root, 'data', 'anubis-key.hex'),
+    ED25519_PRIVATE_KEY_HEX_FILE: path.join(dataDir, 'anubis-key.hex'),
     METRICS_BIND: '127.0.0.1:9090',
     // Go lets an idle heap sit at twice what is live. Anubis keeps about 5 MB live; a soft 32 MiB limit and a tighter
     // GC target keep it near that, and the limit is soft, so a burst of challenges still gets memory.
@@ -73,7 +84,7 @@ export function anubisEnv(s, root = ROOT, env = process.env) {
 }
 
 function ensureKey(file) {
-  if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'));
+  if (!fs.existsSync(file)) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { mode: 0o600 }); }
 }
 
 // The supervisor wrote new log files per run and kept 14 days / the newest 40; the same rule for what is left.
@@ -97,16 +108,18 @@ export const anubisStatus = () => ({ managed: state.starts > 0, pid: state.pid, 
 // Starts Anubis and keeps it running: 2 s after an exit, doubling to 60 s, back to 2 s after 5 minutes up.
 export function startAnubis({ exe = ANUBIS_EXE } = {}) {
   if (state.starts > 0) return;
-  if (!fs.existsSync(exe)) { console.error('[anubis] missing; run scripts/install-anubis.ps1'); process.exit(1); }
+  if (!fs.existsSync(exe)) { console.error(`[anubis] missing (${exe}); run ${process.platform === 'win32' ? 'scripts/install-anubis.ps1' : 'deploy/linux/install-anubis.sh'} or set ANUBIS_BIN`); process.exit(1); }
   const s = gatewaySettings();
-  const env = anubisEnv(s);
+  const env = anubisEnv(s, ROOT, process.env, DATA_DIR);
+  // Under systemd (JOURNAL_STREAM) its output joins the server's in the journal; elsewhere a file per run, as before.
+  const journal = Boolean(process.env.JOURNAL_STREAM);
   ensureKey(env.ED25519_PRIVATE_KEY_HEX_FILE);
-  trimLogs();
+  if (!journal) trimLogs();
   let wait = 2000;
   const run = () => {
     if (state.stopping) return;
-    let fd = 'ignore';
-    try { fd = fs.openSync(path.join(DATA_DIR, `anubis-${runStamp()}.log`), 'a'); } catch { /* no log */ }
+    let fd = journal ? 'inherit' : 'ignore';
+    if (!journal) { try { fd = fs.openSync(path.join(DATA_DIR, `anubis-${runStamp()}.log`), 'a'); } catch { /* no log */ } }
     const started = Date.now();
     // Anubis reads a .env file from its working directory; started in the project folder it loaded NewsMap's own,
     // so it starts in its own folder.

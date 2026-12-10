@@ -133,10 +133,12 @@ export async function startEdge({ bind = process.env.EDGE_BIND || '127.0.0.1:300
   // The cluster's way in (hostlink): the same edge on a port of its own. What it passes on is marked, and a signed-in
   // request goes to the node's cluster port, so nothing that arrives here is ever taken for this PC.
   if (config.cluster.edgePort && config.cluster.edgePort !== port) {
-    const clusterBackend = `http://127.0.0.1:${config.cluster.port}`;
+    // The node's cluster port listens on NM_CLUSTER_BIND (loopback unless set; a wildcard is reached on loopback).
+    const b = ['0.0.0.0', '::', ''].includes(config.cluster.bind) ? '127.0.0.1' : config.cluster.bind;
+    const clusterBackend = `http://${b.includes(':') ? `[${b}]` : b}:${config.cluster.port}`;
     const clusterEdge = createEdge({ target, backend: clusterBackend, trusted, via: 'cluster' });
     clusterEdge.on('error', (e) => console.error(`[edge] the cluster port ${config.cluster.edgePort} is not available: ${e.code || e.message}`));
-    clusterEdge.listen(config.cluster.edgePort, '127.0.0.1', () => console.log(`[edge] cluster: http://127.0.0.1:${config.cluster.edgePort} -> ${target} (signed-in admins -> ${clusterBackend})`));
+    clusterEdge.listen(config.cluster.edgePort, config.cluster.bind, () => console.log(`[edge] cluster: http://${config.cluster.bind}:${config.cluster.edgePort} -> ${target} (signed-in admins -> ${clusterBackend})`));
   }
   return edge;
 }

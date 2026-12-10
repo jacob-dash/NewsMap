@@ -1,13 +1,12 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import crypto from 'node:crypto';
-import { ROOT } from './config.js';
+import { SETTINGS_FILE } from './config.js';
 
 let pending = Promise.resolve();
 // Serialize atomic replacements so simultaneous settings changes cannot lose each other.
 export function persistEnv(changes) {
   const task = pending.then(async () => {
-    const file = path.join(ROOT, '.env');
+    const file = SETTINGS_FILE;
     let text = await fs.readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return ''; throw e; });
     for (const [key, value] of Object.entries(changes)) {
       if (!/^[A-Z_]+$/.test(key) || (value != null && /[\r\n]/.test(value))) throw new Error('Invalid setting');

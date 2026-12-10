@@ -60,12 +60,13 @@ const writeLimit = () => {
 };
 
 export function vaultRoutes(app) {
-  if (!config.vault.dir) return;
+  if (!config.vault.enabled) return;
   const writes = writeLimit();
   // The plus button on the anime page: tabs open in this PC's browsers that the vault does not hold yet.
   const finds = (work) => (req, res) => { res.set('Cache-Control', 'no-store'); work().then((r) => res.json(r)).catch((e) => res.status(502).json({ error: String(e?.message || e).slice(0, 160) })); };
-  app.get('/api/vault/browsers', requireAuth, rateLimit('vault-scan', 20), finds(async () => { const r = await browserFinds(); return { browsers: r.browsers, found: r.found, fresh: { galleries: r.fresh.galleries.length, videos: r.fresh.videos.length }, locked: r.locked, open: config.vault.url }; }));
-  app.post('/api/vault/browsers', requireAuth, rateLimit('vault-scan-add', 6), finds(addBrowserFinds));
+  // Reads this PC's browser profiles: the desktop agent only (full role).
+  if (config.desktopAgent) app.get('/api/vault/browsers', requireAuth, rateLimit('vault-scan', 20), finds(async () => { const r = await browserFinds(); return { browsers: r.browsers, found: r.found, fresh: { galleries: r.fresh.galleries.length, videos: r.fresh.videos.length }, locked: r.locked, open: config.vault.url }; }));
+  if (config.desktopAgent) app.post('/api/vault/browsers', requireAuth, rateLimit('vault-scan-add', 6), finds(addBrowserFinds));
   app.use('/vault', (req, res, next) => {
     // With a public name the vault has one entrance: /vault here just points there.
     if (config.vault.host) return res.redirect(302, `https://${config.vault.host}${req.url.startsWith('/') && !req.url.startsWith('//') ? req.url : '/'}`);
@@ -106,7 +107,7 @@ function refused(req, res) {
 // assertion) may read the library while it is open, nothing more (see guest above). Installed before NewsMap's static
 // files and routes, which would otherwise answer /, /app.js and /api/... on this name.
 export function vaultHostGate(app) {
-  if (!config.vault.dir || !config.vault.host) return;
+  if (!config.vault.enabled || !config.vault.host) return;
   const writes = writeLimit();
   const origin = `https://${config.vault.host}`;
   app.use((req, res, next) => {

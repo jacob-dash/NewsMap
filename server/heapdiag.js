@@ -7,8 +7,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import inspector from 'node:inspector';
+import { DATA_DIR } from './config.js';
 
-const DIR = path.join(process.cwd(), 'data'), REQUEST = path.join(DIR, 'heap-profile.request');
+const DIR = DATA_DIR, REQUEST = path.join(DIR, 'heap-profile.request');
 let session = null;
 
 function check() {

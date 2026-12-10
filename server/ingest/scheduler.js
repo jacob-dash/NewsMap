@@ -135,9 +135,12 @@ async function tick() {
   await Promise.all(due.map((s) => limit(() => pollSource(s))));
 }
 
+export const ingestEnabled = () => !/^(0|false|off|no)$/i.test(process.env.INGEST || '');
 export function startScheduler() {
   if (started) return;
   started = true;
+  // INGEST=false: no source is polled (a test start, or a standby copy that should serve without fetching).
+  if (!ingestEnabled()) { console.log('[scheduler] off (INGEST=false): no source is polled'); return; }
   sources = allSources();
   // Spread initial polls: tier 1 immediately, others over the first minutes so we don't hammer everything at once.
   // Tier 4 (the discovered wide net) is spread evenly over its whole interval so the load is flat, not bursty.

@@ -1,10 +1,42 @@
 // Configuration comes from .env; password and adult-anime preferences can be updated from the UI.
 import 'dotenv/config';
+import dotenv from 'dotenv';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(process.cwd());
-export const DATA_DIR = path.join(ROOT, 'data');
+// Runtime state, keys and logs. NEWSMAP_DATA_DIR puts it outside the code folder (Linux: /var/lib/sphere/newsmap);
+// by default it is data/ in the working directory, as on Windows.
+export const DATA_DIR = path.resolve((process.env.NEWSMAP_DATA_DIR || '').trim() || path.join(ROOT, 'data'));
+// Where the server saves the settings it changes itself (a first SESSION_SECRET, the MyFigureCollection user):
+// .env in the working directory by default. NEWSMAP_SETTINGS_FILE moves it somewhere writable (Linux: the code folder is
+// read-only); that file is read at start too, after the environment (which wins).
+export const SETTINGS_FILE = path.resolve((process.env.NEWSMAP_SETTINGS_FILE || '').trim() || path.join(ROOT, '.env'));
+if (SETTINGS_FILE !== path.join(ROOT, '.env')) dotenv.config({ path: SETTINGS_FILE, quiet: true });
+// The curated source lists that ship with the code (data/*.json tracked in git), found next to this file whatever the
+// working directory or NEWSMAP_DATA_DIR is.
+export const REPO_DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+
+// What this copy is (NM_ROLE):
+//   full      the owner's Windows PC as today: the news pipeline plus the desktop agent (notes, clipboard, desktop
+//             panel, walls, window titles, the local key, and the keep-alive of Nova, the Discord bridge, the vault
+//             engine, the anime site and the T3 pin watcher). The default on Windows.
+//   pipeline  a server (Linux): ingest, triage, brief, the public feed, the admin page, AniList and the vault proxy;
+//             every desktop part is off and nothing is launched but Anubis. The default elsewhere.
+const ROLES = ['full', 'pipeline'];
+export const ROLE = (process.env.NM_ROLE || '').trim().toLowerCase() || (process.platform === 'win32' ? 'full' : 'pipeline');
+if (!ROLES.includes(ROLE)) throw new Error(`NM_ROLE must be one of ${ROLES.join(', ')} (got "${ROLE}")`);
+export const DESKTOP = ROLE === 'full';
+const yes = (v, d) => (v == null || String(v).trim() === '' ? d : /^(1|true|yes|on)$/i.test(String(v).trim()));
+// VAULT_ENGINE_URL: where the vault engine listens when this copy does not start it (Linux: a service of its own).
+// Only an http:// address; unset, it is 127.0.0.1:VAULT_PORT.
+const vaultEngine = (() => {
+  try {
+    const u = new URL((process.env.VAULT_ENGINE_URL || '').trim());
+    return u.protocol === 'http:' ? { host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) || 80 } : null;
+  } catch { return null; }
+})();
 
 const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v != null ? n : d; };
 
@@ -18,6 +50,13 @@ function claudeMode() {
 }
 
 export const config = {
+  role: ROLE,
+  desktopAgent: DESKTOP,
+  // Whether a request from this machine's loopback with a loopback Host is the owner ("this PC", auth.js thisPc). On
+  // by default in the full role (the owner's desktop); off by default in the pipeline role, where any local program or
+  // service account would otherwise be admin: there the owner signs in through the gateway, and local scripts use the
+  // cluster key (cluster-key.js). NM_LOCAL_OWNER=true|false overrides.
+  localOwner: yes(process.env.NM_LOCAL_OWNER, DESKTOP),
   port: num(process.env.PORT, 3000),
   bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
   anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
@@ -47,7 +86,7 @@ export const config = {
   sessionSecret: (process.env.SESSION_SECRET || '').trim(),
   // Nova's notes key (see notes-key.js): lets her list and add notes from this PC without a sign-in. NOVA_NOTES=false
   // turns it off; deleting data/notes-api.key revokes it at once (a new one is made at the next start).
-  notesKey: { enabled: process.env.NOVA_NOTES !== 'false', file: path.join(DATA_DIR, 'notes-api.key') },
+  notesKey: { enabled: DESKTOP && process.env.NOVA_NOTES !== 'false', file: path.join(DATA_DIR, 'notes-api.key') },
   // Where the app is reachable from a browser on this PC.
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${num(process.env.PORT, 3000)}`).trim().replace(/\/+$/, ''),
   // Other hostnames the Anubis gateway is also reached under, such as a Cloudflare Tunnel name (comma-separated,
@@ -168,7 +207,7 @@ export const config = {
     adult: true, // adult titles are always included; there is no switch
     // Watch detection (Taiga-style): read browser and player window titles on this machine and save progress to
     // AniList once an episode has been on screen for the delay. Windows only.
-    watch: (process.env.ANIME_WATCH ?? 'true') !== 'false',
+    watch: DESKTOP && (process.env.ANIME_WATCH ?? 'true') !== 'false',
     watchDelaySeconds: num(process.env.ANIME_WATCH_DELAY_SECONDS, 90),
     watchApps: (process.env.ANIME_WATCH_APPS || 'librewolf,firefox,chrome,msedge,brave,vivaldi,opera,mpv,vlc,mpc-hc64,mpc-hc,mpc-be64,mpc-be,PotPlayerMini64').split(',').map((s) => s.trim()).filter(Boolean),
     // Shows not on the list: add them as Watching automatically (true) or wait for the Add button on the calendar (false).
@@ -178,7 +217,13 @@ export const config = {
   // VAULT_DIR is its folder (the one holding server/vault.py); empty turns the feature off.
   vault: {
     dir: (process.env.VAULT_DIR || '').trim(),
-    port: num(process.env.VAULT_PORT, 8765),
+    // The vault pages and vault.<domain> are served when the engine is started here (VAULT_DIR) or named (VAULT_ENGINE_URL).
+    get enabled() { return Boolean(this.dir || vaultEngine); },
+    // Start the engine and keep it running (needs VAULT_DIR). VAULT_KEEPALIVE defaults to on in the full role and off
+    // in the pipeline role, where the engine is a service of its own.
+    get keepalive() { return Boolean(this.dir) && yes(process.env.VAULT_KEEPALIVE, DESKTOP); },
+    engineHost: vaultEngine?.host || '127.0.0.1',
+    port: vaultEngine?.port || num(process.env.VAULT_PORT, 8765),
     python: (process.env.VAULT_PYTHON || 'python').trim(),
     // The vault's own short address on this PC ("Open vault" goes there when this browser can reach it, else /vault/).
     url: (process.env.VAULT_URL || (process.env.VAULT_HOST ? `https://${process.env.VAULT_HOST.trim().toLowerCase()}/` : 'https://vault/')).trim(),
@@ -198,7 +243,7 @@ export const config = {
   // The Stream Wall in that folder listens on STREAMWALL_PORT; STREAMWALL_AI=false stops the small model from
   // choosing its replacement streams (the wall then falls back to viewer counts).
   desktop: {
-    dir: (process.env.DESKTOP_DIR || '').trim(),
+    dir: DESKTOP ? (process.env.DESKTOP_DIR || '').trim() : '',
     python: (process.env.DESKTOP_PYTHON || 'pythonw').trim(),
     wallPort: num(process.env.STREAMWALL_PORT, 8791),
     marketPort: num(process.env.MARKETWALL_PORT, 8792),
@@ -209,7 +254,7 @@ export const config = {
   // NETGUARD_DIR is its folder; empty turns the panel off. NETGUARD_PAGE is netguard's own dashboard, where the
   // controls live; NETGUARD_URL is its loopback API, which NewsMap only reads.
   netguard: {
-    enabled: (process.env.NETGUARD ?? 'true') !== 'false' && Boolean((process.env.NETGUARD_DIR || '').trim()),
+    enabled: DESKTOP && (process.env.NETGUARD ?? 'true') !== 'false' && Boolean((process.env.NETGUARD_DIR || '').trim()),
     dir: (process.env.NETGUARD_DIR || '').trim(),
     url: (process.env.NETGUARD_URL || 'http://127.0.0.1:7878').trim(),
     page: /^https?:\/\/[^\s"'<>]+$/.test((process.env.NETGUARD_PAGE || '').trim()) ? process.env.NETGUARD_PAGE.trim() : 'https://firewall/',
@@ -219,7 +264,7 @@ export const config = {
   // Cloudflare Tunnel watch (see tunnel.js). TUNNEL_TASK is the scheduled task that runs cloudflared; empty turns the
   // watch off. TUNNEL_METRICS_URL is cloudflared's loopback metrics server, which NewsMap only reads.
   tunnel: {
-    enabled: (process.env.TUNNEL ?? 'true') !== 'false' && Boolean((process.env.TUNNEL_TASK || '').trim()),
+    enabled: DESKTOP && (process.env.TUNNEL ?? 'true') !== 'false' && Boolean((process.env.TUNNEL_TASK || '').trim()),
     task: (process.env.TUNNEL_TASK || '').trim().replace(/[^\w .-]/g, ''),
     metricsUrl: (process.env.TUNNEL_METRICS_URL || 'http://127.0.0.1:20241').trim(),
     host: (process.env.TUNNEL_HOST || '').trim().replace(/[^\w.-]/g, '').slice(0, 253),
@@ -229,7 +274,7 @@ export const config = {
   // brought back when down. FLIGHTS_TASK / GATEWAY_TASK / HOME_TASK (the spherein.space homepage) are their scheduled tasks (empty: that one is not watched);
   // the URLs are their loopback addresses. STATUS_WATCH=false leaves the status page alone; SITE_WATCH=false, all.
   sites: {
-    enabled: (process.env.SITE_WATCH ?? 'true') !== 'false',
+    enabled: DESKTOP && (process.env.SITE_WATCH ?? 'true') !== 'false',
     flightsUrl: (process.env.FLIGHTS_URL || 'http://127.0.0.1:8840').trim(),
     flightsTask: (process.env.FLIGHTS_TASK ?? 'Flights').trim().replace(/[^\w .-]/g, ''),
     gatewayUrl: (process.env.GATEWAY_URL || 'http://127.0.0.1:8700').trim(),
@@ -243,7 +288,7 @@ export const config = {
   // environment her run.bat installs. She keeps running through a NewsMap restart (nova.js). NOVA_SHOW=false starts her without opening her
   // page (in the Market Wall window, or else a browser tab).
   nova: {
-    enabled: (process.env.NOVA_AUTOSTART ?? 'true') !== 'false' && Boolean((process.env.NOVA_DIR || '').trim()),
+    enabled: DESKTOP && (process.env.NOVA_AUTOSTART ?? 'true') !== 'false' && Boolean((process.env.NOVA_DIR || '').trim()),
     dir: (process.env.NOVA_DIR || '').trim(),
     python: (process.env.NOVA_PYTHON || '').trim(),
     show: (process.env.NOVA_SHOW ?? 'true') !== 'false',
@@ -252,7 +297,13 @@ export const config = {
   // request is ever "this PC" (auth.js). NM_CLUSTER_PORT=0 turns both off. See cluster-key.js for the key.
   cluster: (() => {
     const port = num(process.env.NM_CLUSTER_PORT, num(process.env.PORT, 3000) + 10);
-    return { port: port > 0 ? port : 0, edgePort: port > 0 ? num(process.env.NM_CLUSTER_EDGE_PORT, port - 1) : 0, keyFile: path.join(DATA_DIR, 'cluster.key') };
+    // NM_CLUSTER_BIND: the address both cluster ports listen on (default 127.0.0.1, where hostlink's tunnel ends on
+    // Windows). On a Linux host whose pods reach it over the node's bridge, the node address they use.
+    // NM_CLUSTER_PEERS: the addresses (IPs or IPv4 CIDRs, comma-separated) whose callers may use the cluster key on
+    // the node port; loopback always may. Default: loopback only. Example for k3s on the same host: 10.42.0.0/16.
+    const bind = (process.env.NM_CLUSTER_BIND || '127.0.0.1').trim();
+    const peers = (process.env.NM_CLUSTER_PEERS || '').split(',').map((x) => x.trim()).filter(Boolean);
+    return { port: port > 0 ? port : 0, edgePort: port > 0 ? num(process.env.NM_CLUSTER_EDGE_PORT, port - 1) : 0, keyFile: path.join(DATA_DIR, 'cluster.key'), bind, peers };
   })(),
   userAgent: 'NewsMap/0.1 (personal live news map; contact: local)',
 };

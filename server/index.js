@@ -12,7 +12,7 @@ import { config } from './config.js';
 import { store, searchArchive } from './store.js';
 import { writeDocSoon, dbState } from './pg/ready.js';
 import { startPublisher, publisherStatus } from './pg/publish.js';
-import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
+import { startScheduler, ingestEnabled, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
 import { startGeoCheck, geoCheckStatus } from './geocheck.js';
 import { resumeTranslate, translateStatus } from './translate.js';
@@ -60,19 +60,27 @@ import { clients, broadcast, openStream, pingAll } from './stream.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 await prepareAuth();
-ensureNotesKey();
 ensureClusterKey();
-localKey(); // this boot's key for the private add-ons (local-key.js), made now so scripts find the file
+if (config.desktopAgent) {
+  ensureNotesKey();
+  localKey(); // this boot's key for the private add-ons (local-key.js), made now so scripts find the file
+} else {
+  console.log(`[role] ${config.role}: desktop agent off (notes, clipboard, desktop panel, walls, window titles, local key, netguard, tunnel and site watch); "this PC" is ${config.localOwner ? 'on' : 'off'}`);
+}
 app.disable('x-powered-by');
 // Trust forwarding headers only from an explicitly configured proxy network.
 if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY.split(',').map((s) => s.trim()));
-app.use(securityHeaders, sameOrigin, localKeyCookie);
+app.use(securityHeaders, sameOrigin);
+if (config.desktopAgent) app.use(localKeyCookie);
 // Programs on this PC and the cluster's callers each speak for many users and share one address (loopback), so the
 // per-address budget is for visitors.
 const apiLimit = rateLimit('api', 300);
 app.use('/api', (req, res, next) => (ownProgram(req) ? next() : apiLimit(req, res, next)));
 app.use('/api/archive', rateLimit('archive', 20));
 app.use(express.json({ limit: '256kb' }));
+// The desktop agent's routes do not exist in the pipeline role: a clear 404 instead of a half-working feature.
+const DESKTOP_ONLY = ['/api/clipboard', '/api/desktop', '/streamwall', '/marketwall', '/api/notes', '/api/local-session', '/api/netguard', '/api/schedule', '/api/vault/browsers', '/api/anime/now'];
+if (!config.desktopAgent) app.use(DESKTOP_ONLY, (_req, res) => res.status(404).set('Cache-Control', 'no-store').json({ error: `Not available on this server (NM_ROLE=${config.role})` }));
 // The vault's own public name (VAULT_HOST) answers before anything of NewsMap can.
 vaultHostGate(app);
 app.use(express.static(path.join(here, '..', 'public'), { etag: false, maxAge: 0 }));
@@ -105,13 +113,13 @@ const healthCheck = () => {
   const lastPoll = sourceSummary().lastPollAt;
   const stale = (iso, mins) => !iso || Date.now() - Date.parse(iso) > mins * 60_000;
   const problems = [];
-  if (stale(lastPoll, 15)) problems.push('no source polled in 15 min');
+  if (ingestEnabled() && stale(lastPoll, 15)) problems.push('no source polled in 15 min');
   if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt || store.stats.startedAt, 30)) problems.push('triage has not run in 30 min');
   if (t.mode === 'heuristic' && llmAvailable()) problems.push(t.reason);
   if (!dbState.ok) problems.push('database unreachable');
   // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
   const tunnel = tunnelStatus().state;
-  return { problems, details: { tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
+  return { problems, details: { role: config.role, tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
 };
 healthRoute(app, healthCheck);
 // What the public tier (server/public) shows about the pipeline: kv row public:status, written by the publisher.
@@ -135,8 +143,10 @@ app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { writeDocSoon('perf-last.json', req.body); res.json({ ok: true }); });
 animeRoutes(app);
-app.get('/api/local-session', localSession);
-clipboardRoutes(app);
+if (config.desktopAgent) {
+  app.get('/api/local-session', localSession);
+  clipboardRoutes(app);
+}
 
 // ---- SSE ----
 // Who is listening and what happens when a listener cannot keep up: stream.js.
@@ -183,7 +193,7 @@ setInterval(pingAll, 20000).unref();
 
 function statusPayload() {
   return {
-    now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
+    now: new Date().toISOString(), role: config.role, triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, lastSave: store.lastFlush, clients: clients.size,
     traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), t3Pins: t3PinsStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
     db: dbState, publish: publisherStatus(),
@@ -212,7 +222,7 @@ layerRoutes(app);
 extraRoutes(app);
 scheduleRoutes(app);
 vaultRoutes(app);
-desktopRoutes(app);
+if (config.desktopAgent) desktopRoutes(app);
 app.get('/api/sources', requireAuth, (_req, res) => res.json(getSources()));
 app.post('/api/sources/:id/enabled', requireAuth, (req, res) => { setSourceEnabled(req.params.id, Boolean(req.body?.enabled)); res.json({ ok: true }); });
 app.post('/api/sources/:id/retry', requireAuth, (req, res) => res.json({ ok: retrySource(req.params.id) }));
@@ -238,15 +248,18 @@ startWatch();
 startDigest();
 startFigures();
 startVaultOnce();
-startNetguard();
-startTunnel();
-startDesktop();
 startContext();
-startWallFeed();
-startSites();
-startMuteKey();
-startActivity();
-startClipboard();
+// The desktop agent (full role only; config.js NM_ROLE). Several of these also check the platform themselves.
+if (config.desktopAgent) {
+  startNetguard();
+  startTunnel();
+  startDesktop();
+  startWallFeed();
+  startSites();
+  startMuteKey();
+  startActivity();
+  startClipboard();
+}
 startUsageLog();
 startMemoryGuard(() => store.flush());
 // (A save on 'exit' is gone: the database write is asynchronous and would never finish there. The store saves every
@@ -295,7 +308,7 @@ if (config.bindHost === '127.0.0.1') {
 }
 // The cluster's node port (hostlink ends here; auth.js viaCluster): the same app, where nothing is this PC.
 if (config.cluster.port && config.cluster.port !== config.port) {
-  const cluster = app.listen(config.cluster.port, '127.0.0.1');
+  const cluster = app.listen(config.cluster.port, config.cluster.bind);
   hardenServer(cluster);
   cluster.on('error', (e) => console.error(`[http] the cluster port ${config.cluster.port} is not available: ${e.code || e.message}`));
 }

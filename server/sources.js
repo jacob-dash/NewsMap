@@ -2,10 +2,13 @@
 // trust: 3 = wire/public broadcaster, 2 = established outlet, 1 = partisan/state/unverified (Claude is told this).
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, config } from './config.js';
+import { DATA_DIR, REPO_DATA_DIR, config } from './config.js';
 import { countryCode } from './gazetteer.js';
 
-function loadJson(file) { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); } catch { return []; } }
+// A curated list: the data folder's copy when it has one (Windows: data/ is both), else the one shipped with the code
+// (NEWSMAP_DATA_DIR elsewhere, as on Linux).
+const listFile = (file) => { const own = path.join(DATA_DIR, file); return fs.existsSync(own) ? own : path.join(REPO_DATA_DIR, file); };
+function loadJson(file) { try { return JSON.parse(fs.readFileSync(listFile(file), 'utf8')); } catch { return []; } }
 const rss = (id, name, url, { tier = 2, trust = 2, country = '', lang = 'en' } = {}) =>
   ({ id, name, type: 'rss', url, tier, trust, country, lang });
 const tg = (handle, name, { tier = 1, trust = 2, country = '', lang = 'en' } = {}) =>
@@ -265,7 +268,7 @@ const CC3TO2 = { GBR: 'GB', USA: 'US', FRA: 'FR', DEU: 'DE', QAT: 'QA', IND: 'IN
 
 export function loadDirectorySources() {
   try {
-    const list = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'rss-directory.json'), 'utf8'));
+    const list = JSON.parse(fs.readFileSync(listFile('rss-directory.json'), 'utf8'));
     const curatedUrls = new Set(CURATED.map((s) => s.url.replace(/^http:/, 'https:')));
     const out = [];
     for (const f of list) {

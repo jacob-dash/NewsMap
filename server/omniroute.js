@@ -17,6 +17,9 @@ const IDLE_MS = Math.max(60_000, (Number(process.env.OMNIROUTE_IDLE_MINUTES) || 
 const log = (...a) => console.log('[omniroute]', ...a);
 
 function target() {
+  // Started and stopped through a PowerShell script: Windows only. Elsewhere it is a service of its own (or another
+  // gateway at OMNIROUTE_BASE_URL), taken as always up like any gateway that is not on this PC's loopback.
+  if (process.platform !== 'win32') return null;
   try {
     const u = new URL(config.llm.baseURL);
     // The script starts OmniRoute on its own port, 20128; anything else (a test's stand-in, another gateway) is left alone.

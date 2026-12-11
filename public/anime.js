@@ -39,6 +39,7 @@
     document.body.classList.toggle('anime', on);
     ls.set('nm.mode', on ? 'anime' : 'news');
     if (on) {
+      NM.clearToasts('news'); // news pop-ups already showing leave when the calendar opens
       if (location.hash !== '#anime') history.replaceState(null, '', `${location.pathname}#anime`);
       if (Date.now() - state.schedAt > 5 * 60_000) loadSchedule(); else render();
       if (!state.lists) loadLists();
@@ -321,10 +322,11 @@
         n.onclick = () => { window.focus(); setOpen(true); openDetail(it.id, it.scheduleId); };
       }
     } catch { /* the in-page toast below still shows */ }
-    const el = document.createElement('div'); el.className = 'toast'; el.style.setProperty('--c', '#7fbf8f');
-    el.innerHTML = `<div class="t">Airing now</div>${esc(it.title)} · Ep ${it.episode}`;
-    el.onclick = () => { setOpen(true); openDetail(it.id, it.scheduleId); el.remove(); };
-    $('#toast').prepend(el); setTimeout(() => el.remove(), 20_000);
+    NM.showToast({
+      kind: 'anime', color: '#7fbf8f', life: 20_000,
+      html: `<div class="t">Airing now</div>${esc(it.title)} · Ep ${it.episode}`,
+      onClick: () => { setOpen(true); openDetail(it.id, it.scheduleId); },
+    });
   }
   function scheduleAlerts() {
     for (const t of alertTimers.values()) clearTimeout(t); alertTimers.clear();

@@ -477,12 +477,36 @@
   $('#legendToggle').onclick = () => { legend.classList.toggle('collapsed'); ls.set('nm.legend', legend.classList.contains('collapsed') ? 'collapsed' : 'open'); };
 
   // ---- Toasts / title ----
+  // Shared by news and anime alerts: slides in, drains a thin life bar, then fades and collapses so the rest slide up.
+  function hideToast(el) {
+    if (!el?.isConnected || el.classList.contains('out')) return;
+    clearTimeout(el._life);
+    el.style.height = `${el.offsetHeight}px`; void el.offsetHeight; // fix the height so it can collapse to 0
+    el.classList.add('out');
+    let done = false; const gone = () => { if (!done) { done = true; el.remove(); } };
+    el.addEventListener('transitionend', (e) => { if (e.propertyName === 'height') gone(); });
+    setTimeout(gone, 600);
+  }
+  function showToast({ html, color: c, life = 9000, kind = '', onClick }) {
+    const box = $('#toast'), el = document.createElement('div');
+    el.className = 'toast'; el.dataset.kind = kind; el.style.setProperty('--c', c); el.style.setProperty('--life', `${life}ms`);
+    el.innerHTML = html;
+    el.onclick = () => { onClick?.(); hideToast(el); };
+    // Leaves when its life bar (::after) runs out, so hovering holds it; the timer is only a backstop.
+    el.addEventListener('animationend', (e) => { if (e.animationName === 'toastlife') hideToast(el); });
+    box.prepend(el); el._life = setTimeout(() => hideToast(el), life * 3);
+    const live = [...box.children].filter((t) => !t.classList.contains('out'));
+    live.slice(4).forEach(hideToast);
+    return el;
+  }
+  function clearToasts(kind) { $('#toast').querySelectorAll(kind ? `.toast[data-kind="${kind}"]` : '.toast').forEach(hideToast); }
   function toast(ev) {
-    const el = document.createElement('div'); el.className = 'toast'; el.style.setProperty('--c', color(ev.category));
-    el.innerHTML = `<div class="t"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category])} · sev ${ev.severity} · ${esc(placeStr(ev))}</div>${esc(ev.headline)}`;
-    el.onclick = () => { focusEvent(ev.id); el.remove(); };
-    $('#toast').prepend(el); setTimeout(() => el.remove(), 9000);
-    while ($('#toast').children.length > 4) $('#toast').lastChild.remove();
+    if (document.body.classList.contains('anime')) return; // no news pop-ups over the anime calendar
+    showToast({
+      kind: 'news', color: color(ev.category),
+      html: `<div class="t"><i class="gl">${glyph(ev)}</i>${esc(CAT_LABEL[ev.category])} · sev ${ev.severity} · ${esc(placeStr(ev))}</div>${esc(ev.headline)}`,
+      onClick: () => focusEvent(ev.id),
+    });
   }
   function updateTitle() { document.title = state.unseen && document.hidden ? `(${state.unseen}) News` : 'News'; }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { state.unseen = 0; updateTitle(); } });
@@ -814,5 +838,5 @@
     keyAsk ||= fetch('/api/local-session', { cache: 'no-store' }).then((k) => k.ok).catch(() => false).finally(() => { setTimeout(() => { keyAsk = null; }, 30_000); });
     return (await keyAsk) ? fetch(url, opts) : r;
   }
-  window.NewsMap = { map, $, esc, safeUrl, me, privateFetch, authed: () => authed, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
+  window.NewsMap = { map, $, esc, showToast, clearToasts, safeUrl, me, privateFetch, authed: () => authed, ls, fmt, ago, events: state.events, focusEvent, glyphSvg, legendIcon, isPhone: () => mq.matches, setSheet, lite, pinCount: () => state.markers.size, redrawPins: () => { pinRenderer._redrawBounds = null; pinRenderer._redraw(); } };
 })();

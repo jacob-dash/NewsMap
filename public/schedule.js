@@ -66,6 +66,9 @@
     if (focusField) { const f = card.querySelector(`[data-sc-form] [name="${focusField}"]`); f?.focus(); if (f && caret) f.setSelectionRange(...caret); }
     else if (focusAction) card.querySelector(`[data-sc="${focusAction}"]`)?.focus();
     else if (focusDate) card.querySelector(`[data-date="${focusDate}"]`)?.focus();
+    // The focused control may be gone after the redraw (a confirmed change removes its buttons): keep focus in the
+    // dialog, or Escape and Tab stop reaching it.
+    if (focused && !card.contains(document.activeElement)) card.focus();
   }
   async function load() {
     const ticket = ++request;

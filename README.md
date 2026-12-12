@@ -125,29 +125,32 @@ Create a client at [anilist.co/settings/developer](https://anilist.co/settings/d
 
 ### Work board
 
-The **Board** tab in the anime bar (shown when you're signed in) has three views of the same notes:
+When you're signed in, the anime bar has two buttons next to **Notes**. Each opens a pop-up like the Notes one:
 
-- **Notes:** the notes panel, shown in the page.
-- **Board:** Backlog, To Do, In Progress and Done columns. Drag cards between or within columns, or open a card to edit it, move it, set a due date or delete it.
-- **Calendar:** a month view of the cards that have a due date. To set or change a date, drag a card onto a day; the cards without a date are listed underneath. Double-click a day to add a card due then.
+- **Board:** Backlog, To Do, In Progress and Done columns. Drag a card between or within columns. Ctrl+arrow keys move the focused card. Click a card to edit it, move it, set a due date or delete it.
+- **Calendar:** a month view of the cards that have a due date. To set or change a date, drag a card onto a day. Drag it onto the "No due date" tray to clear the date. Double-click a day to add a card due that day.
 
-Every note is a card, kept in the same encrypted notes store. Notes saved before the board was added go to the Backlog the first time they are read, with their text unchanged.
+The board keeps its own cards, encrypted in a separate record (`board.json`, sealed with the notes key). They are not notes. To put a note on the board, use the board button in the note's toolbar; press it again to take it off. The card starts in Backlog with a copy of the note's title and text. After that the card and the note are edited separately, and taking the card off the board leaves the note alone. A small note icon marks such cards, and the notes list marks the notes that are on the board.
+
+The first time the board starts, it takes over any notes that the old note-based board had moved out of Backlog or given a due date. Those notes keep their text.
 
 <details>
 <summary><b>Adding and completing tasks from another program (Nova)</b></summary>
 
-These calls take Nova's notes key (`server/notes-key.js`) as `Authorization: Bearer <key>`, or the owner's session. The key works only from this PC: a request through the tunnel, the LAN or the cluster ports is refused. POSTs need a JSON body (`{}` when there is nothing to send).
+These calls take Nova's notes key (`server/notes-key.js`) as `Authorization: Bearer <key>`, or the owner's session. The key works only from this PC. A request through the tunnel, the LAN or the cluster ports is refused. POSTs need a JSON body (`{}` when there is nothing to send).
 
 | Call | Body | Answer |
 |---|---|---|
 | `GET /api/board` | none | `{ "columns": [{ "id", "name" }], "tasks": [card, ...] }` |
-| `POST /api/board/tasks` | `{ "title": "Renew passport", "column": "To Do", "due": "2027-01-10", "body": "optional text" }` | `201` and the new card |
+| `POST /api/board/tasks` | `{ "title": "Renew passport", "column": "To Do", "due": "2027-01-10", "body": "optional text" }` or `{ "noteId": "<note id>" }` | `201` and the new card |
 | `POST /api/board/tasks/<id>/complete` | `{}` | the card, now in Done |
 
-- `title` is required. `column` is optional and defaults to To Do; it accepts `backlog`, `todo`, `inprogress` and `done`, or names such as "To Do" and "In progress". `due` is optional, either `YYYY-MM-DD` or empty.
-- A card is `{ "id", "title", "body", "column", "due", "rank", "pinned", "doneAt", "createdAt", "updatedAt" }`. `rank` orders the cards within a column.
-- Errors are `400` for a bad field, `404` for an unknown id, `401` without the key or a session, and `{ "error": "..." }` explains each one.
-- The key cannot edit or delete cards. That stays with the signed-in page.
+- `title` is required unless `noteId` is given. `noteId` copies that note onto the board; a note already on it returns its existing card.
+- `column` is optional. It defaults to To Do, or to Backlog for a note. It accepts `backlog`, `todo`, `inprogress` and `done`, or names such as "To Do" and "In progress".
+- `due` is optional: `YYYY-MM-DD`, or empty for none.
+- A card is `{ "id", "title", "body", "column", "due", "rank", "doneAt", "noteId", "createdAt", "updatedAt" }`. `rank` orders the cards within a column, and `noteId` is `null` unless the card came from a note.
+- Errors are `400` for a bad field, `404` for an unknown id and `401` without the key or a session. Each comes with `{ "error": "..." }` explaining it.
+- The key cannot edit or delete cards. The signed-in page does that with `PUT` and `DELETE /api/board/tasks/<id>`.
 
 ```sh
 curl -s http://127.0.0.1:<port>/api/board/tasks -H "Host: localhost:3000" \
@@ -155,7 +158,7 @@ curl -s http://127.0.0.1:<port>/api/board/tasks -H "Host: localhost:3000" \
   -d '{"title":"Renew passport","column":"todo","due":"2027-01-10"}'
 ```
 
-`<port>` is the node port (3001 by default), with `Host: localhost:3000`. Nova's NewsMap module (`newsmap.py`) already sends both, the same way as for notes.
+`<port>` is the node port (3001 by default), with `Host: localhost:3000`. Nova's NewsMap module (`newsmap.py`) already sends both, the same way it does for notes.
 
 </details>
 

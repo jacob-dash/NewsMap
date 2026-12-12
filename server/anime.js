@@ -329,8 +329,9 @@ const token = () => (account?.accessToken && !(account.expiresAt && Date.parse(a
 
 export async function getLists({ force = false } = {}) {
   const t = token(); if (!t) return { lists: [], connected: false };
-  if (!force && listCache && Date.now() - listCache.at < 10 * 60_000) return { lists: listCache.lists, connected: true, at: listCache.at };
+  if (!force && listCache && Date.now() - listCache.at < 10 * 60_000) return { lists: listCache.lists, connected: true, at: listCache.at, version: listCache.version };
   return once('lists', async () => {
+    const version = listVersion; // the list as of this write count: a page holding an older one fetches again
     const d = await gql(LIST_QUERY, { userId: account.user.id }, t);
     // score is the owner's own score (out of 10); avg is AniList's average (out of 100), which shapeMedia calls score.
     const lists = (d.MediaListCollection?.lists || []).map((l) => ({
@@ -340,8 +341,8 @@ export async function getLists({ force = false } = {}) {
         return { ...m, avg: m.score, entryId: e.id, status: e.status, progress: e.progress || 0, score: e.score || 0, updatedAt: e.updatedAt || 0 };
       }),
     }));
-    listCache = { at: Date.now(), lists };
-    return { lists, connected: true, at: listCache.at };
+    listCache = { at: Date.now(), lists, version };
+    return { lists, connected: true, at: listCache.at, version };
   });
 }
 // The Watching and Rewatching shows with full cards, newest activity first.
@@ -372,7 +373,7 @@ function afterSave(mediaId, saved, statusChanged) {
   if (statusChanged) { listCache = null; return; }
   let found = false;
   for (const l of listCache.lists) for (const e of l.entries) if (e.id === mediaId) { found = true; e.progress = saved.progress ?? e.progress; e.updatedAt = Math.floor(Date.now() / 1000); }
-  if (!found) listCache = null;
+  if (!found) listCache = null; else listCache.version = listVersion;
 }
 export async function saveEntry({ mediaId, status, progress }) {
   const t = token(); if (!t) throw Object.assign(new Error('AniList is not connected'), { status: 401 });

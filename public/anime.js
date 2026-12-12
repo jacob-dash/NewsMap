@@ -8,11 +8,11 @@
   const STATUS = { CURRENT: ['Watching', '#7fbf8f'], REPEATING: ['Rewatching', '#7fbf8f'], PLANNING: ['Planning', '#6b9ce3'], COMPLETED: ['Completed', '#9a8ad8'], PAUSED: ['Paused', '#d9a657'], DROPPED: ['Dropped', '#e06c6c'] };
   const LIST_ORDER = ['CURRENT', 'PLANNING', 'COMPLETED', 'PAUSED', 'DROPPED', 'REPEATING'];
   const state = {
-    open: false, tab: ['calendar', 'list', 'season', 'stats', 'figures'].includes(ls.get('nm.animeTab', 'calendar')) ? ls.get('nm.animeTab', 'calendar') : 'calendar', q: '', onlyMine: ls.get('nm.animeMine') === 'on',
+    open: false, tab: ['calendar', 'list', 'season', 'stats', 'figures', 'board'].includes(ls.get('nm.animeTab', 'calendar')) ? ls.get('nm.animeTab', 'calendar') : 'calendar', q: '', onlyMine: ls.get('nm.animeMine') === 'on',
     listStatus: ls.get('nm.animeList', 'CURRENT'), sched: null, schedAt: 0, lists: null, account: null, mine: new Map(), busy: new Set(), detail: null,
   };
   const cal = $('#animeCal'), list = $('#animeList'), modal = $('#animeModal'), card = $('#animeCard'), foot = $('#animeFoot'), drop = $('#animeDrop'), searchBox = $('#animeSearch'), nowBar = $('#animeNow');
-  const views = { calendar: cal, list, season: $('#animeSeason'), stats: $('#animeStats'), figures: $('#animeFigures') };
+  const views = { calendar: cal, list, season: $('#animeSeason'), stats: $('#animeStats'), figures: $('#animeFigures'), board: $('#animeBoard') };
   // Replace a view's markup only when it changed, so a timer tick does not reset its scroll position.
   const put = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
 
@@ -56,7 +56,7 @@
   $('#animeBack').onclick = (e) => { if (!modClick(e)) setOpen(false); };
   document.addEventListener('keydown', (e) => {
     if (!state.open) return;
-    if (e.key === 'Escape') { if (document.querySelector('#notesModal:not(.hidden), #fwModal:not(.hidden)')) return; e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
+    if (e.key === 'Escape') { if (document.querySelector('#notesModal:not(.hidden), #fwModal:not(.hidden), #boardModal:not(.hidden)')) return; e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
     if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); e.stopPropagation(); searchBox.focus(); }
   }, true);
 
@@ -76,7 +76,7 @@
       const response = await fetch(`/api/anime/list${force ? '?refresh=1' : ''}`);
       if (!response.ok) throw new Error('Sign in to load your list');
       const j = await response.json();
-      state.lists = j.lists || [];
+      state.lists = j.lists || []; state.listsVer = j.version ?? null; // the server's write count this list is from (see loadNow)
     } catch { state.lists = state.lists || []; }
     rebuildMine(); render();
   }
@@ -115,7 +115,7 @@
   function render({ tick = false } = {}) {
     for (const b of $('#animeTabs').children) b.classList.toggle('on', b.dataset.tab === state.tab);
     for (const [name, el] of Object.entries(views)) el.classList.toggle('hidden', state.tab !== name);
-    ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures })[state.tab]();
+    ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures, board: () => NM.board?.show() })[state.tab]();
     renderAcct(); renderFoot(); if (!tick) renderDetail();
   }
   // One day's episodes with back-to-back episodes of the same show (a marathon) folded into one run, kept where
@@ -455,9 +455,11 @@
   let now = null, listVer = null; // the server's list version: any write (watcher or buttons) bumps it
   async function loadNow() {
     try { now = await (await fetch('/api/anime/now')).json(); } catch { now = null; }
-    // The list changed on the server (the watcher saved, or a button did): pull it again so tiles move at once.
+    // The list changed on the server (the watcher saved, a button did, or another program added a show: Nova,
+    // scripts/anime-add.mjs): pull it again so tiles move at once. Compared with the version of the list this page
+    // holds, so a list loaded before the calendar was first opened (the airing alerts load it) is caught too.
     const v = now?.listVersion;
-    if (v != null && v !== listVer) { if (listVer !== null) { loadLists(true); statsAt = 0; } listVer = v; }
+    if (v != null && v !== listVer) { if (state.lists && state.listsVer !== v) { loadLists(true); statsAt = 0; } listVer = v; }
     renderNow();
   }
   let finishedKey = null, finishedAt = 0, finishedTimer = null;

@@ -123,6 +123,42 @@ Create a client at [anilist.co/settings/developer](https://anilist.co/settings/d
 
 </details>
 
+### Work board
+
+The **Board** tab in the anime bar (shown when you're signed in) has three views of the same notes:
+
+- **Notes:** the notes panel, shown in the page.
+- **Board:** Backlog, To Do, In Progress and Done columns. Drag cards between or within columns, or open a card to edit it, move it, set a due date or delete it.
+- **Calendar:** a month view of the cards that have a due date. To set or change a date, drag a card onto a day; the cards without a date are listed underneath. Double-click a day to add a card due then.
+
+Every note is a card, kept in the same encrypted notes store. Notes saved before the board was added go to the Backlog the first time they are read, with their text unchanged.
+
+<details>
+<summary><b>Adding and completing tasks from another program (Nova)</b></summary>
+
+These calls take Nova's notes key (`server/notes-key.js`) as `Authorization: Bearer <key>`, or the owner's session. The key works only from this PC: a request through the tunnel, the LAN or the cluster ports is refused. POSTs need a JSON body (`{}` when there is nothing to send).
+
+| Call | Body | Answer |
+|---|---|---|
+| `GET /api/board` | none | `{ "columns": [{ "id", "name" }], "tasks": [card, ...] }` |
+| `POST /api/board/tasks` | `{ "title": "Renew passport", "column": "To Do", "due": "2027-01-10", "body": "optional text" }` | `201` and the new card |
+| `POST /api/board/tasks/<id>/complete` | `{}` | the card, now in Done |
+
+- `title` is required. `column` is optional and defaults to To Do; it accepts `backlog`, `todo`, `inprogress` and `done`, or names such as "To Do" and "In progress". `due` is optional, either `YYYY-MM-DD` or empty.
+- A card is `{ "id", "title", "body", "column", "due", "rank", "pinned", "doneAt", "createdAt", "updatedAt" }`. `rank` orders the cards within a column.
+- Errors are `400` for a bad field, `404` for an unknown id, `401` without the key or a session, and `{ "error": "..." }` explains each one.
+- The key cannot edit or delete cards. That stays with the signed-in page.
+
+```sh
+curl -s http://127.0.0.1:<port>/api/board/tasks -H "Host: localhost:3000" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"title":"Renew passport","column":"todo","due":"2027-01-10"}'
+```
+
+`<port>` is the node port (3001 by default), with `Host: localhost:3000`. Nova's NewsMap module (`newsmap.py`) already sends both, the same way as for notes.
+
+</details>
+
 ---
 
 ## Map layers

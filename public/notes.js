@@ -1,11 +1,13 @@
 /* Notes: a small notepad behind the login. The button sits in the anime bar, before the MyFigureCollection link.
-   Plain text, saved to the server a moment after typing stops. Lines can be checkboxes (Ctrl+Enter toggles one). */
+   Plain text, saved to the server a moment after typing stops. Lines can be checkboxes (Ctrl+Enter toggles one).
+   The same panel is the Notes view of the anime calendar's Board tab (board.js), where it is shown inside the page;
+   each note is also a card on that board. */
 (() => {
   const NM = window.NewsMap; if (!NM) return;
   const { $, esc, ago } = NM;
   const btn = $('#notesBtn'), modal = $('#notesModal'), card = $('#notesCard'); if (!btn || !modal) return;
   const BOX = '☐', TICK = '☑'; // ☐ ☑
-  let notes = [], current = null, query = '', saveTimer = null, saving = null, armed = false, status = '';
+  let notes = [], current = null, query = '', saveTimer = null, saving = null, armed = false, status = '', inline = null;
 
   // ---- Server ----
   async function api(method, url, body) {
@@ -125,15 +127,28 @@
   });
 
   // ---- Open and close ----
-  async function open() {
-    modal.classList.remove('hidden'); card.innerHTML = '<div class="nt-blank">Loading…</div>';
+  async function load() {
+    card.innerHTML = '<div class="nt-blank">Loading…</div>';
     try {
       const keep = current?.id; notes = (await api('GET', '/api/notes')).notes;
       current = notes.find((n) => n.id === keep) || sorted()[0] || null; status = ''; render();
-      (current ? $('#notesBody') : $('#notesFind'))?.focus();
+      (current ? $('#notesBody') : $('#notesFind'))?.focus({ preventScroll: true });
     } catch (e) { card.innerHTML = `<div class="nt-blank">${esc(e.message)}</div>`; }
   }
-  function close() { if (modal.classList.contains('hidden')) return; flush(); modal.classList.add('hidden'); btn.focus(); }
+  // Puts the panel back in its dialog after the board showed it in the page.
+  function home() { if (card.parentElement !== modal) { modal.append(card); card.classList.remove('inline'); } inline = null; }
+  async function open() { await flush(); home(); modal.classList.remove('hidden'); await load(); }
+  function close() { if (modal.classList.contains('hidden')) return; flush(); modal.classList.add('hidden'); btn.focus(); document.dispatchEvent(new CustomEvent('nm:notes-closed')); }
+  // The board's Notes view: the same panel, shown in the given element. While the dialog is open it stays there.
+  NM.notes = {
+    async mount(el) {
+      if (!modal.classList.contains('hidden')) return false;
+      if (inline !== el) { el.append(card); card.classList.add('inline'); inline = el; }
+      await load(); return true;
+    },
+    async unmount() { await flush(); home(); },
+    flush,
+  };
   btn.addEventListener('click', open);
   modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.classList.contains('hidden')) { e.stopPropagation(); close(); } }, true);

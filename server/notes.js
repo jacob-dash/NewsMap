@@ -13,6 +13,23 @@ import { readDoc, writeDoc } from './pg/ready.js';
 
 const KEY_FILE = path.join(DATA_DIR, 'notes.key');
 export const LIMITS = { notes: 500, title: 200, body: 100_000 };
+// The work board (public/board.js) shows the same notes as cards. Every note sits in one column; notes saved before
+// the board existed have none and are put in the backlog the first time they are read (their text is not touched).
+export const COLUMNS = [{ id: 'backlog', name: 'Backlog' }, { id: 'todo', name: 'To Do' }, { id: 'inprogress', name: 'In Progress' }, { id: 'done', name: 'Done' }];
+const COLUMN_IDS = new Set(COLUMNS.map((c) => c.id));
+// 'To Do', 'to-do', 'In progress', 'doing' and the like all name a column; anything else is an error.
+export function columnId(v) {
+  const k = String(v ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  const id = { doing: 'inprogress', progress: 'inprogress', wip: 'inprogress', complete: 'done', completed: 'done', finished: 'done' }[k] || k;
+  return COLUMN_IDS.has(id) ? id : null;
+}
+// A due date is a calendar day, YYYY-MM-DD, that really exists. Empty or null clears it.
+export function dueDate(v) {
+  if (v === null || v === '') return null;
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return undefined;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v ? v : undefined;
+}
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 let key = null;
@@ -51,13 +68,31 @@ function load() {
     console.warn(`[notes] data/notes.json cannot be read: ${e.message}`);
     throw fail(500, 'The notes file cannot be read');
   }
-  if (Array.isArray(raw)) { notes = raw; save().catch(() => {}); console.log('[notes] encrypted the notes file'); return notes; } // older plain file
-  try { return (notes = openNotes(raw)); } catch (e) {
+  if (Array.isArray(raw)) { notes = raw; boardFields(notes); save().catch(() => {}); console.log('[notes] encrypted the notes file'); return notes; } // older plain file
+  try { notes = openNotes(raw); } catch (e) {
     if (e.status) throw e;
     console.warn(`[notes] data/notes.json cannot be decrypted: ${e.message}`);
     throw fail(500, 'The notes cannot be decrypted');
   }
+  const moved = boardFields(notes);
+  if (moved) { console.log(`[notes] put ${moved} note(s) in the board's backlog`); save().catch(() => {}); } // a failed save is redone by the next one
+  return notes;
 }
+
+// Gives every note the board's fields: notes from before the board go to the backlog, in the order the notes list
+// showed them. Title, body, pin and times are left exactly as they were. Returns how many notes changed.
+export function boardFields(list) {
+  let changed = 0;
+  sortNotes(list).forEach((n, i) => {
+    if (n.column && COLUMN_IDS.has(n.column) && Number.isFinite(n.rank) && n.due !== undefined) return;
+    if (!n.column || !COLUMN_IDS.has(n.column)) n.column = 'backlog';
+    if (!Number.isFinite(n.rank)) n.rank = i + 1;
+    if (n.due === undefined) n.due = null;
+    changed += 1;
+  });
+  return changed;
+}
+const nextRank = (list, column) => list.reduce((m, n) => (n.column === column && n.rank > m ? n.rank : m), 0) + 1;
 
 // Writes are queued and go through a temp file, so a crash mid-write cannot leave half a file behind.
 let writing = Promise.resolve();
@@ -75,6 +110,9 @@ export function cleanNote(input) {
   if (input?.title !== undefined) { if (typeof input.title !== 'string') throw fail(400, 'title must be text'); out.title = input.title.replace(/[\r\n]+/g, ' ').trim().slice(0, LIMITS.title); }
   if (input?.body !== undefined) { if (typeof input.body !== 'string') throw fail(400, 'body must be text'); if (input.body.length > LIMITS.body) throw fail(413, 'that note is too long'); out.body = input.body.replace(/\r\n/g, '\n'); }
   if (input?.pinned !== undefined) out.pinned = Boolean(input.pinned);
+  if (input?.column !== undefined) { out.column = columnId(input.column); if (!out.column) throw fail(400, `column must be one of: ${COLUMNS.map((c) => c.name).join(', ')}`); }
+  if (input?.due !== undefined) { out.due = dueDate(input.due); if (out.due === undefined) throw fail(400, 'due must be a date as YYYY-MM-DD, or empty'); }
+  if (input?.rank !== undefined) { if (typeof input.rank !== 'number' || !Number.isFinite(input.rank)) throw fail(400, 'rank must be a number'); out.rank = input.rank; }
   return out;
 }
 // Pinned first, then the most recently edited.
@@ -85,7 +123,8 @@ export async function createNote(input) {
   const list = load();
   if (list.length >= LIMITS.notes) throw fail(409, `There is room for ${LIMITS.notes} notes; delete one first`);
   const now = new Date().toISOString();
-  const note = { id: crypto.randomBytes(9).toString('base64url'), title: '', body: '', pinned: false, ...cleanNote(input), createdAt: now, updatedAt: now };
+  const fields = cleanNote(input), column = fields.column || 'backlog';
+  const note = { id: crypto.randomBytes(9).toString('base64url'), title: '', body: '', pinned: false, due: null, ...fields, column, rank: fields.rank ?? nextRank(list, column), doneAt: column === 'done' ? now : null, createdAt: now, updatedAt: now };
   list.push(note);
   try { await save(); } catch (e) { const i = list.indexOf(note); if (i >= 0) list.splice(i, 1); throw e; }
   return note;
@@ -95,7 +134,11 @@ export async function updateNote(id, input) {
   if (!note) throw fail(404, 'That note no longer exists');
   const patch = cleanNote(input), edited = (patch.title !== undefined && patch.title !== note.title) || (patch.body !== undefined && patch.body !== note.body);
   const before = { ...note };
-  Object.assign(note, patch); if (edited) note.updatedAt = new Date().toISOString(); // pinning does not reorder by time
+  Object.assign(note, patch); if (edited) note.updatedAt = new Date().toISOString(); // pinning or moving a card does not reorder by time
+  if (patch.column && patch.column !== before.column) {
+    note.doneAt = patch.column === 'done' ? new Date().toISOString() : null;
+    if (patch.rank === undefined) note.rank = nextRank(load().filter((n) => n !== note), patch.column);
+  }
   try { await save(); } catch (e) { Object.assign(note, before); throw e; }
   return note;
 }
@@ -105,3 +148,13 @@ export async function deleteNote(id) {
   const [gone] = list.splice(i, 1);
   try { await save(); } catch (e) { list.splice(Math.min(i, list.length), 0, gone); throw e; }
 }
+
+// ---- The work board, for the page and for Nova (README "Work board") ----
+export function board() { return { columns: COLUMNS, tasks: load().slice().sort((a, b) => a.rank - b.rank) }; }
+// A task is a note with a title. The column defaults to To Do.
+export async function addTask(input) {
+  const title = typeof input?.title === 'string' ? input.title.trim() : '';
+  if (!title) throw fail(400, 'title is required');
+  return createNote({ title, body: input.body ?? '', column: input.column ?? 'todo', ...(input.due !== undefined ? { due: input.due } : {}) });
+}
+export const completeTask = (id) => updateNote(id, { column: 'done' });

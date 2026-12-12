@@ -5,6 +5,7 @@ import { config } from './config.js';
 import { tokens, tokensOf, jaccard, hoursAgo, haversineKm } from './util.js';
 import { translate } from './translate.js';
 import { countryAnchor } from './gazetteer.js';
+import { eventTags } from './tags.js';
 import { take, kvGet, write, archiveSearch, archiveHay } from './pg/ready.js';
 
 // A pin at country level sits at the country's capital (see gazetteer CAPITALS), whichever pass set it.
@@ -36,7 +37,7 @@ function archive(events) {
   for (const e of events) {
     const day = String(e.firstSeen || e.lastUpdate).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-    const slim = { ...e, sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
+    const slim = { ...e, tags: eventTags(e), sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
     ops.push({ t: 'archive', id: String(e.id), day, archivedMs: now + n++, hay: archiveHay(slim), data: slim });
   }
   ops.push({ t: 'archivePrune', before: new Date(Date.now() - config.archiveDays * 86400_000).toISOString().slice(0, 10) });

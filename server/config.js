@@ -157,6 +157,9 @@ export const config = {
   digest: {
     enabled: (process.env.DIGEST ?? 'true') !== 'false',
     hour: Math.min(23, Math.max(0, num(process.env.DIGEST_HOUR, 7))),
+    // While the signed-in owner has the brief panel open, a brief older than this many hours is written again
+    // (DIGEST_AUTO_HOURS, 0 = only by hand and once a day). Each one is a brief-tier call, so not below one hour.
+    autoHours: (() => { const h = num(process.env.DIGEST_AUTO_HOURS, 3); return h > 0 ? Math.max(1, h) : 0; })(),
     model: (process.env.DIGEST_MODEL || process.env.STAGE1_MODEL || 'newsmap-screen').trim(), // gateway fallback; Claude: CLAUDE_BRIEF_MODEL
   },
   anime: {

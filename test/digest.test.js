@@ -60,3 +60,16 @@ test('brief output is cut to one bullet per group, and bare bold lines become bu
   assert.equal(trimBullets(text, 3), 'Opening line.\n\n- **A** one\n- **B** two\n- **C** three');
   assert.equal(trimBullets('Opening.\n- **A** x\n- **B** y', 5), 'Opening.\n- **A** x\n- **B** y');
 });
+
+// The open brief panel's timer may spend a model call only on an old brief, and only once per autoHours.
+test('brief auto-refresh: only an old brief, never more than one try per interval, off at 0', async () => {
+  const { autoDue } = await import('../server/digest.js');
+  const now = Date.parse('2026-12-12T18:00:00Z'), h = 3600_000;
+  const at = (hoursAgo) => new Date(now - hoursAgo * h).toISOString();
+  assert.equal(autoDue({ at: at(3.1), autoHours: 3, now }), true);
+  assert.equal(autoDue({ at: at(2.9), autoHours: 3, now }), false, 'a recent brief is left alone');
+  assert.equal(autoDue({ at: at(9), autoHours: 3, lastAuto: now - 1 * h, now }), false, 'a try that failed an hour ago is not repeated yet');
+  assert.equal(autoDue({ at: at(9), autoHours: 3, lastAuto: now - 3 * h, now }), true);
+  assert.equal(autoDue({ at: at(9), autoHours: 0, now }), false, 'DIGEST_AUTO_HOURS=0 turns it off');
+  assert.equal(autoDue({ at: undefined, autoHours: 3, now }), false, 'the first brief of all is the daily job\'s, not the timer\'s');
+});

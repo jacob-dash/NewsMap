@@ -759,31 +759,56 @@
 
   // ---- Morning brief: one short summary a day, written by the server (see server/digest.js) ----
   const brief = $('#brief'), briefBtn = $('#briefBtn');
-  let digest = null, briefOpen = false, briefNote = '';
+  let digest = null, briefOpen = false, briefNote = '', briefBusy = false, briefLoaded = 0, briefDrawn = null;
   function renderBrief() {
     const d = digest?.digest;
     briefBtn.classList.toggle('hidden', !digest?.enabled && !d);
     briefBtn.classList.toggle('on', briefOpen);
     brief.classList.toggle('hidden', !briefOpen);
-    if (!briefOpen) return;
-    const when = d ? new Date(d.at).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }) : '';
-    brief.innerHTML = `<div class="brief-h"><b>Morning brief</b><span>${d ? `${esc(when)} · ${d.events} events` : ''}</span><button class="link" type="button" id="briefRefresh" title="Write a new brief now (signed-in only)">refresh</button><button class="icon xs" type="button" id="briefClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></div>
+    if (!briefOpen) { briefDrawn = null; return; }
+    // The timer below re-reads the brief while the panel is open: an unchanged one is left as drawn, so the
+    // reader's place in it (scroll, selection) is not thrown away every few minutes.
+    const drawn = `${d?.at}|${digest?.hour}|${digest?.autoHours}|${briefNote}|${briefBusy}`;
+    if (drawn === briefDrawn) return;
+    briefDrawn = drawn;
+    const when = d ? new Date(d.at).toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    const title = `Write a new brief now (signed-in only)${digest?.autoHours ? `. While this panel is open and you are signed in, a brief older than ${digest.autoHours} h is rewritten by itself` : ''}`;
+    brief.innerHTML = `<div class="brief-h"><b>Morning brief</b><span>${d ? `${esc(when)} · ${d.events} events` : ''}</span><button class="link" type="button" id="briefRefresh" title="${esc(title)}"${briefBusy ? ' disabled' : ''}>${briefBusy ? 'writing…' : 'refresh'}</button><button class="icon xs" type="button" id="briefClose" aria-label="Close"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></div>
       <div class="brief-b">${d ? md(d.text) : `<p>The first brief is written after ${String(digest?.hour ?? 7).padStart(2, '0')}:00.</p>`}${briefNote ? `<p class="err">${esc(briefNote)}</p>` : ''}</div>`;
     $('#briefClose').onclick = () => { briefOpen = false; if (d) ls.set('nm.briefSeen', d.at); renderBrief(); };
-    $('#briefRefresh').onclick = async (e) => {
-      e.target.disabled = true; e.target.textContent = 'writing…'; briefNote = '';
-      try { const r = await fetch('/api/digest/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); const j = await r.json().catch(() => ({})); if (r.ok) digest = j; else briefNote = r.status === 401 ? 'Sign in to write a new brief.' : j.error || 'Could not write a brief.'; }
-      catch { briefNote = 'Could not reach the server.'; }
-      renderBrief();
-    };
+    $('#briefRefresh').onclick = () => writeBrief(false);
+  }
+  // Ask the server for a newly written brief. By hand it always writes one; from the timer ({ auto: true }) the
+  // server writes one only when the brief has grown old, and a failure is left for the next tick, not shown.
+  async function writeBrief(auto) {
+    if (briefBusy) return;
+    briefBusy = true; if (!auto) briefNote = ''; renderBrief();
+    try {
+      const r = await fetch('/api/digest/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: auto ? '{"auto":true}' : '{}' }); const j = await r.json().catch(() => ({}));
+      if (r.ok) { digest = j; briefNote = ''; } else if (!auto) briefNote = r.status === 401 ? 'Sign in to write a new brief.' : j.error || 'Could not write a brief.';
+    } catch { if (!auto) briefNote = 'Could not reach the server.'; }
+    briefBusy = false; renderBrief();
   }
   async function loadDigest() {
-    try { const r = await fetch('/api/digest'); if (!r.ok) return; digest = await r.json(); } catch { return; }
-    if (digest.digest && ls.get('nm.briefSeen', '') !== digest.digest.at && Date.now() - Date.parse(digest.digest.at) < 18 * 3600_000) briefOpen = true; // a new brief opens itself once
+    try { const r = await fetch('/api/digest'); if (!r.ok) return; const j = await r.json(); if (briefBusy) return; digest = j; briefLoaded = Date.now(); } catch { return; }
+    // A new brief opens itself once; one the timer wrote for an open panel elsewhere does not.
+    if (digest.digest && !digest.digest.auto && ls.get('nm.briefSeen', '') !== digest.digest.at && Date.now() - Date.parse(digest.digest.at) < 18 * 3600_000) briefOpen = true;
     renderBrief();
   }
-  briefBtn.onclick = () => { briefOpen = !briefOpen; if (!briefOpen && digest?.digest) ls.set('nm.briefSeen', digest.digest.at); renderBrief(); };
-  loadDigest(); setInterval(loadDigest, 30 * 60_000);
+  // One timer, made once here (never in renderBrief, which runs on every change). A closed panel keeps the old
+  // half-hourly look for a new brief. An open one, in a tab that is showing, re-reads the brief every five minutes
+  // (a small cached GET) and, for the signed-in owner, asks for a rewrite once it is older than the server's
+  // autoHours; the server decides, so several open pages still cost one model call.
+  const BRIEF_OPEN_MS = 5 * 60_000, BRIEF_CLOSED_MS = 30 * 60_000;
+  async function briefTick() {
+    if (document.hidden || briefBusy || Date.now() - briefLoaded < (briefOpen ? BRIEF_OPEN_MS : BRIEF_CLOSED_MS) - 5000) return;
+    await loadDigest();
+    const d = digest?.digest;
+    if (briefOpen && authed && d && digest.autoHours && Date.now() - Date.parse(d.at) >= digest.autoHours * 3600_000) await writeBrief(true);
+  }
+  briefBtn.onclick = () => { briefOpen = !briefOpen; if (!briefOpen && digest?.digest) ls.set('nm.briefSeen', digest.digest.at); renderBrief(); if (briefOpen) briefTick(); };
+  loadDigest(); setInterval(briefTick, 60_000);
+  document.addEventListener('visibilitychange', briefTick); // a tab shown again catches up at once
 
   // ---- Story timeline: every report and update on one event, oldest first ----
   const storyModal = $('#storyModal'), storyCard = $('#storyCard');

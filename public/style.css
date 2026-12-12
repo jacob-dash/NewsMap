@@ -806,6 +806,22 @@ a.an-fig:hover, a.an-fig:hover * { text-decoration: none; }
 .sc-empty { padding: 22px 0; color: var(--text-2); }
 .sc-empty h3 { color: var(--text); font-size: 18px; font-weight: 500; }
 .sc-empty p { font-size: 14px; }
+.sc-event:has(.sc-x) { grid-template-columns: 115px minmax(0, 1fr) 30px; }
+.sc-x { width: 28px; height: 28px; padding: 5px; background: transparent; border: 1px solid transparent; border-radius: 7px; color: var(--muted); opacity: .55; }
+.sc-x svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.sc-event:hover .sc-x, .sc-x:focus-visible { opacity: 1; } .sc-x:hover { color: var(--bad); border-color: var(--border); }
+.sc-ask { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; font-size: 14px; color: var(--text); }
+.schedule button.sc-danger { color: var(--bad); border-color: var(--bad); }
+.schedule button.sc-go { color: var(--accent); border-color: var(--accent); }
+.sc-form { margin: 0 0 24px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); display: grid; gap: 12px; }
+.sc-form h3 { margin: 0; font-size: 16px; font-weight: 500; } .sc-form p { margin: 0; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; } .sc-form p b { color: var(--text); font-weight: 500; font-size: 16px; }
+.sc-form .sc-note { color: var(--muted); font-size: 13px; }
+.sc-form label { display: grid; gap: 5px; font-size: 13px; color: var(--text-2); }
+.sc-form input, .sc-form select { height: 34px; font: inherit; font-size: 14px; color: var(--text); background-color: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 0 10px; color-scheme: dark; min-width: 0; }
+.sc-form select { padding-right: 26px; }
+.sc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.sc-acts { display: flex; gap: 8px; }
+.sc-err { color: var(--bad); font-size: 13px; }
 .sc-notes { padding: 8px 26px; max-height: 100px; overflow: auto; border-top: 1px solid var(--border); color: var(--warn); font-size: 14px; }
 .schedule :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 650px) {
@@ -818,6 +834,8 @@ a.an-fig:hover, a.an-fig:hover * { text-decoration: none; }
   .sc-head, .sc-toolbar { padding-left: 18px; padding-right: 18px; }
   .sc-toolbar { flex-wrap: wrap; }
   .sc-event { grid-template-columns: 92px minmax(0, 1fr); }
+  .sc-event:has(.sc-x) { grid-template-columns: 92px minmax(0, 1fr) 30px; }
+  .sc-fields { grid-template-columns: 1fr 1fr; }
   .sc-agenda { overflow: visible; padding: 20px; }
 }
 

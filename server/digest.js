@@ -131,7 +131,7 @@ let digest = null;
 try { digest = readDoc(DOC); } catch { /* none yet */ }
 // A brief saved by an older version may still hold links; new ones are cleaned when written (generateDigest).
 if (digest?.text) digest.text = plainBrief(digest.text);
-let running = null, lastError = null, lastTry = 0;
+let running = null, lastError = null, lastTry = 0, lastAuto = 0;
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 const fmtTime = (iso) => `${iso.slice(5, 16).replace('T', ' ')}Z`; // MM-DD HH:MM
@@ -166,11 +166,25 @@ export function buildContext(hours, limit, events = store.listEvents(hours)) {
   return { count: top.length, groups: groups.length, text: `WINDOW: last ${hours} hours · ${top.length} events in ${groups.length} groups (severity 1-5; times are UTC month-day hour:minute; "N src" = source count; [tags] mark official channels)\n\nEVENT DATA:\n${block || '(no events in this window)'}` };
 }
 
-export function getDigest() { return { enabled: config.digest.enabled && llmAvailable(), hour: config.digest.hour, digest, error: lastError }; }
+export function getDigest() { return { enabled: config.digest.enabled && llmAvailable(), hour: config.digest.hour, autoHours: config.digest.enabled ? config.digest.autoHours : 0, digest, error: lastError }; }
+
+// The open brief panel asks for a new brief on a timer (public/app.js). Whether that ask may spend a model call:
+// only when there is a brief, it is older than autoHours, and the last automatic try (worked or not) is that old
+// too, so several open pages, or a model that keeps failing, never add up to more than one call per autoHours.
+export function autoDue({ at, autoHours, lastAuto: last = 0, now = Date.now() }) {
+  const age = autoHours * 3600_000;
+  return age > 0 && Boolean(at) && now - Date.parse(at) >= age && now - last >= age;
+}
+export function autoDigest() {
+  if (running) return running.then(() => true); // one is being written anyway: wait for it
+  if (!config.digest.enabled || !llmAvailable() || !autoDue({ at: digest?.at, autoHours: config.digest.autoHours, lastAuto })) return Promise.resolve(false);
+  lastAuto = Date.now();
+  return generateDigest({ auto: true }).then(() => true);
+}
 
 export function plainBrief(t) { return String(t || '').slice(0, 12_000).replace(/!?\[([^\]\n]{0,300})\]\([^)\s]{0,2000}\)/g, '$1').replace(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi, ''); } // a declaration: also used while the module loads
 
-export function generateDigest() {
+export function generateDigest({ auto = false } = {}) {
   if (running) return running;
   running = (async () => {
     if (!llmAvailable()) throw Object.assign(new Error('No model is configured (no Claude and no gateway)'), { status: 503 });
@@ -186,7 +200,8 @@ export function generateDigest() {
     // is reduced to its text and bare addresses are dropped.
     const text = plainBrief(trimBullets(String(msg.text || '').trim(), ctx.groups));
     if (msg.refusal || !text) throw new Error(`The model returned no brief${msg.refusal ? ' (refusal)' : ''}`);
-    digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: msg.model, cost: msg.cost };
+    // auto: written for an open panel, not asked for; the page does not open itself for one of these.
+    digest = { day: localDay(), at: new Date().toISOString(), text, events: ctx.count, model: msg.model, cost: msg.cost, ...(auto ? { auto: true } : {}) };
     lastError = null;
     await writeDoc(DOC, digest).catch((e) => console.warn(`[digest] cannot save: ${e.code || e.message}`));
     console.log(`[digest] brief written from ${ctx.count} events on ${msg.model}${msg.cost != null ? ` ($${msg.cost.toFixed(4)})` : ''}`);

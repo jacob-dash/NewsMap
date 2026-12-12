@@ -3,7 +3,7 @@ import { requireAuth, isAuthed } from '../auth.js';
 import { notesKeyOk } from '../notes-key.js';
 import { requirePrivate } from '../local-key.js';
 import { rateLimit, publicView } from '../security.js';
-import { getDigest, generateDigest } from '../digest.js';
+import { getDigest, generateDigest, autoDigest } from '../digest.js';
 import { getFigures, refreshFigures, setFigureUser, figuresStatus } from '../figures.js';
 import { listNotes, createNote, updateNote, deleteNote } from '../notes.js';
 import { getNetguard } from '../netguard.js';
@@ -11,8 +11,12 @@ import { getNetguard } from '../netguard.js';
 export function extraRoutes(app) {
   // The brief summarises public events, so reading it is public. Writing one spends tokens: signed-in only.
   app.get('/api/digest', (req, res) => res.json(isAuthed(req) ? getDigest() : publicView(getDigest())));
-  app.post('/api/digest/refresh', requireAuth, rateLimit('digest', 3, 10 * 60_000), (_req, res) => {
-    generateDigest().then(() => res.json(getDigest())).catch((e) => res.status(e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message }));
+  // { auto: true } is the open panel's timer: it writes only when the brief is old enough (digest.js autoDigest) and
+  // otherwise answers with the brief there is, so it is not counted against the hand-pressed button's limit.
+  const digestErr = (res, e) => res.status(e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message });
+  const autoRefresh = (req, res, next) => (req.body?.auto === true ? autoDigest().then(() => res.json(getDigest())).catch((e) => digestErr(res, e)) : next());
+  app.post('/api/digest/refresh', requireAuth, autoRefresh, rateLimit('digest', 3, 10 * 60_000), (_req, res) => {
+    generateDigest().then(() => res.json(getDigest())).catch((e) => digestErr(res, e));
   });
   // A personal collection: signed-in only, both ways. The username is set from the admin page.
   const figErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : 502).json({ error: e.message });

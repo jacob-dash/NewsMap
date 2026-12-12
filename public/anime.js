@@ -192,7 +192,8 @@
     const d = $('#animeDisconnect'); if (d) d.onclick = async () => { await fetch('/api/anime/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); state.lists = null; state.mine = new Map(); await loadSchedule(); state.lists = []; render(); };
   }
 
-  // ---- Season: a whole season's lineup, next season first, with one click to put a show on Planning ----
+  // ---- Season: a whole season's lineup, next season first, with one click to put a show straight under Watching (no
+  //      confirm step, the owner's call). Shows on the list look like the calendar's rows: status colour, bar, tag. ----
   const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
   const seasonData = new Map(), seasonIndex = new Map(); // "FALL-2026" -> { items } | { loading } | { error }; media id -> item
   let seasonOff = 1;
@@ -215,7 +216,7 @@
     put(views.season, `<div class="an-snav">${arrow(-1, 'M15 6l-6 6 6 6')}<b>${label}</b>${arrow(1, 'M9 6l6 6-6 6')}<span class="n">${d.items ? `${items.length} title${items.length === 1 ? '' : 's'}${seasonOff === 0 ? ' · this season' : seasonOff === 1 ? ' · next season' : ''}` : ''}</span></div>
       <div class="an-grid">${d.loading ? '<div class="an-empty">Loading the lineup…</div>' : d.error ? `<div class="an-empty">AniList could not be reached: ${esc(d.error)}</div>` : items.length ? items.map((m) => {
         const facts = [m.format?.replace('_', ' '), m.episodes ? `${m.episodes} ep` : '', m.score ? `★ ${m.score}%` : '', m.studio].filter(Boolean).join(' · ');
-        return `<div class="an-card-s" data-id="${m.id}" style="--c:${esc(col(m.id) || m.color || '')}"><img src="${safeUrl(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m"><span>${esc(facts)}</span></div><div class="m g">${esc((m.genres || []).slice(0, 3).join(', '))}</div><div class="m">${m.next ? `<span class="cd">${epLabel(m.next.episode, m.episodes)} ${countdown(m.next.at)}</span>` : '<span></span>'}${tag(m.id) || (connected ? `<button class="btn sm" type="button" data-plan="${m.id}" ${state.busy.has(m.id) ? 'disabled' : ''}>+ Plan</button>` : '')}</div></div></div>`;
+        return `<div class="an-card-s${state.mine.has(m.id) ? ' mine' : ''}" data-id="${m.id}" style="--c:${esc(col(m.id) || m.color || '')}"><img src="${safeUrl(m.cover)}" alt="" loading="lazy" /><div class="i"><div class="t">${esc(m.title)}</div><div class="m"><span>${esc(facts)}</span></div><div class="m g">${esc((m.genres || []).slice(0, 3).join(', '))}</div><div class="m">${m.next ? `<span class="cd">${epLabel(m.next.episode, m.episodes)} ${countdown(m.next.at)}</span>` : '<span></span>'}${tag(m.id) || (connected ? `<button class="btn sm an-watch" type="button" data-watch="${m.id}" style="--c:${STATUS.CURRENT[1]}" title="Add to Watching" ${state.busy.has(m.id) ? 'disabled' : ''}>+ Watch</button>` : '')}</div></div></div>`;
       }).join('') : `<div class="an-empty">${state.q || state.onlyMine ? 'Nothing matches.' : 'Nothing announced for this season yet.'}</div>`}</div>`);
   }
 
@@ -411,7 +412,7 @@
     const step = e.target.closest('.an-prog button');
     if (step) { e.stopPropagation(); const id = Number(step.closest('.an-prog').dataset.id), cur = state.mine.get(id); if (cur) save(id, { progress: Math.max(0, cur.progress + Number(step.dataset.d)) }); return; }
     const ep = e.target.closest('.an-ep'); if (ep) { openDetail(Number(ep.dataset.id), Number(ep.dataset.sid)); return; }
-    const plan = e.target.closest('[data-plan]'); if (plan) { e.stopPropagation(); save(Number(plan.dataset.plan), { status: 'PLANNING' }); return; }
+    const watch = e.target.closest('[data-watch]'); if (watch) { e.stopPropagation(); save(Number(watch.dataset.watch), { status: 'CURRENT' }); return; }
     const nav = e.target.closest('[data-soff]'); if (nav) { seasonOff += Number(nav.dataset.soff); render(); return; }
     const ff = e.target.closest('[data-ffilter]'); if (ff) { figFilter = ff.dataset.ffilter; ls.set('nm.figFilter', figFilter); render(); return; }
     const act = e.target.closest('.an-act[data-id]'); if (act) { const a = stats?.recent.find((r) => r.id === Number(act.dataset.id)); openDetail(Number(act.dataset.id), 0, a ? { id: a.id, title: a.title, cover: a.cover } : null); return; }

@@ -17,7 +17,7 @@ ENV NODE_ENV=production NEWSMAP_ROLE=newsmap-public PORT=3001 BIND=127.0.0.1 PRO
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
-COPY server/config.js server/edge.js server/stream.js server/seen.js server/sphere-kit.js ./server/
+COPY server/config.js server/edge.js server/stream.js server/tags.js server/gazetteer.js server/seen.js server/sphere-kit.js ./server/
 COPY server/pg ./server/pg
 COPY server/public-tier ./server/public-tier
 COPY public ./public

@@ -366,11 +366,8 @@
     if (ev.severity < state.minSev) return false;
     // Archived events show only in the "older" window, or when opened by link.
     if (state.archive ? !ev.archived : (ev.archived ? state.hours !== Infinity : Date.parse(ev.lastUpdate) < Date.now() - state.hours * 3600_000)) return false;
-    if (state.search && !state.archive) {
-      const q = state.search.toLowerCase();
-      const hay = `${ev.headline} ${ev.summary} ${ev.place} ${ev.country} ${ev.sources.map((s) => s.name + ' ' + s.title + ' ' + (s.titleEn || '')).join(' ')}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    // The filter box (public/filter.js): comma-separated alternatives, matched on the text and the hidden tags.
+    if (state.search && !state.archive && !window.NewsFilter.matches(ev, window.NewsFilter.terms(state.search))) return false;
     return true;
   }
   function applyFilters() { for (const ev of state.events.values()) upsertMarker(ev); renderFeed(); renderLegend(); updateCount(); }

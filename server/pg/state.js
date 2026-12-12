@@ -288,12 +288,13 @@ export function boot({ preload = true, legacy = true, kv: loadKv = true, log = c
 
 // The archive search (store.js searchArchive): newest day first, within a day the order events were archived (as the
 // old day files were read). Every word must
-// appear in the headline, summary, place, country or category.
+// appear in the headline, summary, place, country, category or filter tags; commas separate alternatives
+// ("russia, ukraine": either one).
 export async function archiveSearch({ q = '', from = '', to = '', id = '', limit = 200 } = {}) {
-  const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  const groups = String(q).toLowerCase().split(',').map((g) => g.split(/\s+/).filter(Boolean).slice(0, 8)).filter((g) => g.length).slice(0, 8);
   if (MEMORY) {
     return [...mem.archive.entries()].map(([rid, r]) => ({ rid, ...r }))
-      .filter((r) => (!id || r.rid === id) && (!from || r.day >= from) && (!to || r.day <= to) && terms.every((t) => r.hay.includes(t)))
+      .filter((r) => (!id || r.rid === id) && (!from || r.day >= from) && (!to || r.day <= to) && (!groups.length || groups.some((g) => g.every((t) => r.hay.includes(t)))))
       .sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.archived_ms - b.archived_ms)).slice(0, limit).map((r) => r.data);
   }
   const where = [], params = [];
@@ -301,13 +302,14 @@ export async function archiveSearch({ q = '', from = '', to = '', id = '', limit
   if (id) where.push(`id = ${p(id)}`);
   if (from) where.push(`day >= ${p(from)}::date`);
   if (to) where.push(`day <= ${p(to)}::date`);
-  for (const t of terms) where.push(`hay LIKE ${p(`%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)}`);
+  const like = (t) => `hay LIKE ${p(`%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)}`;
+  if (groups.length) where.push(`(${groups.map((g) => `(${g.map(like).join(' AND ')})`).join(' OR ')})`);
   const sql = `SELECT data FROM archive ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY day DESC, archived_ms ASC LIMIT ${p(Math.max(1, Math.min(500, Number(limit) || 200)))}`;
   return (await getPool().query(sql, params)).rows.map((r) => r.data);
 }
 
 // Lower-cased text the archive search looks in.
-export const archiveHay = (e) => `${e.headline || ''} ${e.summary || ''} ${e.place || ''} ${e.country || ''} ${e.category || ''}`.toLowerCase();
+export const archiveHay = (e) => `${e.headline || ''} ${e.summary || ''} ${e.place || ''} ${e.country || ''} ${e.category || ''} ${[...(e.tags?.countries || []), ...(e.tags?.topics || [])].join(' ')}`.toLowerCase();
 
 // Ping for /healthz: true when a trivial query answers within 2 s.
 export async function pingDb() {

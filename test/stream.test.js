@@ -9,7 +9,7 @@ const bigEvent = (id, n) => ({ id, headline: 'Big story', sourceCount: n, source
 
 test('wire keeps the newest sources and the official ones, and leaves small events alone', () => {
   const small = { id: 'a', sources: [source(1)], updates: [] };
-  assert.equal(wire(small), small);
+  { const { tags, ...rest } = wire(small); assert.deepEqual(rest, small); assert.ok(tags); assert.equal(small.tags, undefined); } // a copy with the filter tags
   const big = bigEvent('b', 2000), w = wire(big);
   assert.equal(w.partial, true);
   assert.equal(w.sourceCount, 2000);

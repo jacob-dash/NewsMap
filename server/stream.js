@@ -1,16 +1,20 @@
 // The live stream (server-sent events) behind /api/stream: who is listening, what travels, and what happens when a
 // listener cannot keep up.
+import { eventTags } from './tags.js';
 
 // A story the whole world reports on collects thousands of sources: over a megabyte as JSON. The page shows the newest
 // few, so only those travel; the story timeline asks for the full event (/api/events/:id) when it is opened.
+// Every wire form carries the event's hidden filter tags (tags.js), worked out from the full event before trimming; a
+// wire event read back from the database (the public tier) keeps the tags it came with.
 const WIRE_SOURCES = 40, WIRE_UPDATES = 20, WIRE_OFFICIAL = 10;
 function trim(e, maxSources, maxUpdates, maxOfficial) {
   const sources = e.sources || [], updates = e.updates || [];
-  if (sources.length <= maxSources && updates.length <= maxUpdates) return e;
+  const tags = e.tags || eventTags(e);
+  if (sources.length <= maxSources && updates.length <= maxUpdates) return { ...e, tags };
   const tail = sources.slice(-maxSources);
   // The "official" badge names government and military sources, so the newest of those ride along too.
   const official = sources.slice(0, -maxSources).filter((s) => s.kind && s.kind !== 'state-media').slice(-maxOfficial);
-  return { ...e, sources: [...official, ...tail], updates: updates.slice(-maxUpdates), partial: true };
+  return { ...e, tags, sources: [...official, ...tail], updates: updates.slice(-maxUpdates), partial: true };
 }
 export const wire = (e) => trim(e, WIRE_SOURCES, WIRE_UPDATES, WIRE_OFFICIAL);
 // The full list (/api/events) is thousands of events at once, so each carries what its popup shows: the newest 8

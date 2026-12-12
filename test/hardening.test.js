@@ -154,7 +154,7 @@ test('listWire keeps what the popup shows; the stream keeps more', () => {
   assert.deepEqual(l.sources.slice(-8), src.slice(-8)); assert.ok(l.sources.some((s) => s.kind === 'government'), 'the official badge survives');
   assert.equal(wire(e).sources.length > l.sources.length, true);
   const small = { id: 'y', sources: src.slice(0, 2), updates: [] };
-  assert.equal(listWire(small), small);
+  { const { tags, ...rest } = listWire(small); assert.deepEqual(rest, small); assert.ok(tags); } // a copy with the filter tags
 });
 
 test('live streams: a few per internet visitor, more for this PC, and a slot is released once', () => {

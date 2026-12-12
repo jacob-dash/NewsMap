@@ -150,6 +150,11 @@ test('pruned events land in the archive and can be searched by text and id', asy
   assert.equal(hits[0].archived, true);
   assert.equal((await searchArchive({ id: 'old1' })).length, 1);
   assert.equal((await searchArchive({ q: 'lima' })).length, 0);
+  // Filter tags are searched too, and commas separate alternatives.
+  assert.ok(hits[0].tags.topics.includes('storm'));
+  assert.equal((await searchArchive({ q: 'storm' })).length, 1);
+  assert.equal((await searchArchive({ q: 'lima, beira' })).length, 1);
+  assert.equal((await searchArchive({ q: 'lima, peru' })).length, 0);
   // Many at once: two run, a short queue waits, the rest are turned away rather than piling up.
   const burst = await Promise.allSettled(Array.from({ length: 40 }, () => searchArchive({ q: 'cyclone' })));
   assert.ok(burst.filter((r) => r.status === 'fulfilled').length >= 22);

@@ -12,7 +12,8 @@
     "lint": "eslint . --max-warnings 0",
     "smoke": "node test/smoke.e2e.mjs",
     "desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1",
-    "restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-task.ps1"
+    "restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-task.ps1",
+    "anime:add": "node scripts/anime-add.mjs"
   },
   "license": "MIT",
   "dependencies": {

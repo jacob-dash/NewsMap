@@ -56,6 +56,7 @@ import { clipboardRoutes } from './routes/clipboard.js';
 import { gatewaySettings, startAnubis, anubisStatus } from './anubis.js';
 import { localKey, localKeyCookie, localSession } from './local-key.js';
 import { clients, broadcast, openStream, pingAll } from './stream.js';
+import { eventTags } from './tags.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -204,7 +205,7 @@ eventListRoute(app, { list: (hours) => store.listEvents(hours), categories: () =
 app.get('/api/events/:id', rateLimit('events-one', 60), (req, res) => {
   const event = store.events.get(req.params.id);
   if (!event) return res.status(404).json({ error: 'Not found' });
-  res.json({ event });
+  res.json({ event: { ...event, tags: eventTags(event) } });
 });
 
 app.get('/api/status', requireAuth, (_req, res) => res.json(statusPayload()));

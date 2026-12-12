@@ -127,7 +127,7 @@ Create a client at [anilist.co/settings/developer](https://anilist.co/settings/d
 
 When you're signed in, the anime bar has two buttons next to **Notes**. Each opens a pop-up like the Notes one:
 
-- **Board:** Backlog, To Do, In Progress and Done columns. Drag a card between or within columns. Ctrl+arrow keys move the focused card. Click a card to edit it, move it, set a due date or delete it.
+- **Board:** Backlog, To Do, In Progress and Done columns. Drag a card between or within columns. Ctrl+arrow keys move the focused card. Click a card to edit it, move it, set a due date or delete it. Right-click a card (or press Shift+F10 on it) for a short menu: Edit, Move to another column, Remove due date and Delete. The + at the top adds a card.
 - **Calendar:** a month view of the cards that have a due date. To set or change a date, drag a card onto a day. Drag it onto the "No due date" tray to clear the date. Double-click a day to add a card due that day.
 
 The board keeps its own cards, encrypted in a separate record (`board.json`, sealed with the notes key). They are not notes. To put a note on the board, use the board button in the note's toolbar; press it again to take it off. The card starts in Backlog with a copy of the note's title and text. After that the card and the note are edited separately, and taking the card off the board leaves the note alone. A small note icon marks such cards, and the notes list marks the notes that are on the board.

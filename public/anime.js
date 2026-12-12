@@ -8,11 +8,11 @@
   const STATUS = { CURRENT: ['Watching', '#7fbf8f'], REPEATING: ['Rewatching', '#7fbf8f'], PLANNING: ['Planning', '#6b9ce3'], COMPLETED: ['Completed', '#9a8ad8'], PAUSED: ['Paused', '#d9a657'], DROPPED: ['Dropped', '#e06c6c'] };
   const LIST_ORDER = ['CURRENT', 'PLANNING', 'COMPLETED', 'PAUSED', 'DROPPED', 'REPEATING'];
   const state = {
-    open: false, tab: ['calendar', 'list', 'season', 'stats', 'figures', 'board'].includes(ls.get('nm.animeTab', 'calendar')) ? ls.get('nm.animeTab', 'calendar') : 'calendar', q: '', onlyMine: ls.get('nm.animeMine') === 'on',
+    open: false, tab: ['calendar', 'list', 'season', 'stats', 'figures'].includes(ls.get('nm.animeTab', 'calendar')) ? ls.get('nm.animeTab', 'calendar') : 'calendar', q: '', onlyMine: ls.get('nm.animeMine') === 'on',
     listStatus: ls.get('nm.animeList', 'CURRENT'), sched: null, schedAt: 0, lists: null, account: null, mine: new Map(), busy: new Set(), detail: null,
   };
   const cal = $('#animeCal'), list = $('#animeList'), modal = $('#animeModal'), card = $('#animeCard'), foot = $('#animeFoot'), drop = $('#animeDrop'), searchBox = $('#animeSearch'), nowBar = $('#animeNow');
-  const views = { calendar: cal, list, season: $('#animeSeason'), stats: $('#animeStats'), figures: $('#animeFigures'), board: $('#animeBoard') };
+  const views = { calendar: cal, list, season: $('#animeSeason'), stats: $('#animeStats'), figures: $('#animeFigures') };
   // Replace a view's markup only when it changed, so a timer tick does not reset its scroll position.
   const put = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
 
@@ -56,7 +56,7 @@
   $('#animeBack').onclick = (e) => { if (!modClick(e)) setOpen(false); };
   document.addEventListener('keydown', (e) => {
     if (!state.open) return;
-    if (e.key === 'Escape') { if (document.querySelector('#notesModal:not(.hidden), #fwModal:not(.hidden), #boardModal:not(.hidden)')) return; e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
+    if (e.key === 'Escape') { if (document.querySelector('#notesModal:not(.hidden), #fwModal:not(.hidden), #boardModal:not(.hidden), #boardCalModal:not(.hidden), #boardEditModal:not(.hidden)')) return; e.stopPropagation(); if (!modal.classList.contains('hidden')) closeDetail(); else if (!drop.classList.contains('hidden')) hideDrop(); else if (document.activeElement === searchBox && searchBox.value) { searchBox.value = ''; state.q = ''; render(); } else setOpen(false); }
     if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); e.stopPropagation(); searchBox.focus(); }
   }, true);
 
@@ -115,7 +115,7 @@
   function render({ tick = false } = {}) {
     for (const b of $('#animeTabs').children) b.classList.toggle('on', b.dataset.tab === state.tab);
     for (const [name, el] of Object.entries(views)) el.classList.toggle('hidden', state.tab !== name);
-    ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures, board: () => NM.board?.show() })[state.tab]();
+    ({ calendar: renderCal, list: renderList, season: renderSeason, stats: renderStats, figures: renderFigures })[state.tab]();
     renderAcct(); renderFoot(); if (!tick) renderDetail();
   }
   // One day's episodes with back-to-back episodes of the same show (a marathon) folded into one run, kept where

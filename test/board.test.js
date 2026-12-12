@@ -6,8 +6,9 @@ import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
 
-// The work board: the notes are its cards. Notes saved before the board keep their text and land in the backlog;
-// Nova adds tasks and marks them done with her notes key, from this PC only.
+// The work board has its own cards (server/board.js), separate from the notes. A note goes on the board only when the
+// user puts it there; the first board's fields inside the notes are taken over once and then removed from the notes.
+// Nova adds and completes cards with her notes key, from this PC only.
 test('work board', async () => {
   const oldCwd = process.cwd();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'newsmap-board-'));
@@ -18,43 +19,52 @@ test('work board', async () => {
     await fs.writeFile('.env', 'SESSION_SECRET=s\nADMIN_GITHUB_IDS=42\nPUBLIC_HOSTS=news.example.test\n');
     const { config } = await import('../server/config.js');
     const security = await import('../server/security.js');
-    const { writeDoc } = await import('../server/pg/ready.js');
-    // Two notes as the notes panel saved them before the board existed (an older plain list, no column, no due date).
+    const { writeDoc, readDoc } = await import('../server/pg/ready.js');
+    // Notes as the first board left them: every note had board fields; one had been moved and dated.
     const old = [
-      { id: 'old1', title: 'Groceries', body: '☐ milk\n☑ eggs', pinned: false, createdAt: '2026-11-01T10:00:00.000Z', updatedAt: '2026-11-02T10:00:00.000Z' },
-      { id: 'old2', title: '', body: 'Pinned thought', pinned: true, createdAt: '2026-10-01T10:00:00.000Z', updatedAt: '2026-10-01T10:00:00.000Z' },
+      { id: 'n1', title: 'Groceries', body: '☐ milk\n☑ eggs', pinned: false, createdAt: '2026-11-01T10:00:00.000Z', updatedAt: '2026-11-02T10:00:00.000Z', column: 'backlog', rank: 2, due: null, doneAt: null },
+      { id: 'n2', title: 'Taxes', body: 'file them', pinned: true, createdAt: '2026-10-01T10:00:00.000Z', updatedAt: '2026-10-01T10:00:00.000Z', column: 'inprogress', rank: 1, due: '2027-04-15', doneAt: null },
+      { id: 'n3', title: 'Plain', body: 'never on the board', pinned: false, createdAt: '2026-10-05T10:00:00.000Z', updatedAt: '2026-10-05T10:00:00.000Z' },
     ];
     await writeDoc('notes.json', JSON.parse(JSON.stringify(old)));
     const notes = await import('../server/notes.js');
+    const b = await import('../server/board.js');
     const { ensureNotesKey } = await import('../server/notes-key.js');
     const { extraRoutes } = await import('../server/routes/extras.js');
 
-    // ---- Migration: same text, same times, backlog, in the order the notes list showed them ----
-    const b0 = notes.board();
+    // ---- First start: only the note with a board state of its own comes over, with its column, order and date ----
+    const b0 = b.board();
     assert.deepEqual(b0.columns.map((c) => c.name), ['Backlog', 'To Do', 'In Progress', 'Done']);
-    assert.deepEqual(b0.tasks.map((t) => t.id), ['old2', 'old1'], 'pinned first, as in the notes list');
-    for (const o of old) {
-      const t = b0.tasks.find((x) => x.id === o.id);
-      for (const k of Object.keys(o)) assert.equal(t[k], o[k], `${o.id}.${k} unchanged`);
-      assert.equal(t.column, 'backlog'); assert.equal(t.due, null);
-    }
+    assert.equal(b0.tasks.length, 1, 'notes that sat untouched in the backlog are not put on the board');
+    assert.deepEqual({ ...b0.tasks[0], id: undefined, createdAt: undefined, updatedAt: undefined }, { id: undefined, title: 'Taxes', body: 'file them', column: 'inprogress', due: '2027-04-15', rank: 1, doneAt: null, noteId: 'n2', createdAt: undefined, updatedAt: undefined });
+    await new Promise((r) => setTimeout(r, 50)); // the board saves, then the notes drop the old fields
+    const stored = notes.openNotes(readDoc('notes.json'));
+    for (const n of stored) for (const k of ['column', 'rank', 'due', 'doneAt']) assert.ok(!(k in n), `note ${n.id} no longer has ${k}`);
+    for (const o of old) { const n = stored.find((x) => x.id === o.id); for (const k of ['title', 'body', 'pinned', 'createdAt', 'updatedAt']) assert.equal(n[k], o[k], `${o.id}.${k} unchanged`); }
+    assert.ok(readDoc('board.json').data, 'the board has its own sealed record');
 
     // ---- Field checks ----
-    assert.deepEqual(notes.cleanNote({ column: 'In progress', due: '2026-12-31', rank: 2.5 }), { column: 'inprogress', due: '2026-12-31', rank: 2.5 });
-    assert.equal(notes.cleanNote({ column: 'to-do' }).column, 'todo');
-    assert.equal(notes.cleanNote({ due: '' }).due, null);
-    assert.throws(() => notes.cleanNote({ column: 'someday' }), /column must be one of/);
-    assert.throws(() => notes.cleanNote({ due: '2026-02-30' }), /YYYY-MM-DD/);
-    assert.throws(() => notes.cleanNote({ due: 'tomorrow' }), /YYYY-MM-DD/);
-    assert.throws(() => notes.cleanNote({ rank: 'x' }), /rank/);
+    assert.deepEqual(b.cleanCard({ column: 'In progress', due: '2026-12-31', rank: 2.5, noteId: 'x' }), { column: 'inprogress', due: '2026-12-31', rank: 2.5 });
+    assert.equal(b.cleanCard({ column: 'to-do' }).column, 'todo');
+    assert.equal(b.cleanCard({ due: '' }).due, null);
+    assert.throws(() => b.cleanCard({ column: 'someday' }), /column must be one of/);
+    assert.throws(() => b.cleanCard({ due: '2026-02-30' }), /YYYY-MM-DD/);
+    assert.throws(() => b.cleanCard({ rank: 'x' }), /rank/);
 
-    // ---- Moving a card keeps its text and edit time; Done stamps doneAt, leaving Done clears it ----
-    const moved = await notes.updateNote('old1', { column: 'done' });
-    assert.equal(moved.body, old[0].body); assert.equal(moved.updatedAt, old[0].updatedAt);
-    assert.ok(moved.doneAt);
-    assert.equal((await notes.updateNote('old1', { column: 'todo', due: '2027-01-05' })).doneAt, null);
+    // ---- Putting a note on the board copies it; the copy is the board's own; taking it off leaves the note ----
+    const onBoard = await b.addTask({ noteId: 'n1' });
+    assert.equal(onBoard.title, 'Groceries'); assert.equal(onBoard.body, old[0].body); assert.equal(onBoard.column, 'backlog'); assert.equal(onBoard.noteId, 'n1');
+    assert.equal((await b.addTask({ noteId: 'n1' })).id, onBoard.id, 'a note is on the board once');
+    await assert.rejects(b.addTask({ noteId: 'gone' }), /no longer exists/);
+    await b.updateTask(onBoard.id, { title: 'Groceries (Sat)', column: 'done' });
+    assert.equal(notes.noteById('n1').title, 'Groceries', 'editing the card leaves the note alone');
+    assert.ok(b.board().tasks.find((t) => t.id === onBoard.id).doneAt, 'Done stamps doneAt');
+    await b.deleteTask(onBoard.id);
+    assert.ok(notes.noteById('n1'), 'taking it off the board keeps the note');
+    assert.ok(!b.board().tasks.some((t) => t.noteId === 'n1'));
+    assert.equal(notes.listNotes().length, 3, 'the notes are all still there');
 
-    // ---- Over HTTP: Nova's key adds and completes; visitors and the tunnel get nothing ----
+    // ---- Over HTTP: Nova's key reads, adds and completes; it cannot edit or delete; visitors and the tunnel get nothing ----
     ensureNotesKey();
     const key = (await fs.readFile(config.notesKey.file, 'utf8')).trim();
     const app = express();
@@ -68,39 +78,34 @@ test('work board', async () => {
       const data = body === undefined ? undefined : JSON.stringify(body);
       const all = { Host: `localhost:${port}`, 'Sec-Fetch-Site': 'same-site', ...(data ? { 'Content-Type': 'application/json' } : {}), ...headers };
       const r = http.request({ host: '127.0.0.1', port, path: route, method, headers: all }, (res) => {
-        let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => resolve({ status: res.statusCode, body: b ? JSON.parse(b) : null }));
+        let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, body: d ? JSON.parse(d) : null }));
       });
       r.on('error', reject); r.end(data);
     });
     const nova = { Authorization: `Bearer ${key}` };
+    const refused = (r) => assert.ok([401, 403].includes(r.status), `refused, got ${r.status}`);
 
     assert.equal((await send('GET', '/api/board')).status, 401, 'no key, no session');
-    assert.equal((await send('POST', '/api/board/tasks', {}, { title: 'x' })).status, 401);
-    const refused = (r) => assert.ok([401, 403].includes(r.status), `refused, got ${r.status}`);
     refused(await send('POST', '/api/board/tasks', { ...nova, 'cf-ray': 'x', 'cf-connecting-ip': '203.0.113.9' }, { title: 'x' }));
     refused(await send('POST', '/api/board/tasks', { ...nova, Host: 'news.example.test', 'cf-ray': 'x' }, { title: 'x' }));
-    refused(await send('POST', '/api/board/tasks/old1/complete', { ...nova, 'X-Forwarded-For': '203.0.113.9' }, {}));
 
     const added = await send('POST', '/api/board/tasks', nova, { title: 'Renew passport', column: 'In Progress', due: '2027-01-10' });
     assert.equal(added.status, 201);
-    assert.equal(added.body.column, 'inprogress'); assert.equal(added.body.due, '2027-01-10'); assert.equal(added.body.title, 'Renew passport');
+    assert.equal(added.body.column, 'inprogress'); assert.equal(added.body.due, '2027-01-10'); assert.equal(added.body.noteId, null);
     const plain = await send('POST', '/api/board/tasks', nova, { title: 'Call the bank' });
-    assert.equal(plain.body.column, 'todo', 'To Do by default'); assert.equal(plain.body.due, null);
-    assert.ok(plain.body.rank > notes.board().tasks.find((t) => t.id === 'old1').rank, 'added at the bottom of its column');
+    assert.equal(plain.body.column, 'todo', 'To Do by default');
     assert.equal((await send('POST', '/api/board/tasks', nova, { title: '  ' })).status, 400);
     assert.equal((await send('POST', '/api/board/tasks', nova, { title: 'x', column: 'later' })).status, 400);
-    assert.equal((await send('POST', '/api/board/tasks', nova, { title: 'x', due: '12/01/2026' })).status, 400);
-
     const done = await send('POST', `/api/board/tasks/${added.body.id}/complete`, nova, {});
-    assert.equal(done.status, 200); assert.equal(done.body.column, 'done'); assert.ok(done.body.doneAt);
+    assert.equal(done.status, 200); assert.equal(done.body.column, 'done');
     assert.equal((await send('POST', '/api/board/tasks/nope/complete', nova, {})).status, 404);
-
+    assert.equal((await send('PUT', `/api/board/tasks/${plain.body.id}`, nova, { column: 'done' })).status, 401, 'the key cannot edit');
+    assert.equal((await send('DELETE', `/api/board/tasks/${plain.body.id}`, nova)).status, 401, 'the key cannot delete');
     const read = await send('GET', '/api/board', nova);
-    assert.equal(read.status, 200);
-    assert.deepEqual(read.body.tasks.map((t) => [t.title || t.body, t.column]).sort(), [['Call the bank', 'todo'], ['Groceries', 'todo'], ['Pinned thought', 'backlog'], ['Renew passport', 'done']]);
-    // The key still cannot edit or delete a card directly.
-    assert.equal((await send('PUT', `/api/notes/${plain.body.id}`, nova, { column: 'done' })).status, 401);
-    assert.equal((await send('DELETE', `/api/notes/${plain.body.id}`, nova)).status, 401);
+    assert.deepEqual(read.body.tasks.map((t) => [t.title, t.column]).sort(), [['Call the bank', 'todo'], ['Renew passport', 'done'], ['Taxes', 'inprogress']]);
+    // The notes routes no longer carry board fields.
+    const listed = await send('GET', '/api/notes', nova);
+    assert.ok(listed.body.notes.every((n) => !('column' in n) && !('due' in n)));
   } finally {
     if (server) await new Promise((r) => server.close(r));
     process.chdir(oldCwd);

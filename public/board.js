@@ -1,27 +1,30 @@
-/* Board: the anime calendar's Board tab. Three views over the same notes (server/notes.js), signed-in only:
-   - Notes: the notes panel itself (notes.js), shown in the page.
-   - Board: Backlog / To Do / In Progress / Done. Cards are dragged between and within columns, or moved from the
-     card's dialog (which is also the way to do it from the keyboard).
+/* Work board: two pop-ups opened from the anime bar, next to the Notes button, over the board's own cards (server/board.js):
+   - Board: Backlog / To Do / In Progress / Done. Cards are dragged between and within columns, moved with
+     Ctrl+arrow keys, or moved from the card's dialog.
    - Calendar: a month with the cards that have a due date; a card dragged onto a day gets that date.
-   Every note is a card and every card is a note, so nothing is stored twice. Nova adds and completes tasks through
-   /api/board (README "Work board"); the page picks them up when a view is shown and every 30 s while it is open. */
+   The cards are not notes. A note can be put on the board from the Notes pop-up (notes.js), which gives the board its
+   own copy. Dragging uses pointer events, not HTML5 drag and drop: the desktop app's webview hands HTML5 drags to its
+   file-drop handler, so they never reached the page there. Signed-in only, like the notes. Nova adds and completes
+   cards through /api/board (README "Work board"); an open pop-up picks them up every 30 s. */
 (() => {
   const NM = window.NewsMap; if (!NM) return;
-  const { $, esc, ls } = NM;
-  const page = $('#animeBoard'), tabBtn = $('#boardTab'), modal = $('#boardModal'), dlg = $('#boardCard'), anime = $('#anime');
-  if (!page || !modal || !dlg) return;
+  const { $, esc } = NM;
+  const boardBtn = $('#boardBtn'), calBtn = $('#boardCalBtn');
+  const boardModal = $('#boardModal'), boardCard = $('#boardCard'), calModal = $('#boardCalModal'), calCard = $('#boardCalCard');
+  const editModal = $('#boardEditModal'), editCard = $('#boardEditCard');
+  if (!boardBtn || !calBtn || !boardModal || !calModal || !editModal) return;
   const COLS = [{ id: 'backlog', name: 'Backlog' }, { id: 'todo', name: 'To Do' }, { id: 'inprogress', name: 'In Progress' }, { id: 'done', name: 'Done' }];
-  const VIEWS = [['notes', 'Notes'], ['board', 'Board'], ['calendar', 'Calendar']];
   const ICON = {
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
     next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+    close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     due: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
-    pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3.5h6l-1 5.5 3.5 3.5v1.5h-11V12.5L10 9z"/><path d="M12 14v6.5"/></svg>',
+    note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M14.5 3.5v4h4M8.5 12h7M8.5 15.5h7"/></svg>',
   };
-  let view = VIEWS.some(([v]) => v === ls.get('nm.boardView')) ? ls.get('nm.boardView') : 'board';
-  let cards = [], loadedAt = 0, loadSeq = 0, authed = false, notesIn = false, built = false;
-  let month = firstOfMonth(new Date()), openDay = null, dragId = null, editing = null, armed = false, opener = null;
+  let cards = [], loadSeq = 0, authed = false, msg = '';
+  let month = firstOfMonth(new Date()), openDay = null, editing = null, armed = false, focusAfter = null;
+  const isOpen = (m) => !m.classList.contains('hidden');
 
   // ---- Dates (due dates are local calendar days, YYYY-MM-DD) ----
   function firstOfMonth(d) { return new Date(d.getFullYear(), d.getMonth(), 1); }
@@ -46,56 +49,45 @@
   }
   async function load() {
     const seq = ++loadSeq;
-    try {
-      const list = (await api('GET', '/api/notes')).notes;
-      if (seq !== loadSeq) return;
-      cards = list; loadedAt = Date.now(); say(''); draw();
-    } catch (e) { if (seq === loadSeq) { say(e.message); draw(); } }
+    try { const j = await api('GET', '/api/board'); if (seq === loadSeq) { cards = j.tasks; msg = ''; draw(); } } catch (e) { if (seq === loadSeq) { msg = e.message; draw(); } }
   }
-  // Saves a change to one card; the page shows it at once and puts it back if the server says no.
+  // A refresh that was already on its way when the page changed a card would bring the old list back: drop it.
+  const mine = () => { loadSeq++; };
+  const changed = () => document.dispatchEvent(new CustomEvent('nm:board-changed', { detail: { from: 'board' } }));
+  // Saves a change to one card; the pop-up shows it at once and puts it back if the server says no.
   async function patch(id, fields) {
     const c = cards.find((x) => x.id === id); if (!c) return;
-    const before = { ...c }; Object.assign(c, fields); draw();
-    try { Object.assign(c, await api('PUT', `/api/notes/${encodeURIComponent(id)}`, fields)); say(''); } catch (e) { Object.assign(c, before); say(e.message); }
+    const before = { ...c }; Object.assign(c, fields); mine(); draw();
+    try { Object.assign(c, await api('PUT', `/api/board/tasks/${encodeURIComponent(id)}`, fields)); mine(); msg = ''; } catch (e) { Object.assign(c, before); msg = e.message; }
     draw();
   }
 
   // ---- Shape ----
-  const titleOf = (n) => n.title || n.body.split('\n').find((l) => l.trim())?.replace(/^[☐☑]\s*/, '').slice(0, 80) || 'Untitled';
-  function snippet(n) {
-    const all = n.body.match(/^[☐☑]/gm) || [];
+  function snippet(c) {
+    const all = (c.body || '').match(/^[☐☑]/gm) || [];
     if (all.length) return `${all.filter((b) => b === '☑').length} of ${all.length} done`;
-    const lines = n.body.split('\n').map((l) => l.trim()).filter(Boolean);
-    return (n.title ? lines[0] : lines[1]) || '';
+    return (c.body || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
   }
-  const inCol = (id) => cards.filter((c) => (c.column || 'backlog') === id).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+  const inCol = (id) => cards.filter((c) => c.column === id).sort((a, b) => a.rank - b.rank);
+  const colName = (id) => COLS.find((c) => c.id === id)?.name || '';
 
   // ---- Drawing ----
-  const main = () => $('#boardMain');
-  function say(msg) { const el = $('#boardMsg'); if (el) el.textContent = msg; }
-  function build() {
-    if (built) return; built = true;
-    page.innerHTML = `<div class="bd-top"><div class="bd-views" role="group" aria-label="Board views">${VIEWS.map(([v, name]) => `<button type="button" data-bview="${v}">${name}</button>`).join('')}</div>
-      <p class="bd-msg" id="boardMsg" role="status" aria-live="polite"></p><div class="bd-tools" id="boardTools"></div></div><div class="bd-main" id="boardMain"></div>`;
-  }
+  const head = (title, tools) => `<header class="bd-head"><h2>${title}</h2><p class="bd-msg" role="status" aria-live="polite">${esc(msg)}</p><span class="sp"></span>${tools}
+    <button type="button" class="an-chip" data-bnew="todo">${ICON.plus}New card</button><button type="button" class="an-chip an-icon" data-bclose aria-label="Close" title="Close">${ICON.close}</button></header>`;
   function draw() {
-    if (!built || dragId) return; // redrawing mid-drag would drop the card being dragged
-    for (const b of page.querySelectorAll('[data-bview]')) { b.classList.toggle('on', b.dataset.bview === view); b.setAttribute('aria-pressed', String(b.dataset.bview === view)); }
-    const tools = $('#boardTools');
-    if (!authed) { tools.innerHTML = ''; main().innerHTML = '<div class="bd-empty">Sign in to use the board.</div>'; return; }
-    if (view === 'notes') { tools.innerHTML = ''; return; }
-    const newBtn = `<button type="button" class="an-chip" data-bnew="todo">${ICON.plus}New card</button>`;
-    if (view === 'board') { tools.innerHTML = newBtn; main().innerHTML = boardHtml(); return; }
-    tools.innerHTML = `<button type="button" class="an-chip an-icon" data-bmonth="-1" aria-label="Previous month" title="Previous month">${ICON.prev}</button>
+    if (drag?.started) return; // redrawing mid-drag would drop the card being dragged
+    const keep = document.activeElement?.closest?.('[data-bcard]')?.dataset.bcard;
+    if (isOpen(boardModal)) boardCard.innerHTML = head('Board', '') + boardHtml();
+    if (isOpen(calModal)) calCard.innerHTML = head('Calendar', `<button type="button" class="an-chip an-icon" data-bmonth="-1" aria-label="Previous month" title="Previous month">${ICON.prev}</button>
       <span class="mo">${esc(month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</span>
-      <button type="button" class="an-chip an-icon" data-bmonth="1" aria-label="Next month" title="Next month">${ICON.next}</button>
-      <button type="button" class="an-chip" data-bmonth="0">Today</button>${newBtn}`;
-    main().innerHTML = calendarHtml();
+      <button type="button" class="an-chip an-icon" data-bmonth="1" aria-label="Next month" title="Next month">${ICON.next}</button><button type="button" class="an-chip" data-bmonth="0">Today</button>`) + calendarHtml();
+    const want = focusAfter || keep; focusAfter = null;
+    if (want && !isOpen(editModal)) document.querySelector(`.bd-pop [data-bcard="${CSS.escape(want)}"]`)?.focus({ preventScroll: true });
   }
   function cardHtml(c) {
     const s = snippet(c);
-    return `<div class="bd-card${c.column === 'done' ? ' done' : ''}" draggable="true" tabindex="0" role="button" data-bcard="${esc(c.id)}" aria-label="${esc(`${titleOf(c)}${c.due ? `, due ${dueLabel(c.due)}` : ''}. Open to edit or move.`)}">
-      <div class="t">${c.pinned ? `<i class="pin">${ICON.pin}</i>` : ''}${esc(titleOf(c))}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}
+    return `<div class="bd-card${c.column === 'done' ? ' done' : ''}" tabindex="0" role="button" data-bcard="${esc(c.id)}" aria-label="${esc(`${c.title}${c.due ? `, due ${dueLabel(c.due)}` : ''}. Enter to edit, Ctrl and arrow keys to move.`)}">
+      <div class="t">${c.noteId ? `<i class="nt" title="Copied from a note">${ICON.note}</i>` : ''}${esc(c.title)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}
       ${c.due ? `<div class="m"><span class="due${late(c) ? ' late' : ''}">${ICON.due}${esc(dueLabel(c.due))}</span></div>` : ''}</div>`;
   }
   function boardHtml() {
@@ -106,7 +98,7 @@
         <div class="bd-list" data-drop="${col.id}">${list.map(cardHtml).join('') || '<div class="bd-empty">No cards</div>'}</div></section>`;
     }).join('')}</div>`;
   }
-  const chip = (c) => `<button type="button" class="bd-chip${c.column === 'done' ? ' done' : ''}${late(c) ? ' late' : ''}" draggable="true" data-bcard="${esc(c.id)}" data-col="${esc(c.column)}" title="${esc(`${titleOf(c)} · ${COLS.find((x) => x.id === c.column)?.name || ''}`)}"><span>${esc(titleOf(c))}</span></button>`;
+  const chip = (c) => `<button type="button" class="bd-chip${c.column === 'done' ? ' done' : ''}${late(c) ? ' late' : ''}" data-bcard="${esc(c.id)}" data-col="${esc(c.column)}" title="${esc(`${c.title} · ${colName(c.column)}`)}"><span>${esc(c.title)}</span></button>`;
   function calendarHtml() {
     const first = month, start = new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay());
     const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate(), weeks = Math.ceil((first.getDay() + days) / 7);
@@ -115,154 +107,198 @@
     const now = today(), cells = [];
     for (let i = 0; i < weeks * 7; i++) {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), key = dayStr(d);
-      const list = (byDay.get(key) || []).sort((a, b) => Number(a.column === 'done') - Number(b.column === 'done') || (a.rank ?? 0) - (b.rank ?? 0));
-      const all = openDay === key, shown = all ? list : list.slice(0, 3);
+      const list = (byDay.get(key) || []).sort((a, b) => Number(a.column === 'done') - Number(b.column === 'done') || a.rank - b.rank);
+      const shown = openDay === key ? list : list.slice(0, 3);
       cells.push(`<div class="bd-day${d.getMonth() !== first.getMonth() ? ' out' : ''}${key === now ? ' today' : ''}" data-day="${key}" title="Double-click to add a card due this day">
         <span class="n">${d.getDate()}</span>${shown.map(chip).join('')}${list.length > shown.length ? `<button type="button" class="bd-more" data-bday="${key}">+${list.length - shown.length} more</button>` : ''}</div>`);
     }
     const wds = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, 1 + i).toLocaleDateString(undefined, { weekday: 'short' })); // 1 Feb 2026 was a Sunday
-    const undated = cards.filter((c) => !c.due && c.column !== 'done').sort((a, b) => COLS.findIndex((x) => x.id === a.column) - COLS.findIndex((x) => x.id === b.column) || (a.rank ?? 0) - (b.rank ?? 0));
+    const undated = cards.filter((c) => !c.due && c.column !== 'done').sort((a, b) => COLS.findIndex((x) => x.id === a.column) - COLS.findIndex((x) => x.id === b.column) || a.rank - b.rank);
     return `<div class="bd-wds">${wds.map((w) => `<span>${esc(w)}</span>`).join('')}</div><div class="bd-cal">${cells.join('')}</div>
       <div class="bd-tray" data-undate="1"><span>No due date${undated.length ? ' (drag onto a day)' : ''}:</span>${undated.map(chip).join('') || '<span>none</span>'}</div>`;
   }
 
-  // ---- Views ----
-  const visible = () => !page.classList.contains('hidden') && !anime?.classList.contains('hidden');
-  async function mountNotes() {
-    main().innerHTML = '';
-    notesIn = Boolean(await NM.notes?.mount(main()));
-    if (!notesIn) main().innerHTML = '<div class="bd-empty">The notes are open in their own window.</div>';
+  // ---- Pop-ups ----
+  function open(which) {
+    const [m, other] = which === 'cal' ? [calModal, boardModal] : [boardModal, calModal];
+    close(other); m.classList.remove('hidden');
+    (which === 'cal' ? calCard : boardCard).innerHTML = '<div class="bd-empty">Loading…</div>';
+    draw(); load().then(() => (which === 'cal' ? calCard : boardCard).querySelector('[data-bnew]')?.focus({ preventScroll: true }));
   }
-  // anime.js calls this whenever it draws the Board tab (on switching to it, and on its own timer).
-  function show() {
-    build();
-    if (notesIn && !main().contains($('#notesCard'))) notesIn = false; // the notes button took the panel back
-    if (!authed) { draw(); return; }
-    if (view === 'notes') { draw(); if (!notesIn) mountNotes(); return; }
-    if (Date.now() - loadedAt > 15_000) load(); else draw();
-  }
-  async function setView(v) {
-    if (v === view) return;
-    if (view === 'notes' && notesIn) { await NM.notes.unmount(); notesIn = false; loadedAt = 0; } // edits there show on the board
-    view = v; ls.set('nm.boardView', v); main().innerHTML = '';
-    show();
-  }
+  function close(m) { if (!isOpen(m)) return; cancelDrag(); m.classList.add('hidden'); m.firstElementChild.innerHTML = ''; (m === calModal ? calBtn : boardBtn).focus(); }
+  boardBtn.addEventListener('click', () => open('board'));
+  calBtn.addEventListener('click', () => open('cal'));
   function setAuthed(on) {
-    authed = on; tabBtn?.classList.toggle('hidden', !on);
-    if (!on) { cards = []; loadedAt = 0; closeEdit(); }
-    if (built && visible()) show();
+    authed = on; boardBtn.classList.toggle('hidden', !on); calBtn.classList.toggle('hidden', !on);
+    if (!on) { cards = []; closeEdit(); close(boardModal); close(calModal); }
   }
   NM.me().then((s) => setAuthed(Boolean(s.authed))).catch(() => {});
   document.addEventListener('nm:auth', (e) => setAuthed(Boolean(e.detail?.authed)));
-  document.addEventListener('nm:notes-closed', () => { notesIn = false; if (view === 'notes' && visible()) mountNotes(); });
-  setInterval(() => { if (authed && visible() && !document.hidden && view !== 'notes' && modal.classList.contains('hidden') && !dragId) load(); }, 30_000);
-  NM.board = { show };
+  document.addEventListener('nm:board-changed', (e) => { if (e.detail?.from !== 'board' && (isOpen(boardModal) || isOpen(calModal))) load(); });
+  setInterval(() => { if (authed && !document.hidden && (isOpen(boardModal) || isOpen(calModal)) && !isOpen(editModal) && !drag) load(); }, 30_000);
+  for (const m of [boardModal, calModal, editModal]) m.addEventListener('mousedown', (e) => { if (e.target === m) (m === editModal ? closeEdit() : close(m)); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (drag) { e.stopPropagation(); cancelDrag(); return; }
+    if (isOpen(editModal)) { e.stopPropagation(); closeEdit(); } else if (isOpen(boardModal)) { e.stopPropagation(); close(boardModal); } else if (isOpen(calModal)) { e.stopPropagation(); close(calModal); }
+  }, true);
 
   // ---- Card dialog: new and edit ----
   function openEdit(id, preset = {}) {
-    opener = document.activeElement;
     const c = id ? cards.find((x) => x.id === id) : null; if (id && !c) return;
     editing = c ? c.id : 'new'; armed = false;
     const v = c || { title: '', body: '', column: 'todo', due: null, ...preset };
-    dlg.innerHTML = `<form class="bd-form" id="boardForm" novalidate><h2 id="boardEditTitle">${c ? 'Edit card' : 'New card'}</h2>
+    editCard.innerHTML = `<form class="bd-form" id="boardForm" novalidate><h2 id="boardEditTitle">${c ? 'Edit card' : 'New card'}</h2>
       <label>Title<input name="title" type="text" maxlength="200" autocomplete="off" value="${esc(v.title)}" /></label>
       <div class="row"><label>Column<select name="column">${COLS.map((col) => `<option value="${col.id}"${col.id === v.column ? ' selected' : ''}>${col.name}</option>`).join('')}</select></label>
       <label>Due date<input name="due" type="date" value="${esc(v.due || '')}" /></label></div>
-      <label>Notes<textarea name="body" rows="7" spellcheck="true">${esc(v.body)}</textarea></label>
+      <label>Details<textarea name="body" rows="7" spellcheck="true">${esc(v.body)}</textarea></label>
+      ${c?.noteId ? '<p class="bd-hint">Copied from a note. Changes here stay on the board; the note is not changed.</p>' : ''}
       <p class="bd-err" id="boardErr" role="alert"></p>
-      <div class="acts">${c ? '<button type="button" class="btn" data-bact="del">Delete</button>' : ''}<span class="sp"></span><button type="button" class="btn" data-bact="cancel">Cancel</button><button type="submit" class="btn primary">${c ? 'Save' : 'Add card'}</button></div></form>`;
-    modal.classList.remove('hidden');
-    dlg.querySelector('[name=title]').focus();
+      <div class="acts">${c ? `<button type="button" class="btn" data-bact="del">${c.noteId ? 'Take off the board' : 'Delete'}</button>` : ''}<span class="sp"></span><button type="button" class="btn" data-bact="cancel">Cancel</button><button type="submit" class="btn primary">${c ? 'Save' : 'Add card'}</button></div></form>`;
+    editModal.classList.remove('hidden');
+    editCard.querySelector('[name=title]').focus();
   }
   function closeEdit() {
-    if (modal.classList.contains('hidden')) return;
-    modal.classList.add('hidden'); dlg.innerHTML = ''; editing = null;
-    if (opener?.isConnected) opener.focus(); else page.querySelector('[data-bview].on')?.focus();
-    opener = null;
+    if (!isOpen(editModal)) return;
+    const id = editing !== 'new' ? editing : null;
+    editModal.classList.add('hidden'); editCard.innerHTML = ''; editing = null;
+    const back = id && document.querySelector(`.bd-pop [data-bcard="${CSS.escape(id)}"]`);
+    (back || (isOpen(calModal) ? calCard : boardCard).querySelector('[data-bnew]'))?.focus({ preventScroll: true });
   }
-  const formErr = (msg) => { const el = $('#boardErr'); if (el) el.textContent = msg; };
-  dlg.addEventListener('submit', async (e) => {
+  const formErr = (m) => { const el = $('#boardErr'); if (el) el.textContent = m; };
+  editCard.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target.elements, fields = { title: f.title.value.trim(), body: f.body.value, column: f.column.value, due: f.due.value || null };
-    if (!fields.title && !fields.body.trim()) { formErr('Give the card a title.'); f.title.focus(); return; }
+    if (!fields.title) { formErr('Give the card a title.'); f.title.focus(); return; }
     const submit = e.target.querySelector('[type=submit]'); submit.disabled = true;
+    mine();
     try {
-      if (editing === 'new') cards.push(await api('POST', '/api/notes', fields));
-      else { const c = cards.find((x) => x.id === editing); Object.assign(c, await api('PUT', `/api/notes/${encodeURIComponent(editing)}`, fields)); }
-      if (fields.due && view === 'calendar') month = firstOfMonth(new Date(`${fields.due}T00:00`));
-      closeEdit(); say(''); draw();
+      let saved;
+      if (editing === 'new') { saved = await api('POST', '/api/board/tasks', fields); cards.push(saved); } else { const c = cards.find((x) => x.id === editing); saved = Object.assign(c, await api('PUT', `/api/board/tasks/${encodeURIComponent(editing)}`, fields)); }
+      mine();
+      if (fields.due && isOpen(calModal)) month = firstOfMonth(new Date(`${fields.due}T00:00`));
+      editing = saved.id; closeEdit(); msg = ''; focusAfter = saved.id; draw(); changed();
     } catch (err) { formErr(err.message); submit.disabled = false; }
   });
-  dlg.addEventListener('click', async (e) => {
+  editCard.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-bact]')?.dataset.bact; if (!act) return;
     if (act === 'cancel') { closeEdit(); return; }
     if (act === 'del') {
       const b = e.target.closest('[data-bact]');
-      if (!armed) { armed = true; b.classList.add('warn'); b.textContent = 'Click again to delete'; return; } // two clicks, no browser dialog
-      try { const id = editing; await api('DELETE', `/api/notes/${encodeURIComponent(id)}`); cards = cards.filter((x) => x.id !== id); closeEdit(); draw(); } catch (err) { formErr(err.message); }
+      if (!armed) { armed = true; b.classList.add('warn'); b.textContent = 'Click again to confirm'; return; } // two clicks, no browser dialog
+      try { const id = editing; mine(); await api('DELETE', `/api/board/tasks/${encodeURIComponent(id)}`); mine(); cards = cards.filter((x) => x.id !== id); editing = null; closeEdit(); draw(); changed(); } catch (err) { formErr(err.message); }
     }
   });
-  modal.addEventListener('mousedown', (e) => { if (e.target === modal) closeEdit(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.classList.contains('hidden')) { e.stopPropagation(); closeEdit(); } }, true);
 
-  // ---- Clicks and keys in the page ----
-  page.addEventListener('click', (e) => {
-    const v = e.target.closest('[data-bview]'); if (v) { setView(v.dataset.bview); return; }
+  // ---- Clicks and keys in the pop-ups ----
+  let swallowClick = false;
+  function onClick(e) {
+    if (swallowClick) { swallowClick = false; e.preventDefault(); e.stopPropagation(); return; }
+    if (e.target.closest('[data-bclose]')) { close(e.currentTarget === calCard ? calModal : boardModal); return; }
     const n = e.target.closest('[data-bnew]'); if (n) { openEdit(null, { column: n.dataset.bnew }); return; }
     const m = e.target.closest('[data-bmonth]');
     if (m) { const d = Number(m.dataset.bmonth); month = d ? new Date(month.getFullYear(), month.getMonth() + d, 1) : firstOfMonth(new Date()); openDay = null; draw(); return; }
     const more = e.target.closest('[data-bday]'); if (more) { openDay = more.dataset.bday; draw(); return; }
     const c = e.target.closest('[data-bcard]'); if (c) openEdit(c.dataset.bcard);
-  });
-  page.addEventListener('dblclick', (e) => {
+  }
+  boardCard.addEventListener('click', onClick, true);
+  calCard.addEventListener('click', onClick, true);
+  calCard.addEventListener('dblclick', (e) => {
     const day = e.target.closest('[data-day]'); if (!day || e.target.closest('[data-bcard], button')) return;
     openEdit(null, { column: 'todo', due: day.dataset.day });
   });
-  page.addEventListener('keydown', (e) => {
-    const c = e.target.closest?.('.bd-card[data-bcard]');
-    if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openEdit(c.dataset.bcard); }
+  // Enter opens a card; Ctrl+Left/Right moves it to the next column, Ctrl+Up/Down moves it within its column.
+  boardCard.addEventListener('keydown', (e) => {
+    const el = e.target.closest?.('.bd-card[data-bcard]'); if (!el) return;
+    const c = cards.find((x) => x.id === el.dataset.bcard); if (!c) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEdit(c.id); return; }
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const ci = COLS.findIndex((x) => x.id === c.column);
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const to = COLS[ci + (e.key === 'ArrowLeft' ? -1 : 1)]; if (!to) return;
+      e.preventDefault(); const list = inCol(to.id); focusAfter = c.id; patch(c.id, { column: to.id, rank: list.length ? list[list.length - 1].rank + 1 : 1 });
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const list = inCol(c.column), i = list.indexOf(c), j = i + (e.key === 'ArrowUp' ? -1 : 1); if (j < 0 || j >= list.length) return;
+      e.preventDefault();
+      const beyond = list[j + (e.key === 'ArrowUp' ? -1 : 1)];
+      const rank = beyond ? (list[j].rank + beyond.rank) / 2 : list[j].rank + (e.key === 'ArrowUp' ? -1 : 1);
+      focusAfter = c.id; patch(c.id, { rank });
+    }
   });
 
-  // ---- Dragging: cards between and within columns, and onto calendar days ----
+  // ---- Dragging (pointer events): cards between and within columns, and onto calendar days ----
+  let drag = null; // { id, el, x0, y0, started, ghost, offX, offY }
   const ph = document.createElement('div'); ph.className = 'bd-ph';
-  function clearDrag() {
-    ph.remove(); for (const el of page.querySelectorAll('.over, .dragging')) el.classList.remove('over', 'dragging');
+  for (const root of [boardCard, calCard]) {
+    root.addEventListener('dragstart', (e) => { if (e.target.closest?.('[data-bcard]')) e.preventDefault(); });
+    root.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || drag) return;
+      const el = e.target.closest('[data-bcard]'); if (!el) return;
+      drag = { id: el.dataset.bcard, el, x0: e.clientX, y0: e.clientY, started: false };
+    });
   }
-  page.addEventListener('dragstart', (e) => {
-    const c = e.target.closest?.('[data-bcard]'); if (!c) return;
-    dragId = c.dataset.bcard; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', titleOf(cards.find((x) => x.id === dragId) || { title: '', body: '' }));
-    requestAnimationFrame(() => c.classList.add('dragging'));
-  });
-  page.addEventListener('dragend', () => { dragId = null; clearDrag(); draw(); });
-  page.addEventListener('dragover', (e) => {
-    if (!dragId) return;
-    const list = e.target.closest('[data-drop]'), day = e.target.closest('[data-day], [data-undate]');
-    if (!list && !day) return;
-    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
-    for (const el of page.querySelectorAll('.over')) if (el !== (list || day)) el.classList.remove('over');
-    (list || day).classList.add('over');
-    if (!list) return;
+  function startDrag() {
+    const r = drag.el.getBoundingClientRect();
+    drag.offX = drag.x0 - r.left; drag.offY = drag.y0 - r.top;
+    drag.ghost = drag.el.cloneNode(true); drag.ghost.classList.add('bd-ghost'); drag.ghost.removeAttribute('tabindex'); drag.ghost.setAttribute('aria-hidden', 'true');
+    drag.ghost.style.width = `${r.width}px`;
+    document.body.append(drag.ghost);
+    // On the board the placeholder takes the card's place at its own height, so nothing below it jumps when the drag
+    // starts or when the placeholder moves past a neighbour (a jump would move the drop point under the pointer).
+    if (drag.el.parentElement?.matches('[data-drop]')) { ph.style.height = `${r.height}px`; drag.el.before(ph); drag.el.classList.add('lifted'); } else ph.style.height = '';
+    drag.el.classList.add('dragging'); document.documentElement.classList.add('bd-dragging');
+    drag.started = true;
+  }
+  function clearMarks() { ph.remove(); for (const el of document.querySelectorAll('.bd-pop .over')) el.classList.remove('over'); }
+  function cancelDrag() {
+    if (!drag) return;
+    drag.ghost?.remove(); drag.el.classList.remove('dragging', 'lifted'); document.documentElement.classList.remove('bd-dragging'); clearMarks();
+    const was = drag.started; drag = null; if (was) draw();
+  }
+  document.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (!drag.started) { if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 5) return; startDrag(); }
+    e.preventDefault();
+    drag.ghost.style.transform = `translate(${e.clientX - drag.offX}px, ${e.clientY - drag.offY}px)`;
+    const at = document.elementFromPoint(e.clientX, e.clientY);
+    const list = at?.closest('.bd-pop [data-drop]'), day = at?.closest('.bd-pop [data-day], .bd-pop [data-undate]');
+    const zone = list || day;
+    for (const el of document.querySelectorAll('.bd-pop .over')) if (el !== zone) el.classList.remove('over');
+    zone?.classList.add('over');
+    if (!list) { ph.remove(); return; }
+    // Near the top or bottom of a long column, scroll it.
+    const lr = list.getBoundingClientRect();
+    if (e.clientY < lr.top + 28) list.scrollTop -= 12; else if (e.clientY > lr.bottom - 28) list.scrollTop += 12;
     // The placeholder goes before the first card whose middle is below the pointer.
     const after = [...list.querySelectorAll('.bd-card:not(.dragging)')].find((el) => { const r = el.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
     list.querySelector('.bd-empty')?.remove();
-    if (after) { if (ph.nextElementSibling !== after) list.insertBefore(ph, after); } else if (ph.parentElement !== list || ph.nextElementSibling) list.append(ph);
+    if (after) { if (ph.nextElementSibling !== after || ph.parentElement !== list) list.insertBefore(ph, after); } else if (ph.parentElement !== list || ph.nextElementSibling) list.append(ph);
   });
-  page.addEventListener('drop', (e) => {
-    if (!dragId) return;
-    const id = dragId, c = cards.find((x) => x.id === id), list = e.target.closest('[data-drop]'), day = e.target.closest('[data-day], [data-undate]');
-    e.preventDefault();
-    if (c && list && ph.parentElement === list) {
-      const rankOf = (el) => (el?.dataset.bcard && el.dataset.bcard !== id ? cards.find((x) => x.id === el.dataset.bcard)?.rank : undefined);
-      let prev = ph.previousElementSibling, next = ph.nextElementSibling;
-      while (prev && prev.dataset.bcard === id) prev = prev.previousElementSibling;
-      while (next && next.dataset.bcard === id) next = next.nextElementSibling;
+  document.addEventListener('pointerup', (e) => {
+    if (!drag) return;
+    if (!drag.started) { drag = null; return; } // a plain click: the click handler opens the card
+    swallowClick = true; setTimeout(() => { swallowClick = false; }, 0);
+    const id = drag.id, c = cards.find((x) => x.id === id);
+    const at = document.elementFromPoint(e.clientX, e.clientY);
+    const list = ph.parentElement?.matches('[data-drop]') ? ph.parentElement : at?.closest('.bd-pop [data-drop]');
+    const day = at?.closest('.bd-pop [data-day], .bd-pop [data-undate]');
+    let fields = null;
+    if (c && list) {
+      const rankOf = (el) => (el?.dataset?.bcard && el.dataset.bcard !== id ? cards.find((x) => x.id === el.dataset.bcard)?.rank : undefined);
+      let prev, next;
+      if (ph.parentElement === list) { prev = ph.previousElementSibling; next = ph.nextElementSibling; } else { const all = [...list.querySelectorAll('.bd-card')]; prev = all[all.length - 1]; }
+      while (prev && prev.dataset?.bcard === id) prev = prev.previousElementSibling;
+      while (next && next.dataset?.bcard === id) next = next.nextElementSibling;
       const a = rankOf(prev), b = rankOf(next);
       const rank = a !== undefined && b !== undefined ? (a + b) / 2 : a !== undefined ? a + 1 : b !== undefined ? b - 1 : 1;
-      dragId = null; clearDrag();
-      if (c.column !== list.dataset.drop || c.rank !== rank) patch(id, { column: list.dataset.drop, rank }); else draw();
-      return;
+      if (c.column !== list.dataset.drop || c.rank !== rank) fields = { column: list.dataset.drop, rank };
+    } else if (c && day) {
+      const due = day.dataset.day || null; if (c.due !== due) fields = { due };
     }
-    dragId = null; clearDrag();
-    if (c && day) { const due = day.dataset.day || null; if (c.due !== due) patch(id, { due }); else draw(); }
+    drag.ghost.remove(); drag.el.classList.remove('dragging', 'lifted'); document.documentElement.classList.remove('bd-dragging'); clearMarks();
+    drag = null; focusAfter = id;
+    if (fields) patch(id, fields); else draw();
   });
+  document.addEventListener('pointercancel', cancelDrag);
 })();

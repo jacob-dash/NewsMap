@@ -1,13 +1,14 @@
 /* Notes: a small notepad behind the login. The button sits in the anime bar, before the MyFigureCollection link.
    Plain text, saved to the server a moment after typing stops. Lines can be checkboxes (Ctrl+Enter toggles one).
-   The same panel is the Notes view of the anime calendar's Board tab (board.js), where it is shown inside the page;
-   each note is also a card on that board. */
+   A note can be put on the work board (board.js) with the board button: the board gets its own card, a copy of the
+   note, and the same button takes it off again. Notes are not on the board unless they are put there. */
 (() => {
   const NM = window.NewsMap; if (!NM) return;
   const { $, esc, ago } = NM;
   const btn = $('#notesBtn'), modal = $('#notesModal'), card = $('#notesCard'); if (!btn || !modal) return;
   const BOX = '☐', TICK = '☑'; // ☐ ☑
-  let notes = [], current = null, query = '', saveTimer = null, saving = null, armed = false, status = '', inline = null;
+  let notes = [], current = null, query = '', saveTimer = null, saving = null, armed = false, status = '';
+  let onBoard = new Map(); // note id -> its card on the work board
 
   // ---- Server ----
   async function api(method, url, body) {
@@ -48,11 +49,12 @@
     pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3.5h6l-1 5.5 3.5 3.5v1.5h-11V12.5L10 9z"/><path d="M12 14v6.5"/></svg>',
     bin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    board: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.2 4v16M14.8 4v16M5.8 8h1.4M11.3 8h1.4M11.3 11.5h1.4M16.8 8h1.4"/></svg>',
   };
   function renderList() {
     const el = $('#notesList'); if (!el) return;
     const list = shown();
-    el.innerHTML = list.length ? list.map((n) => `<button type="button" class="nt-row ${n === current ? 'on' : ''}" data-note="${esc(n.id)}"><span class="t">${n.pinned ? `<i class="pin">${ICON.pin}</i>` : ''}${esc(titleOf(n))}</span><span class="s">${esc(snippet(n))}</span><span class="d">${esc(ago(n.updatedAt))}</span></button>`).join('')
+    el.innerHTML = list.length ? list.map((n) => `<button type="button" class="nt-row ${n === current ? 'on' : ''}" data-note="${esc(n.id)}"><span class="t">${n.pinned ? `<i class="pin">${ICON.pin}</i>` : ''}${onBoard.has(n.id) ? `<i class="brd" title="On the board">${ICON.board}</i>` : ''}${esc(titleOf(n))}</span><span class="s">${esc(snippet(n))}</span><span class="d">${esc(ago(n.updatedAt))}</span></button>`).join('')
       : `<div class="nt-none">${query ? 'Nothing matches.' : 'No notes yet.'}</div>`;
   }
   function renderEditor() {
@@ -61,6 +63,7 @@
     if (!current) { el.innerHTML = `<div class="nt-blank"><button type="button" class="btn" data-act="new">${ICON.plus}<span>New note</span></button></div>`; return; }
     el.innerHTML = `<div class="nt-bar"><input id="notesTitle" type="text" maxlength="200" placeholder="Title" autocomplete="off" value="${esc(current.title)}" />
         <button type="button" class="an-chip an-icon" data-act="box" title="Checkbox on this line (Ctrl+Enter)" aria-label="Checkbox on this line">${ICON.check}</button>
+        <button type="button" class="an-chip an-icon ${onBoard.has(current.id) ? 'on' : ''}" data-act="board" title="${onBoard.has(current.id) ? 'On the board: click to take it off' : 'Put on the board'}" aria-label="On the board" aria-pressed="${onBoard.has(current.id)}">${ICON.board}</button>
         <button type="button" class="an-chip an-icon ${current.pinned ? 'on' : ''}" data-act="pin" title="Keep at the top" aria-label="Keep at the top" aria-pressed="${current.pinned}">${ICON.pin}</button>
         <button type="button" class="an-chip an-icon" data-act="del" title="Delete this note" aria-label="Delete this note">${ICON.bin}</button></div>
       <textarea id="notesBody" spellcheck="true" placeholder="Write here.">${esc(current.body)}</textarea>
@@ -115,6 +118,12 @@
       if (act === 'close') close();
       else if (act === 'new') { await flush(); const n = await api('POST', '/api/notes', {}); notes.push(n); query = ''; current = n; setStatus(''); render(); $('#notesTitle')?.focus(); }
       else if (act === 'box') { const ta = $('#notesBody'); ta.focus(); toggleBox(ta); }
+      else if (act === 'board' && current) {
+        const n = current, card = onBoard.get(n.id);
+        if (card) { await api('DELETE', `/api/board/tasks/${encodeURIComponent(card)}`); onBoard.delete(n.id); setStatus('Taken off the board'); }
+        else { await flush(); const c = await api('POST', '/api/board/tasks', { noteId: n.id }); onBoard.set(n.id, c.id); setStatus('On the board, in Backlog'); }
+        renderList(); renderEditor(); document.dispatchEvent(new CustomEvent('nm:board-changed', { detail: { from: 'notes' } }));
+      }
       else if (act === 'pin' && current) { const n = current; n.pinned = !n.pinned; renderList(); renderEditor(); await api('PUT', `/api/notes/${encodeURIComponent(n.id)}`, { pinned: n.pinned }); }
       else if (act === 'del' && current) {
         const b = e.target.closest('[data-act]');
@@ -127,28 +136,26 @@
   });
 
   // ---- Open and close ----
-  async function load() {
-    card.innerHTML = '<div class="nt-blank">Loading…</div>';
+  async function open() {
+    modal.classList.remove('hidden'); card.innerHTML = '<div class="nt-blank">Loading…</div>';
     try {
       const keep = current?.id; notes = (await api('GET', '/api/notes')).notes;
+      await loadBoard();
       current = notes.find((n) => n.id === keep) || sorted()[0] || null; status = ''; render();
-      (current ? $('#notesBody') : $('#notesFind'))?.focus({ preventScroll: true });
+      (current ? $('#notesBody') : $('#notesFind'))?.focus();
     } catch (e) { card.innerHTML = `<div class="nt-blank">${esc(e.message)}</div>`; }
   }
-  // Puts the panel back in its dialog after the board showed it in the page.
-  function home() { if (card.parentElement !== modal) { modal.append(card); card.classList.remove('inline'); } inline = null; }
-  async function open() { await flush(); home(); modal.classList.remove('hidden'); await load(); }
-  function close() { if (modal.classList.contains('hidden')) return; flush(); modal.classList.add('hidden'); btn.focus(); document.dispatchEvent(new CustomEvent('nm:notes-closed')); }
-  // The board's Notes view: the same panel, shown in the given element. While the dialog is open it stays there.
-  NM.notes = {
-    async mount(el) {
-      if (!modal.classList.contains('hidden')) return false;
-      if (inline !== el) { el.append(card); card.classList.add('inline'); inline = el; }
-      await load(); return true;
-    },
-    async unmount() { await flush(); home(); },
-    flush,
-  };
+  // Which notes have a card on the board. A board that cannot be read only hides the markers.
+  async function loadBoard() {
+    try { onBoard = new Map((await api('GET', '/api/board')).tasks.filter((t) => t.noteId).map((t) => [t.noteId, t.id])); } catch { onBoard = new Map(); }
+  }
+  document.addEventListener('nm:board-changed', async (e) => { if (e.detail?.from === 'notes' || modal.classList.contains('hidden')) return; await loadBoard(); renderList(); paintBoardBtn(); });
+  function paintBoardBtn() {
+    const b = card.querySelector('[data-act="board"]'); if (!b || !current) return;
+    const on = onBoard.has(current.id);
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); b.title = on ? 'On the board: click to take it off' : 'Put on the board';
+  }
+  function close() { if (modal.classList.contains('hidden')) return; flush(); modal.classList.add('hidden'); btn.focus(); }
   btn.addEventListener('click', open);
   modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.classList.contains('hidden')) { e.stopPropagation(); close(); } }, true);

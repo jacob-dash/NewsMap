@@ -627,6 +627,16 @@ button.icon.xs svg { width: 13px; height: 13px; }
 .an-snav { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; } .an-snav b { font-size: 14px; min-width: 104px; text-align: center; } .an-snav .n { color: var(--muted); font-size: 12px; margin-left: 4px; }
 .an-card-s .m.g { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .an-card-s .m .btn.sm { height: 22px; padding: 0 8px; font-size: 11px; margin-left: auto; }
+/* Season cards look like the calendar's rows (.an-ep): a show on the list gets its status colour (Watching green), the
+   left bar and the same tag. The list view's cards keep their own look. */
+#animeSeason .an-card-s { position: relative; align-items: center; padding: 5px; border-color: transparent; background: var(--surface-2); }
+#animeSeason .an-card-s:hover { background: var(--surface-3); border-color: var(--border-strong); }
+#animeSeason .an-card-s img { width: 40px; height: 56px; }
+#animeSeason .an-card-s.mine { border-color: color-mix(in srgb, var(--c, var(--accent)) 55%, transparent); }
+#animeSeason .an-card-s.mine::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 2px 2px 0; background: var(--c, var(--accent)); }
+#animeSeason .an-card-s .st { margin-left: auto; text-transform: uppercase; font-size: 9.5px; letter-spacing: .5px; padding: 0 4px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--c, var(--border-strong)) 60%, transparent); color: var(--c, var(--text-2)); }
+#animeSeason .an-card-s .m .btn.an-watch { color: var(--c); border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 10%, transparent); }
+#animeSeason .an-card-s .m .btn.an-watch:hover:not(:disabled) { background: color-mix(in srgb, var(--c) 22%, transparent); }
 .an-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding: 10px 12px 0; }
 .an-tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: grid; gap: 2px; }
 .an-tile b { font-size: 22px; font-weight: 600; letter-spacing: -.4px; font-variant-numeric: tabular-nums; } .an-tile span { color: var(--muted); font-size: 11.5px; }

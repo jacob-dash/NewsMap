@@ -4,24 +4,11 @@
 // schedule answer says so in `writes.reminders`, which the page follows.
 import { requireAuth } from '../auth.js';
 import { rateLimit } from '../security.js';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { config } from '../config.js';
+import { nova } from '../nova-api.js';
 
 const DOWN = 'Nova’s schedule is unavailable. Check that Nova is running, then retry.';
 const validDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
-
-async function nova(pathname, { method = 'GET', query, body } = {}) {
-  const cfg = JSON.parse(await fs.readFile(path.join(config.nova.dir, 'config.json'), 'utf8'));
-  const base = `http://127.0.0.1:${Number(cfg.port) || 8777}`;
-  const url = new URL(base + pathname);
-  for (const [k, v] of Object.entries(query || {})) url.searchParams.set(k, v);
-  // Nova's /api wants her local key, rewritten at each of her starts (waifu/app/local_token.py).
-  const token = (await fs.readFile(path.join(process.env.LOCALAPPDATA || '', 'waifu', 'nova-local.token'), 'utf8').catch(() => '')).trim();
-  const headers = { ...(token ? { 'X-Nova-Token': token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) };
-  const r = await fetch(url, { method, signal: AbortSignal.timeout(20000), redirect: 'error', headers, body: body ? JSON.stringify(body) : undefined });
-  return { base, status: r.status, ok: r.ok, json: await r.json().catch(() => null) };
-}
 
 // A write Nova answered: her own refusal (a time that has passed, an unknown id) is passed on in her words; a Nova
 // without the route (started before she had it) is said plainly instead of looking like a success.

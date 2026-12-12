@@ -232,7 +232,7 @@
     }
   });
 
-  // ---- Right-click menu on a card (board and calendar): edit, move, clear the date, delete ----
+  // ---- Right-click menu on a card (board and calendar): edit, send to Claude, move, clear the date, delete ----
   let menu = null; // { el, id, back, armed }
   const mItem = (act, label, extra = '') => `<button type="button" role="menuitem" data-mact="${act}"${extra}>${label}</button>`;
   function openMenu(id, x, y, back) {
@@ -240,7 +240,7 @@
     const c = cards.find((t) => t.id === id); if (!c) return;
     const el = document.createElement('div');
     el.className = 'bd-menu'; el.setAttribute('role', 'menu'); el.setAttribute('aria-label', c.title);
-    el.innerHTML = mItem('edit', 'Edit')
+    el.innerHTML = mItem('edit', 'Edit') + mItem('claude', esc(claudeLabel(c)), ` title="${esc(claudeTitle(c))}"`)
       + '<div class="sep" role="separator"></div>'
       + COLS.filter((col) => col.id !== c.column).map((col) => mItem(`move:${col.id}`, `Move to ${col.name}`, ` data-col="${col.id}"`)).join('')
       + (c.due ? '<div class="sep" role="separator"></div>' + mItem('undate', 'Remove due date') : '')
@@ -250,6 +250,16 @@
     el.style.left = `${Math.max(4, Math.min(x, innerWidth - w - 4))}px`; el.style.top = `${Math.max(4, Math.min(y, innerHeight - h - 4))}px`;
     menu = { el, id, back, armed: false };
     el.querySelector('[role=menuitem]').focus();
+  }
+  // Send to Claude goes through Nova (server/board-claude.js): Opus 5.5 unless the card's note names another model.
+  const claudeOf = (c) => c.claude || { model: 'Opus 5.5', project: 'No project', fromNote: false };
+  const claudeLabel = (c) => `Send to Claude (${claudeOf(c).model})`;
+  const claudeTitle = (c) => { const t = claudeOf(c); return `Nova starts a T3 Code thread in ${t.project} on ${t.model}${t.fromNote ? ' (named in the note)' : ''}. Put a line like "model: sonnet 5.5" or "project: NewsMap" in the card to change them.`; };
+  async function sendToClaude(id) {
+    const c = cards.find((x) => x.id === id); if (!c) return;
+    msg = `Sending "${c.title}" to Nova…`; draw();
+    try { const r = await api('POST', `/api/board/tasks/${encodeURIComponent(id)}/claude`, { confirmed: true }); msg = r.message || 'Sent to Nova.'; } catch (e) { msg = e.message; }
+    draw();
   }
   function closeMenu(refocus = false) {
     if (!menu) return;
@@ -278,9 +288,13 @@
     const b = menu && e.target.closest('.bd-menu [data-mact]'); if (!b) return;
     const { id } = menu, act = b.dataset.mact, c = cards.find((t) => t.id === id);
     if (!c) { closeMenu(); return; }
-    if (act === 'del' && !menu.armed) { menu.armed = true; b.textContent = 'Click again to confirm'; b.focus(); return; } // two clicks, like the dialog
+    if ((act === 'del' || act === 'claude') && menu.armed !== act) { // two clicks, like the dialog
+      if (menu.armed) { const was = menu.el.querySelector(`[data-mact="${menu.armed}"]`); if (was) was.textContent = menu.armed === 'del' ? (c.noteId ? 'Take off the board' : 'Delete') : claudeLabel(c); }
+      menu.armed = act; b.textContent = act === 'claude' ? `Click again to send (${claudeOf(c).model})` : 'Click again to confirm'; b.focus(); return;
+    }
     closeMenu(act !== 'edit' && act !== 'del');
     if (act === 'edit') openEdit(id);
+    else if (act === 'claude') sendToClaude(id);
     else if (act === 'undate') patch(id, { due: null });
     else if (act.startsWith('move:')) { const to = act.slice(5), list = inCol(to); focusAfter = id; patch(id, { column: to, rank: list.length ? list[list.length - 1].rank + 1 : 1 }); }
     else if (act === 'del') { try { await removeCard(id); msg = ''; } catch (err) { msg = err.message; } draw(); }

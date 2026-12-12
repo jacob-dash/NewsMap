@@ -1,6 +1,6 @@
 /* Work board: two pop-ups opened from the anime bar, next to the Notes button, over the board's own cards (server/board.js):
    - Board: Backlog / To Do / In Progress / Done. Cards are dragged between and within columns, moved with
-     Ctrl+arrow keys, or moved from the card's dialog.
+     Ctrl+arrow keys, or moved from the card's dialog or its right-click menu (also Shift+F10).
    - Calendar: a month with the cards that have a due date; a card dragged onto a day gets that date.
    The cards are not notes. A note can be put on the board from the Notes pop-up (notes.js), which gives the board its
    own copy. Dragging uses pointer events, not HTML5 drag and drop: the desktop app's webview hands HTML5 drags to its
@@ -73,7 +73,7 @@
 
   // ---- Drawing ----
   const head = (title, tools) => `<header class="bd-head"><h2>${title}</h2><p class="bd-msg" role="status" aria-live="polite">${esc(msg)}</p><span class="sp"></span>${tools}
-    <button type="button" class="an-chip" data-bnew="todo">${ICON.plus}New card</button><button type="button" class="an-chip an-icon" data-bclose aria-label="Close" title="Close">${ICON.close}</button></header>`;
+    <button type="button" class="an-chip an-icon" data-bnew="todo" aria-label="New card" title="New card">${ICON.plus}</button><button type="button" class="an-chip an-icon" data-bclose aria-label="Close" title="Close">${ICON.close}</button></header>`;
   function draw() {
     if (drag?.started) return; // redrawing mid-drag would drop the card being dragged
     const keep = document.activeElement?.closest?.('[data-bcard]')?.dataset.bcard;
@@ -93,8 +93,7 @@
   function boardHtml() {
     return `<div class="bd-cols">${COLS.map((col) => {
       const list = inCol(col.id);
-      return `<section class="bd-col" data-col="${col.id}" aria-label="${col.name}"><header><span class="dot"></span><b>${col.name}</b><span class="n">${list.length}</span>
-        <button type="button" class="an-chip an-icon" data-bnew="${col.id}" title="New card in ${col.name}" aria-label="New card in ${col.name}">${ICON.plus}</button></header>
+      return `<section class="bd-col" data-col="${col.id}" aria-label="${col.name}"><header><span class="dot"></span><b>${col.name}</b><span class="n">${list.length}</span></header>
         <div class="bd-list" data-drop="${col.id}">${list.map(cardHtml).join('') || '<div class="bd-empty">No cards</div>'}</div></section>`;
     }).join('')}</div>`;
   }
@@ -125,7 +124,7 @@
     (which === 'cal' ? calCard : boardCard).innerHTML = '<div class="bd-empty">Loading…</div>';
     draw(); load().then(() => (which === 'cal' ? calCard : boardCard).querySelector('[data-bnew]')?.focus({ preventScroll: true }));
   }
-  function close(m) { if (!isOpen(m)) return; cancelDrag(); m.classList.add('hidden'); m.firstElementChild.innerHTML = ''; (m === calModal ? calBtn : boardBtn).focus(); }
+  function close(m) { if (!isOpen(m)) return; cancelDrag(); closeMenu(); m.classList.add('hidden'); m.firstElementChild.innerHTML = ''; (m === calModal ? calBtn : boardBtn).focus(); }
   boardBtn.addEventListener('click', () => open('board'));
   calBtn.addEventListener('click', () => open('cal'));
   function setAuthed(on) {
@@ -140,6 +139,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (drag) { e.stopPropagation(); cancelDrag(); return; }
+    if (menu) { e.stopPropagation(); closeMenu(true); return; }
     if (isOpen(editModal)) { e.stopPropagation(); closeEdit(); } else if (isOpen(boardModal)) { e.stopPropagation(); close(boardModal); } else if (isOpen(calModal)) { e.stopPropagation(); close(calModal); }
   }, true);
 
@@ -166,6 +166,10 @@
     const back = id && document.querySelector(`.bd-pop [data-bcard="${CSS.escape(id)}"]`);
     (back || (isOpen(calModal) ? calCard : boardCard).querySelector('[data-bnew]'))?.focus({ preventScroll: true });
   }
+  async function removeCard(id) {
+    mine(); await api('DELETE', `/api/board/tasks/${encodeURIComponent(id)}`); mine();
+    cards = cards.filter((x) => x.id !== id); changed();
+  }
   const formErr = (m) => { const el = $('#boardErr'); if (el) el.textContent = m; };
   editCard.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -187,7 +191,7 @@
     if (act === 'del') {
       const b = e.target.closest('[data-bact]');
       if (!armed) { armed = true; b.classList.add('warn'); b.textContent = 'Click again to confirm'; return; } // two clicks, no browser dialog
-      try { const id = editing; mine(); await api('DELETE', `/api/board/tasks/${encodeURIComponent(id)}`); mine(); cards = cards.filter((x) => x.id !== id); editing = null; closeEdit(); draw(); changed(); } catch (err) { formErr(err.message); }
+      try { await removeCard(editing); editing = null; closeEdit(); draw(); } catch (err) { formErr(err.message); }
     }
   });
 
@@ -213,6 +217,7 @@
     const el = e.target.closest?.('.bd-card[data-bcard]'); if (!el) return;
     const c = cards.find((x) => x.id === el.dataset.bcard); if (!c) return;
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEdit(c.id); return; }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); const r = el.getBoundingClientRect(); openMenu(c.id, r.left + 12, r.top + 12, el); return; }
     if (!(e.ctrlKey || e.metaKey)) return;
     const ci = COLS.findIndex((x) => x.id === c.column);
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -225,6 +230,60 @@
       const rank = beyond ? (list[j].rank + beyond.rank) / 2 : list[j].rank + (e.key === 'ArrowUp' ? -1 : 1);
       focusAfter = c.id; patch(c.id, { rank });
     }
+  });
+
+  // ---- Right-click menu on a card (board and calendar): edit, move, clear the date, delete ----
+  let menu = null; // { el, id, back, armed }
+  const mItem = (act, label, extra = '') => `<button type="button" role="menuitem" data-mact="${act}"${extra}>${label}</button>`;
+  function openMenu(id, x, y, back) {
+    closeMenu();
+    const c = cards.find((t) => t.id === id); if (!c) return;
+    const el = document.createElement('div');
+    el.className = 'bd-menu'; el.setAttribute('role', 'menu'); el.setAttribute('aria-label', c.title);
+    el.innerHTML = mItem('edit', 'Edit')
+      + '<div class="sep" role="separator"></div>'
+      + COLS.filter((col) => col.id !== c.column).map((col) => mItem(`move:${col.id}`, `Move to ${col.name}`, ` data-col="${col.id}"`)).join('')
+      + (c.due ? '<div class="sep" role="separator"></div>' + mItem('undate', 'Remove due date') : '')
+      + '<div class="sep" role="separator"></div>' + mItem('del', c.noteId ? 'Take off the board' : 'Delete', ' class="warn"');
+    document.body.append(el);
+    const w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = `${Math.max(4, Math.min(x, innerWidth - w - 4))}px`; el.style.top = `${Math.max(4, Math.min(y, innerHeight - h - 4))}px`;
+    menu = { el, id, back, armed: false };
+    el.querySelector('[role=menuitem]').focus();
+  }
+  function closeMenu(refocus = false) {
+    if (!menu) return;
+    const { el, back, id } = menu; menu = null; el.remove();
+    if (!refocus) return;
+    // The pop-up may have redrawn while the menu was open, so find the card again by its id.
+    const pop = back?.closest('.bd-pop') || (isOpen(calModal) ? calCard : boardCard);
+    (back?.isConnected ? back : pop.querySelector(`[data-bcard="${CSS.escape(id)}"]`))?.focus({ preventScroll: true });
+  }
+  for (const root of [boardCard, calCard]) root.addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('[data-bcard]'); if (!el) return;
+    e.preventDefault(); cancelDrag(); openMenu(el.dataset.bcard, e.clientX, e.clientY, el);
+  });
+  document.addEventListener('pointerdown', (e) => { if (menu && !menu.el.contains(e.target)) closeMenu(); }, true);
+  addEventListener('blur', () => closeMenu());
+  addEventListener('resize', () => closeMenu());
+  document.addEventListener('scroll', () => closeMenu(), true);
+  document.addEventListener('keydown', (e) => {
+    if (!menu || !menu.el.contains(document.activeElement)) return;
+    const items = [...menu.el.querySelectorAll('[role=menuitem]')], i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1].focus(); }
+    else if (e.key === 'Tab') { e.preventDefault(); closeMenu(true); }
+  });
+  document.addEventListener('click', async (e) => {
+    const b = menu && e.target.closest('.bd-menu [data-mact]'); if (!b) return;
+    const { id } = menu, act = b.dataset.mact, c = cards.find((t) => t.id === id);
+    if (!c) { closeMenu(); return; }
+    if (act === 'del' && !menu.armed) { menu.armed = true; b.textContent = 'Click again to confirm'; b.focus(); return; } // two clicks, like the dialog
+    closeMenu(act !== 'edit' && act !== 'del');
+    if (act === 'edit') openEdit(id);
+    else if (act === 'undate') patch(id, { due: null });
+    else if (act.startsWith('move:')) { const to = act.slice(5), list = inCol(to); focusAfter = id; patch(id, { column: to, rank: list.length ? list[list.length - 1].rank + 1 : 1 }); }
+    else if (act === 'del') { try { await removeCard(id); msg = ''; } catch (err) { msg = err.message; } draw(); }
   });
 
   // ---- Dragging (pointer events): cards between and within columns, and onto calendar days ----

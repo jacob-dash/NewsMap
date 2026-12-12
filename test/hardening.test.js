@@ -193,6 +193,28 @@ test('/api/health answers only { ok } to the internet and the details to this PC
   } finally { server.close(); }
 });
 
+test('/healthz answers { ok, problems, build }, public problems in fixed wording', async () => {
+  const app = express();
+  let problems = [];
+  healthRoute(app, () => ({ problems, details: {} }));
+  const server = app.listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r));
+  const port = server.address().port;
+  try {
+    const up = await call(port, '/healthz', TUNNEL);
+    assert.equal(up.status, 200); assert.equal(up.headers['cache-control'], 'no-store');
+    const body = JSON.parse(up.body);
+    assert.deepEqual(Object.keys(body), ['ok', 'problems', 'build']);
+    assert.equal(body.ok, true); assert.deepEqual(body.problems, []);
+    assert.deepEqual(Object.keys(body.build).sort(), ['built_at', 'commit', 'dirty', 'source']);
+    assert.ok(['env', 'git', 'none'].includes(body.build.source));
+    problems = ['triage fallback: upstream said 401 key=abc'];
+    const down = await call(port, '/healthz', TUNNEL);
+    assert.equal(down.status, 503);
+    assert.deepEqual(JSON.parse(down.body).problems, ['triage is in fallback mode']);
+    assert.deepEqual(JSON.parse((await call(port, '/healthz', LOCAL_HOST)).body).problems, problems);
+  } finally { server.close(); }
+});
+
 test('public traffic status carries no upstream errors, credits or account details', () => {
   const s = { enabled: true, air: { enabled: true, count: 5, source: 'OpenSky', lastOk: 't', lastError: null, credits: 3999, auth: true, turning: 2 }, mil: { enabled: true, count: 1, source: 'adsb.lol', lastOk: 't', lastError: 'adsb.lol HTTP 429' }, sea: { enabled: false, count: 0, source: 'aisstream.io', lastOk: null, lastError: null, msgs: 9 } };
   const p = publicTrafficStatus(s);

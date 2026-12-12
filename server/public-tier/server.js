@@ -28,10 +28,12 @@ import { startCache, getBuf, setBuf, countMinute, cacheStatus } from './cache.js
 import { clients, broadcast, openStream, pingAll, listWire } from '../stream.js';
 import { createEdge, scopeKey } from '../edge.js';
 import { LAYERS, MAX_CACHED, layerPath } from './layers.js';
+import { buildInfo } from '../sphere-kit.js';
 
 const gzip = promisify(zlib.gzip);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.join(here, '..', '..'); // /healthz names the build (SPHERE_BUILD in the image, else git here)
 const PUBLIC_DIR = process.env.PUBLIC_DIR || path.join(here, '..', '..', 'public');
 const env = process.env;
 const PORT = Number(env.PORT) || 3001, BIND = env.BIND || '127.0.0.1';
@@ -327,7 +329,7 @@ async function handle(req, res) {
 
   if (p === '/healthz' || p === '/api/health') {
     const list = await problems();
-    return sendJson(res, list.length ? 503 : 200, p === '/healthz' ? { ok: !list.length, problems: list } : { ok: !list.length }, 'no-store');
+    return sendJson(res, list.length ? 503 : 200, p === '/healthz' ? { ok: !list.length, problems: list, build: buildInfo(REPO) } : { ok: !list.length }, 'no-store');
   }
   if (p === '/api/me') return sendJson(res, 200, { authed: false, local: false, user: null, sphere: /\.spherein\.space$/.test(String(req.headers.host || '').toLowerCase()) }, 'no-store');
   if (p === '/api/events') {

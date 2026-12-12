@@ -17,10 +17,14 @@ ENV NODE_ENV=production NEWSMAP_ROLE=newsmap-public PORT=3001 BIND=127.0.0.1 PRO
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
-COPY server/config.js server/edge.js server/stream.js server/seen.js ./server/
+COPY server/config.js server/edge.js server/stream.js server/seen.js server/sphere-kit.js ./server/
 COPY server/pg ./server/pg
 COPY server/public-tier ./server/public-tier
 COPY public ./public
 USER node
 EXPOSE 8080 8081
 CMD ["node", "--max-old-space-size=192", "server/public-tier/server.js"]
+# Build identity for /healthz (scripts/build.sh in sphere-server/k8s passes it). It changes with every build, so it
+# comes last and busts no cached layer.
+ARG SPHERE_BUILD
+ENV SPHERE_BUILD=$SPHERE_BUILD

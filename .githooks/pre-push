@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refuse a push whose tree does not lint or pass the unit tests. Chained from the global privacy-guard pre-push
+# hook through `git config privacy-guard.localhooks .githooks`. pre-commit runs the same checks, but not on merges,
+# rebases or commits made with --no-verify. SPHERE_CHECKS=off skips it.
+if [ "${SPHERE_CHECKS:-on}" = "off" ]; then
+  echo "pre-push: checks skipped (SPHERE_CHECKS=off)"
+  exit 0
+fi
+cd "$(git rev-parse --show-toplevel)" || exit 1
+npm run --silent lint || { echo "pre-push: lint failed"; exit 1; }
+npm test --silent >/dev/null 2>&1 || { echo "pre-push: tests failed (run npm test)"; exit 1; }
+echo "pre-push: lint and tests passed"

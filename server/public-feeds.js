@@ -4,12 +4,15 @@
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { isAuthed } from './auth.js';
 import { clientIp, clientKey, isLocalRequest, rateLimit } from './security.js';
 import { listWire } from './stream.js';
-import { health } from './sphere-kit.js';
+import { health, buildInfo } from './sphere-kit.js';
 
 const gzip = promisify(zlib.gzip);
+// The repository root: /healthz names the build running from it (sphere-kit buildInfo; git runs once, then cached).
+const REPO = fileURLToPath(new URL('..', import.meta.url));
 
 // Liveness for an uptime probe: 200 while sources are being polled and triage is keeping up, 503 otherwise. The gateway
 // lets this path through unchallenged, so the public answer is only { ok }; the details (problems, queue, triage
@@ -29,7 +32,7 @@ export function healthRoute(app, check) {
     const { problems } = check();
     const full = isLocalRequest(req) || isAuthed(req);
     const shown = full ? problems : publicProblems(problems);
-    res.set('Cache-Control', 'no-store').status(problems.length ? 503 : 200).json(health(!problems.length, { problems: shown }));
+    res.set('Cache-Control', 'no-store').status(problems.length ? 503 : 200).json(health(!problems.length, { problems: shown, build: buildInfo(REPO) }));
   });
 }
 const PUBLIC_PROBLEMS = new Set(['no source polled in 15 min', 'triage has not run in 30 min', 'database unreachable']);

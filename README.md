@@ -127,10 +127,12 @@ Create a client at [anilist.co/settings/developer](https://anilist.co/settings/d
 
 When you're signed in, the anime bar has two buttons next to **Notes**. Each opens a pop-up like the Notes one:
 
-- **Board:** Backlog, To Do, In Progress and Done columns. Drag a card between or within columns. Ctrl+arrow keys move the focused card. Click a card to edit it, move it, set a due date or delete it. Right-click a card (or press Shift+F10 on it) for a short menu: Edit, Move to another column, Remove due date and Delete. The + at the top adds a card.
+- **Board:** Backlog, To Do, In Progress and Done columns. Drag a card between or within columns. Ctrl+arrow keys move the focused card. Click a card to edit it, move it, set a due date or delete it. Right-click a card (or press Shift+F10 on it) for a short menu: Edit, Send to Claude, Move to another column, Remove due date and Delete. The + at the top adds a card.
 - **Calendar:** a month view of the cards that have a due date. To set or change a date, drag a card onto a day. Drag it onto the "No due date" tray to clear the date. Double-click a day to add a card due that day.
 
 The board keeps its own cards, encrypted in a separate record (`board.json`, sealed with the notes key). They are not notes. To put a note on the board, use the board button in the note's toolbar; press it again to take it off. The card starts in Backlog with a copy of the note's title and text. After that the card and the note are edited separately, and taking the card off the board leaves the note alone. A small note icon marks such cards, and the notes list marks the notes that are on the board.
+
+**Send to Claude** hands the card to Nova, who starts a T3 Code thread with its title and text and tells you when it finishes. NewsMap never calls Claude for this itself. The thread runs on Opus 5.5 unless the card's text (or the note it was copied from) says otherwise: a line such as `model: sonnet 5.5`, or a phrase such as "use Fable". A line such as `project: Flights` picks the T3 Code project (otherwise "No project"). Those lines are left out of the message. The menu item shows the model, and it takes two clicks.
 
 The first time the board starts, it takes over any notes that the old note-based board had moved out of Backlog or given a due date. Those notes keep their text.
 

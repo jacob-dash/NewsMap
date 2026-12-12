@@ -8,6 +8,8 @@ import { getFigures, refreshFigures, setFigureUser, figuresStatus } from '../fig
 import { listNotes, createNote, updateNote, deleteNote } from '../notes.js';
 import { board, addTask, updateTask, completeTask, deleteTask } from '../board.js';
 import { getNetguard } from '../netguard.js';
+import { claudeTarget, sendToClaude } from '../board-claude.js';
+import { config } from '../config.js';
 
 export function extraRoutes(app) {
   // The brief summarises public events, so reading it is public. Writing one spends tokens: signed-in only.
@@ -41,9 +43,23 @@ export function extraRoutes(app) {
   // The work board (board.js): its own cards. Reading, adding and completing also take Nova's notes key (README "Work
   // board"); editing, moving and deleting a card need the user's session, like editing a note. Never open to visitors.
   const boardErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : e.status === 503 ? 503 : 500).json({ error: e.status ? e.message : 'The board could not be read or saved' });
-  app.get('/api/board', signedInOrNova, (_req, res) => { try { res.json(board()); } catch (e) { boardErr(res, e); } });
-  app.post('/api/board/tasks', signedInOrNova, writes, (req, res) => { addTask(req.body).then((t) => res.status(201).json(t)).catch((e) => boardErr(res, e)); });
+  // Each card carries what "Send to Claude" would use (board-claude.js), so its menu can name the model before the click.
+  const withClaude = (t) => ({ ...t, claude: claudeTarget(t) });
+  app.get('/api/board', signedInOrNova, (_req, res) => { try { const b = board(); res.json({ ...b, tasks: b.tasks.map(withClaude) }); } catch (e) { boardErr(res, e); } });
+  app.post('/api/board/tasks', signedInOrNova, writes, (req, res) => { addTask(req.body).then((t) => res.status(201).json(withClaude(t))).catch((e) => boardErr(res, e)); });
   app.post('/api/board/tasks/:id/complete', signedInOrNova, writes, (req, res) => { completeTask(String(req.params.id)).then((t) => res.json(t)).catch((e) => boardErr(res, e)); });
-  app.put('/api/board/tasks/:id', requirePrivate, writes, (req, res) => { updateTask(String(req.params.id), req.body).then((t) => res.json(t)).catch((e) => boardErr(res, e)); });
+  app.put('/api/board/tasks/:id', requirePrivate, writes, (req, res) => { updateTask(String(req.params.id), req.body).then((t) => res.json(withClaude(t))).catch((e) => boardErr(res, e)); });
   app.delete('/api/board/tasks/:id', requirePrivate, writes, (req, res) => { deleteTask(String(req.params.id)).then(() => res.status(204).end()).catch((e) => boardErr(res, e)); });
+  // Send to Claude: the card goes to Nova, who starts a T3 Code thread with it. The user's session only (never Nova's key),
+  // and only with `confirmed: true`, which the menu sends after its second click, so no stray call starts a thread.
+  const sends = rateLimit('board-claude', 20, 10 * 60_000);
+  app.post('/api/board/tasks/:id/claude', requirePrivate, sends, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!config.nova.dir) return res.status(503).json({ error: 'Nova is not configured.' });
+    if (req.body?.confirmed !== true) return res.status(428).json({ error: 'Confirm the send first.' });
+    let card;
+    try { card = board().tasks.find((t) => t.id === String(req.params.id)); } catch (e) { return boardErr(res, e); }
+    if (!card) return res.status(404).json({ error: 'That card no longer exists' });
+    sendToClaude(card).then((r) => res.json(r)).catch((e) => res.status(e.status || 502).json({ error: e.message }));
+  });
 }

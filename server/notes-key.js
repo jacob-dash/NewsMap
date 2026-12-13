@@ -2,7 +2,8 @@
 // signing her own session from NewsMap's .env, which made her a second way into the whole account. Now NewsMap gives
 // her a key that does only this:
 //   - GET /api/notes and POST /api/notes (list and add), and the work board's GET /api/board, POST /api/board/tasks
-//     (add a card) and POST /api/board/tasks/<id>/complete (move it to Done). Not edit, not delete, no other route.
+//     (add a card), POST /api/board/tasks/<id>/complete (move it to Done) and POST /api/board/tasks/<id>/edit (move
+//     it to another column, or change its title, details or due date). Not the full edit, not delete, no other route.
 //   - Only from this PC: the socket and every forwarding header are loopback, the Host is localhost and no tunnel
 //     header is present (security.js isLocalRequest), so the key is worthless through the Cloudflare tunnel or the LAN.
 //   - Sent as "Authorization: Bearer <key>". The key lives in data/notes-api.key (made at startup, readable by this

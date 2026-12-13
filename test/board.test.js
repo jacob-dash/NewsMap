@@ -103,6 +103,11 @@ test('work board', async () => {
     assert.equal((await send('DELETE', `/api/board/tasks/${plain.body.id}`, nova)).status, 401, 'the key cannot delete');
     const read = await send('GET', '/api/board', nova);
     assert.deepEqual(read.body.tasks.map((t) => [t.title, t.column]).sort(), [['Call the bank', 'todo'], ['Renew passport', 'done'], ['Taxes', 'inprogress']]);
+    // Nova reads the cards opened here (titles, details, due dates); the sealed record and the keys never leave NewsMap.
+    const passport = read.body.tasks.find((t) => t.title === 'Renew passport');
+    assert.equal(passport.due, '2027-01-10'); assert.equal(typeof passport.body, 'string');
+    const wire = JSON.stringify(read.body);
+    assert.ok(!wire.includes(key) && !/"(iv|tag|data|ciphertext|sealed)"/.test(wire), 'nothing sealed or secret in the answer');
     // The notes routes no longer carry board fields.
     const listed = await send('GET', '/api/notes', nova);
     assert.ok(listed.body.notes.every((n) => !('column' in n) && !('due' in n)));

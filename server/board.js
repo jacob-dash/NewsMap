@@ -112,8 +112,8 @@ export async function updateTask(id, input) {
 }
 export const completeTask = (id) => updateTask(id, { column: 'done' });
 // Nova's edit (POST /api/board/tasks/<id>/edit with her notes key): move a card to another column, or change its title,
-// details (body) or due date. Only those four fields are taken; rank, noteId and anything else are dropped, and nothing
-// here deletes. An edit with none of them is refused, so a stray call shows up as an error instead of a silent save.
+// details (body) or due date. Only those four fields are taken; rank, noteId and anything else are dropped, and an edit
+// never deletes. An edit with none of them is refused, so a stray call shows up as an error instead of a silent save.
 export const NOVA_FIELDS = ['title', 'body', 'due', 'column'];
 export function editTask(id, input) {
   const picked = {};
@@ -121,6 +121,17 @@ export function editTask(id, input) {
   if (!Object.keys(picked).length) return Promise.reject(fail(400, `nothing to change: send one of ${NOVA_FIELDS.join(', ')}`));
   if (typeof picked.title === 'string' && !picked.title.trim()) return Promise.reject(fail(400, 'title cannot be empty'));
   return updateTask(id, picked);
+}
+// Nova's remove (POST /api/board/tasks/<id>/remove with her notes key): deletes one card, and only when the body names
+// that card's current title. A stray call, or one made from a stale read (the card was renamed since), is refused
+// instead of deleting something. Answers with the card that was removed. A note the card came from is kept.
+export async function removeTask(id, input) {
+  const card = load().find((c) => c.id === id);
+  if (!card) throw fail(404, 'That card no longer exists');
+  const plain = (s) => s.replace(/\s+/g, ' ').trim();
+  if (typeof input?.title !== 'string' || plain(input.title) !== plain(card.title)) throw fail(409, "title must be the card's current title; read the board again");
+  await deleteTask(id);
+  return card;
 }
 export async function deleteTask(id) {
   const list = load(), i = list.findIndex((c) => c.id === id);

@@ -8,8 +8,8 @@ import express from 'express';
 
 // The work board has its own cards (server/board.js), separate from the notes. A note goes on the board only when the
 // user puts it there; the first board's fields inside the notes are taken over once and then removed from the notes.
-// Nova adds, completes, moves and edits cards (title, details, due date) with her notes key, from this PC only; she
-// cannot delete one or use the full edit.
+// Nova adds, completes, moves and edits cards (title, details, due date) with her notes key, from this PC only, and
+// removes one only by naming its current title; she cannot use DELETE or the full edit.
 test('work board', async () => {
   const oldCwd = process.cwd();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'newsmap-board-'));
@@ -65,7 +65,7 @@ test('work board', async () => {
     assert.ok(!b.board().tasks.some((t) => t.noteId === 'n1'));
     assert.equal(notes.listNotes().length, 3, 'the notes are all still there');
 
-    // ---- Over HTTP: Nova's key reads, adds and completes; it cannot edit or delete; visitors and the tunnel get nothing ----
+    // ---- Over HTTP: Nova's key reads, adds and completes; visitors and the tunnel get nothing ----
     ensureNotesKey();
     const key = (await fs.readFile(config.notesKey.file, 'utf8')).trim();
     const app = express();
@@ -130,7 +130,25 @@ test('work board', async () => {
     assert.equal(b.board().tasks.find((t) => t.id === plain.body.id).title, 'Call the bank (Monday)', 'and opens again');
     await edit(plain.body.id, { title: 'Call the bank', body: '', column: 'todo' });
     assert.equal((await send('PUT', `/api/board/tasks/${plain.body.id}`, nova, { column: 'done' })).status, 401, 'the key cannot use the full edit');
-    assert.equal((await send('DELETE', `/api/board/tasks/${plain.body.id}`, nova)).status, 401, 'the key cannot delete');
+    assert.equal((await send('DELETE', `/api/board/tasks/${plain.body.id}`, nova)).status, 401, 'the key cannot use DELETE');
+    // ---- Nova's remove: one card, and only when the body names its current title ----
+    const remove = (id, body, headers = nova) => send('POST', `/api/board/tasks/${id}/remove`, headers, body);
+    const extra = await send('POST', '/api/board/tasks', nova, { title: 'Old idea', body: 'drop me' });
+    assert.equal((await remove(extra.body.id, {})).status, 409, 'no title, nothing removed');
+    assert.equal((await remove(extra.body.id, { title: 'Call the bank' })).status, 409, "another card's title removes nothing");
+    assert.equal((await remove(extra.body.id, { title: 7 })).status, 409);
+    assert.equal((await remove('nope', { title: 'Old idea' })).status, 404);
+    assert.equal((await remove(extra.body.id, { title: 'Old idea' }, {})).status, 401, 'no key, no remove');
+    refused(await remove(extra.body.id, { title: 'Old idea' }, { ...nova, 'cf-ray': 'x', 'cf-connecting-ip': '203.0.113.9' }));
+    refused(await remove(extra.body.id, { title: 'Old idea' }, { ...nova, Host: 'news.example.test' }));
+    assert.ok(b.board().tasks.some((t) => t.id === extra.body.id), 'still there after every refusal');
+    const removed = await remove(extra.body.id, { title: 'Old idea' });
+    assert.equal(removed.status, 200); assert.deepEqual([removed.body.id, removed.body.title, removed.body.body], [extra.body.id, 'Old idea', 'drop me']);
+    assert.ok(!b.board().tasks.some((t) => t.id === extra.body.id), 'gone from the board');
+    assert.equal((await remove(extra.body.id, { title: 'Old idea' })).status, 404, 'a second remove finds nothing');
+    const fromNote = await b.addTask({ noteId: 'n3' });
+    assert.equal((await remove(fromNote.id, { title: 'Plain' })).status, 200);
+    assert.ok(notes.noteById('n3'), 'removing a card that came from a note keeps the note');
     const read = await send('GET', '/api/board', nova);
     assert.deepEqual(read.body.tasks.map((t) => [t.title, t.column]).sort(), [['Call the bank', 'todo'], ['Renew passport', 'done'], ['Taxes', 'inprogress']]);
     // Nova reads the cards opened here (titles, details, due dates); the sealed record and the keys never leave NewsMap.

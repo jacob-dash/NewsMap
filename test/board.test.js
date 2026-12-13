@@ -8,7 +8,8 @@ import express from 'express';
 
 // The work board has its own cards (server/board.js), separate from the notes. A note goes on the board only when the
 // user puts it there; the first board's fields inside the notes are taken over once and then removed from the notes.
-// Nova adds and completes cards with her notes key, from this PC only.
+// Nova adds, completes, moves and edits cards (title, details, due date) with her notes key, from this PC only; she
+// cannot delete one or use the full edit.
 test('work board', async () => {
   const oldCwd = process.cwd();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'newsmap-board-'));
@@ -99,7 +100,36 @@ test('work board', async () => {
     const done = await send('POST', `/api/board/tasks/${added.body.id}/complete`, nova, {});
     assert.equal(done.status, 200); assert.equal(done.body.column, 'done');
     assert.equal((await send('POST', '/api/board/tasks/nope/complete', nova, {})).status, 404);
-    assert.equal((await send('PUT', `/api/board/tasks/${plain.body.id}`, nova, { column: 'done' })).status, 401, 'the key cannot edit');
+    // ---- Nova's narrow edit: move between columns, change title, details or due date; nothing else ----
+    const edit = (id, body, headers = nova) => send('POST', `/api/board/tasks/${id}/edit`, headers, body);
+    const moved = await edit(plain.body.id, { column: 'In Progress' });
+    assert.equal(moved.status, 200); assert.equal(moved.body.column, 'inprogress'); assert.equal(moved.body.doneAt, null);
+    assert.equal((await edit(plain.body.id, { column: 'Backlog' })).body.column, 'backlog');
+    assert.equal((await edit(plain.body.id, { column: 'to do' })).body.column, 'todo');
+    const toDone = await edit(plain.body.id, { column: 'done' });
+    assert.ok(toDone.body.doneAt, 'moving to Done stamps doneAt');
+    assert.equal((await edit(plain.body.id, { column: 'todo' })).body.doneAt, null, 'and moving out clears it');
+    const rankBefore = (await send('GET', '/api/board', nova)).body.tasks.find((t) => t.id === plain.body.id).rank;
+    const changed = await edit(plain.body.id, { title: 'Call the bank (Monday)', body: 'ask about the fee', due: '2027-02-01', rank: -99, noteId: 'n3', id: 'x', doneAt: 'x' });
+    assert.equal(changed.status, 200);
+    assert.deepEqual([changed.body.id, changed.body.title, changed.body.body, changed.body.due, changed.body.rank, changed.body.noteId], [plain.body.id, 'Call the bank (Monday)', 'ask about the fee', '2027-02-01', rankBefore, null], 'rank, noteId and the rest are ignored');
+    assert.equal((await edit(plain.body.id, { due: '' })).body.due, null, 'an empty due date clears it');
+    assert.equal((await edit(plain.body.id, {})).status, 400, 'an empty edit is refused');
+    assert.equal((await edit(plain.body.id, { rank: 3 })).status, 400, 'rank alone is not something the key may change');
+    assert.equal((await edit(plain.body.id, { title: '   ' })).status, 400, 'a card keeps a title');
+    assert.equal((await edit(plain.body.id, { column: 'someday' })).status, 400);
+    assert.equal((await edit(plain.body.id, { due: '2027-02-30' })).status, 400);
+    assert.equal((await edit(plain.body.id, { title: 7 })).status, 400);
+    assert.equal((await edit('nope', { column: 'done' })).status, 404);
+    assert.equal((await edit(plain.body.id, { column: 'done' }, {})).status, 401, 'no key, no edit');
+    refused(await edit(plain.body.id, { column: 'done' }, { ...nova, 'cf-ray': 'x', 'cf-connecting-ip': '203.0.113.9' }));
+    refused(await edit(plain.body.id, { column: 'done' }, { ...nova, Host: 'news.example.test' }));
+    refused(await edit(plain.body.id, { column: 'done' }, { Authorization: `Bearer ${'0'.repeat(64)}` }));
+    const sealed = JSON.stringify(readDoc('board.json'));
+    assert.ok(!sealed.includes('Call the bank (Monday)') && !sealed.includes('ask about the fee'), 'the edit is saved sealed');
+    assert.equal(b.board().tasks.find((t) => t.id === plain.body.id).title, 'Call the bank (Monday)', 'and opens again');
+    await edit(plain.body.id, { title: 'Call the bank', body: '', column: 'todo' });
+    assert.equal((await send('PUT', `/api/board/tasks/${plain.body.id}`, nova, { column: 'done' })).status, 401, 'the key cannot use the full edit');
     assert.equal((await send('DELETE', `/api/board/tasks/${plain.body.id}`, nova)).status, 401, 'the key cannot delete');
     const read = await send('GET', '/api/board', nova);
     assert.deepEqual(read.body.tasks.map((t) => [t.title, t.column]).sort(), [['Call the bank', 'todo'], ['Renew passport', 'done'], ['Taxes', 'inprogress']]);

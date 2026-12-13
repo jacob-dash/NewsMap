@@ -111,6 +111,17 @@ export async function updateTask(id, input) {
   return card;
 }
 export const completeTask = (id) => updateTask(id, { column: 'done' });
+// Nova's edit (POST /api/board/tasks/<id>/edit with her notes key): move a card to another column, or change its title,
+// details (body) or due date. Only those four fields are taken; rank, noteId and anything else are dropped, and nothing
+// here deletes. An edit with none of them is refused, so a stray call shows up as an error instead of a silent save.
+export const NOVA_FIELDS = ['title', 'body', 'due', 'column'];
+export function editTask(id, input) {
+  const picked = {};
+  for (const k of NOVA_FIELDS) if (input?.[k] !== undefined) picked[k] = input[k];
+  if (!Object.keys(picked).length) return Promise.reject(fail(400, `nothing to change: send one of ${NOVA_FIELDS.join(', ')}`));
+  if (typeof picked.title === 'string' && !picked.title.trim()) return Promise.reject(fail(400, 'title cannot be empty'));
+  return updateTask(id, picked);
+}
 export async function deleteTask(id) {
   const list = load(), i = list.findIndex((c) => c.id === id);
   if (i < 0) throw fail(404, 'That card no longer exists');

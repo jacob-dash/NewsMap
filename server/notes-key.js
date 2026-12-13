@@ -3,7 +3,8 @@
 // her a key that does only this:
 //   - GET /api/notes and POST /api/notes (list and add), and the work board's GET /api/board, POST /api/board/tasks
 //     (add a card), POST /api/board/tasks/<id>/complete (move it to Done) and POST /api/board/tasks/<id>/edit (move
-//     it to another column, or change its title, details or due date). Not the full edit, not delete, no other route.
+//     it to another column, or change its title, details or due date) and POST /api/board/tasks/<id>/remove (delete
+//     that one card, only when the body names its current title). Not the full edit, not DELETE, no other route.
 //   - Only from this PC: the socket and every forwarding header are loopback, the Host is localhost and no tunnel
 //     header is present (security.js isLocalRequest), so the key is worthless through the Cloudflare tunnel or the LAN.
 //   - Sent as "Authorization: Bearer <key>". The key lives in data/notes-api.key (made at startup, readable by this

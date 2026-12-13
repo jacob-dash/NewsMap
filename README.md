@@ -137,7 +137,7 @@ The board keeps its own cards, encrypted in a separate record (`board.json`, sea
 The first time the board starts, it takes over any notes that the old note-based board had moved out of Backlog or given a due date. Those notes keep their text.
 
 <details>
-<summary><b>Adding, moving, editing and completing tasks from another program (Nova)</b></summary>
+<summary><b>Adding, moving, editing, completing and removing tasks from another program (Nova)</b></summary>
 
 These calls take Nova's notes key (`server/notes-key.js`) as `Authorization: Bearer <key>`, or the owner's session. The key works only from this PC. A request through the tunnel, the LAN or the cluster ports is refused. POSTs need a JSON body (`{}` when there is nothing to send).
 
@@ -147,6 +147,7 @@ These calls take Nova's notes key (`server/notes-key.js`) as `Authorization: Bea
 | `POST /api/board/tasks` | `{ "title": "Renew passport", "column": "To Do", "due": "2027-01-10", "body": "optional text" }` or `{ "noteId": "<note id>" }` | `201` and the new card |
 | `POST /api/board/tasks/<id>/complete` | `{}` | the card, now in Done |
 | `POST /api/board/tasks/<id>/edit` | any of `{ "column": "In Progress", "title": "...", "body": "...", "due": "2027-01-10" }` | the changed card |
+| `POST /api/board/tasks/<id>/remove` | `{ "title": "<the card's current title>" }` | the card that was removed |
 
 - `title` is required unless `noteId` is given. `noteId` copies that note onto the board; a note already on it returns its existing card.
 - `column` is optional. It defaults to To Do, or to Backlog for a note. It accepts `backlog`, `todo`, `inprogress` and `done`, or names such as "To Do" and "In progress".
@@ -154,7 +155,8 @@ These calls take Nova's notes key (`server/notes-key.js`) as `Authorization: Bea
 - A card is `{ "id", "title", "body", "column", "due", "rank", "doneAt", "noteId", "createdAt", "updatedAt" }`. `rank` orders the cards within a column, and `noteId` is `null` unless the card came from a note.
 - Errors are `400` for a bad field, `404` for an unknown id and `401` without the key or a session. Each comes with `{ "error": "..." }` explaining it.
 - `/edit` takes only `column`, `title`, `body` and `due` (empty `due` clears it); other fields are ignored, and a body with none of the four is a `400`. Moving a card into Done stamps `doneAt`; moving it out clears it.
-- The key cannot delete cards or change their order. The signed-in page does that with `PUT` and `DELETE /api/board/tasks/<id>`.
+- `/remove` deletes that one card for good and answers with it. The body must carry the card's current `title`; anything else is a `409` and nothing is deleted, so a call made from a stale read cannot remove a card that has since been renamed. A note the card came from is kept.
+- The key cannot change the order of cards or use `DELETE`. The signed-in page does that with `PUT` and `DELETE /api/board/tasks/<id>`.
 
 ```sh
 curl -s http://127.0.0.1:<port>/api/board/tasks -H "Host: localhost:3000" \

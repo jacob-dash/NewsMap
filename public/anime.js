@@ -187,10 +187,9 @@
   function renderAcct() { mineBtn.classList.toggle('hidden', !state.account?.connected); }
   function renderFoot() {
     const s = state.sched, a = state.account;
-    const who = a?.connected && a.user ? `<span class="acct"><a href="${safeUrl(a.user.url)}" target="_blank" rel="noopener" title="Open your AniList profile">${esc(a.user.name)}</a> · <button class="link" id="animeDisconnect">disconnect</button></span>` : a?.configured ? '<span class="acct"><a href="/auth/anilist">connect AniList</a></span>' : '';
-    foot.innerHTML = foot.dataset.note ? `<span class="err">${esc(foot.dataset.note)}</span>${who}` : s ? `<span>${s.items.length} episodes this week · times are local</span><span>schedule from AniList${s.fetchedAt ? `, ${NM.ago(s.fetchedAt)}` : ''}${s.stale ? ' · <span class="warn">stale</span>' : ''}</span>${who}` : who;
-    const d = $('#animeDisconnect'); if (d) d.onclick = async () => { await fetch('/api/anime/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); state.lists = null; state.mine = new Map(); await loadSchedule(); state.lists = []; render(); };
-  }
+    // No account name or disconnect button once connected (the owner's call); the connect link shows only when not connected.
+    const who = !a?.connected && a?.configured ? '<span class="acct"><a href="/auth/anilist">connect AniList</a></span>' : '';
+    foot.innerHTML = foot.dataset.note ? `<span class="err">${esc(foot.dataset.note)}</span>${who}` : s ? `<span>${s.items.length} episodes this week · times are local</span><span>schedule from AniList${s.fetchedAt ? `, ${NM.ago(s.fetchedAt)}` : ''}${s.stale ? ' · <span class="warn">stale</span>' : ''}</span>${who}` : who;  }
 
   // ---- Season: a whole season's lineup, next season first, with one click to put a show straight under Watching (no
   //      confirm step, the owner's call). Shows on the list look like the calendar's rows: status colour, bar, tag. ----

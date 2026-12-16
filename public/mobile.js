@@ -21,7 +21,7 @@
     root.classList.toggle('ios-short-view', isShort);
     if (isShort) { root.style.setProperty('--safe-b', '0px'); root.style.setProperty('--ios-gap', `${gap}px`); }
     else { root.style.removeProperty('--safe-b'); root.style.removeProperty('--ios-gap'); }
-    if (theme) theme.content = isShort ? getComputedStyle(root).getPropertyValue('--surface').trim() || baseTheme : baseTheme;
+    if (theme) theme.content = isShort ? getComputedStyle(root).getPropertyValue('--panel').trim() || baseTheme : baseTheme;
   };
   fit();
   addEventListener('resize', fit);

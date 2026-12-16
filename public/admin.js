@@ -1,6 +1,4 @@
 /* Admin page: pipeline, models, traffic, elections, happenings and sources. Everything comes from login-protected endpoints. */
-// Esc goes back to the map, as it does from the calendar and the console.
-// Native dialog handles Escape and focus trapping; Escape outside a dialog stays on this page.
 (() => {
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

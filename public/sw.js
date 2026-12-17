@@ -1,7 +1,7 @@
 /* Service worker: makes the app installable and lets the shell open offline. Network first, so a deploy is picked up
    on the next load; the cache is only a fallback. API, auth and streams are never cached. */
-const CACHE = 'news-shell-v67';
-const SHELL = ['/map/world-dark.jpg', '/', '/sphere-ui.css', '/style.css', '/vendor/leaflet/leaflet.css', '/vendor/leaflet/leaflet.js', '/filter.js', '/app.js', '/traffic.js', '/elections.js', '/happenings.js', '/context.js', '/vaultadd.js', '/clipboard.js', '/mobile.js', '/tv.js', '/tv-app.js', '/anime.js', '/statusview.js', '/notes.js', '/board.js', '/schedule.js', '/firewall.js', '/desktop.js', '/boot.js', '/mfc.png', '/favicon.svg', '/manifest.webmanifest'];
+const CACHE = 'news-shell-v68';
+const SHELL = ['/map/world-dark.jpg', '/', '/sphere-ui.css', '/style.css', '/vendor/leaflet/leaflet.css', '/pass.js', '/vendor/leaflet/leaflet.js', '/filter.js', '/app.js', '/traffic.js', '/elections.js', '/happenings.js', '/context.js', '/vaultadd.js', '/clipboard.js', '/mobile.js', '/tv.js', '/tv-app.js', '/anime.js', '/statusview.js', '/notes.js', '/board.js', '/schedule.js', '/firewall.js', '/desktop.js', '/boot.js', '/mfc.png', '/favicon.svg', '/manifest.webmanifest'];
 
 const SHELL_PATHS = new Set(SHELL);
 

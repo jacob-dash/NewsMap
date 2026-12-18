@@ -220,13 +220,19 @@ async function loadSeen() {
 // connection for as long as it runs. A second one waits at boot. If the lock's connection drops, the lock is taken
 // again on a new one; if someone else has it by then, this process ends (sphere-run starts it again, and it waits).
 export const PIPELINE_LOCK = 0x4e45575302;
+const LOCK_PING_MS = 5 * 60_000;
 let leader = null;
 async function lockOnce() {
   const c = newClient();
   await c.connect();
   const got = (await c.query('SELECT pg_try_advisory_lock($1) AS ok', [PIPELINE_LOCK])).rows[0].ok;
   if (!got) { await c.end().catch(() => {}); return null; }
+  // On Windows the connection runs through hostlink's HAProxy, which closes a connection idle for an hour (TCP keepalives
+  // do not count). This one is otherwise silent, so it was dropped and re-taken every hour: a query every 5 minutes keeps it.
+  const ping = setInterval(() => { c.query('SELECT 1').catch(() => {}); }, LOCK_PING_MS);
+  ping.unref?.();
   c.on('end', () => {
+    clearInterval(ping);
     if (leader !== c) return;
     leader = null;
     console.warn('[pg] the pipeline lock connection closed; taking the lock again');

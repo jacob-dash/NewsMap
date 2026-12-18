@@ -36,9 +36,16 @@ function feed(name, every, fetcher, { delay = 0, after } = {}) {
   const run = async () => {
     try {
       const value = await fetcher();
+      if (st.lastError) log(`${name} works again`);
       set(value); st.lastOk = new Date().toISOString(); st.lastError = null;
       writeDocSoon(doc, { at: st.lastOk, data: value });
-    } catch (e) { st.lastError = String(e?.message || e).slice(0, 160); log(`${name} failed: ${st.lastError}`); }
+    } catch (e) {
+      // "fetch failed" alone says nothing: add the cause (a connect timeout, a refused or reset connection).
+      const msg = `${e?.message || e}${e?.cause?.code ? ` (${e.cause.code})` : ''}`.slice(0, 160);
+      // Logged when the error starts or changes, not on every retry of an upstream that stays down.
+      if (msg !== st.lastError) log(`${name} failed: ${msg}`);
+      st.lastError = msg;
+    }
   };
   // A due check once a minute rather than one long timer: Node cannot hold a timer longer than about 24 days (it
   // fires at once instead), and a failed read is tried again after ten minutes, not after the whole period.
@@ -110,7 +117,14 @@ let gnssNext = 0;
 async function fetchGnss() {
   if (!gnssByRegion.size) for (const g of data.gnss) gnssByRegion.set(g.id, g); // carried over from before a restart
   const [id, name, lat, lon] = GNSS_REGIONS[gnssNext++ % GNSS_REGIONS.length];
-  const d = await get(`https://api.adsb.lol/v2/lat/${lat}/lon/${lon}/dist/250`, { timeout: 20_000 });
+  // adsb.lol answers from several addresses and one of them sometimes does not accept connections (a 10 s connect
+  // timeout, "fetch failed"): one more try a few seconds later usually lands on a working one.
+  const url = `https://api.adsb.lol/v2/lat/${lat}/lon/${lon}/dist/250`;
+  const d = await get(url, { timeout: 20_000 }).catch(async (e) => {
+    if (e?.name === 'TimeoutError' || /^HTTP /.test(e?.message || '')) throw e;
+    await new Promise((r) => setTimeout(r, 3000));
+    return get(url, { timeout: 20_000 });
+  });
   let total = 0, bad = 0, bLat = 0, bLon = 0;
   for (const a of d.ac || []) {
     if (!['adsb_icao', 'mlat'].includes(a.type) || ![1, 2].includes(a.version) || typeof a.alt_baro !== 'number' || !(a.seen_pos <= 60)) continue;

@@ -48,6 +48,7 @@ export function getPool() {
     statement_timeout: 60_000,
     application_name: process.env.NEWSMAP_ROLE || 'newsmap',
     keepAlive: true,
+    keepAliveInitialDelayMillis: 30_000,
   });
   // An idle client whose connection drops (database restart) emits here; without a handler that would crash node.
   pool.on('error', (e) => console.warn(`[pg] idle connection lost: ${e.code || e.message}`));
@@ -56,9 +57,11 @@ export function getPool() {
 
 export async function closePool() { if (pool) { const p = pool; pool = null; await p.end().catch(() => {}); } }
 
-// A dedicated client outside the pool (LISTEN, the leader lock).
-export function newClient() {
-  const c = new pg.Client({ connectionString: databaseUrl(), application_name: `${process.env.NEWSMAP_ROLE || 'newsmap'}-session`, keepAlive: true, connectionTimeoutMillis: 10_000 });
+// A dedicated client outside the pool (LISTEN, the writer lock: leader.js names its connection itself).
+// TCP keepalives start after 30 s idle (the default with no initial delay is the OS's two hours), so a dead peer is
+// noticed in minutes; through hostlink's HAProxy they only reach the proxy, which is why leader.js also pings.
+export function newClient(applicationName = `${process.env.NEWSMAP_ROLE || 'newsmap'}-session`) {
+  const c = new pg.Client({ connectionString: databaseUrl(), application_name: applicationName, keepAlive: true, keepAliveInitialDelayMillis: 30_000, connectionTimeoutMillis: 10_000 });
   c.on('error', (e) => console.warn(`[pg] session connection lost: ${e.code || e.message}`));
   return c;
 }

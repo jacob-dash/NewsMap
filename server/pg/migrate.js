@@ -17,6 +17,10 @@ export function migrationFiles(dir = DIR) {
 export async function migrate(pool, { log = console.log } = {}) {
   const c = await pool.connect();
   try {
+    // The role's lock_timeout (5 s, platform/pg-role-settings.sql) would end the wait for another copy that is
+    // migrating, and the pool's statement_timeout a long migration: both are raised for this session and reset below,
+    // before the connection goes back to the pool.
+    await c.query("SET lock_timeout = '120s'; SET statement_timeout = 0");
     await c.query('SELECT pg_advisory_lock($1)', [MIGRATE_LOCK]);
     await c.query('CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
     const done = new Set((await c.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version));
@@ -35,6 +39,9 @@ export async function migrate(pool, { log = console.log } = {}) {
     return applied;
   } finally {
     await c.query('SELECT pg_advisory_unlock($1)', [MIGRATE_LOCK]).catch(() => {});
-    c.release();
+    // RESET goes back to the session's start value (the pool's 60 s, the role's lock_timeout). A connection where it
+    // fails is dropped rather than returned to the pool with no timeouts.
+    const reset = await c.query('RESET lock_timeout; RESET statement_timeout').then(() => null, (e) => e);
+    c.release(reset || undefined);
   }
 }

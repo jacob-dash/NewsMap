@@ -29,13 +29,14 @@ export function healthRoute(app, check) {
   // from the same check. Open like /api/health; the public answer names only the problems with fixed wording (a
   // triage fallback reason can carry an upstream error message), this PC and signed-in users get them as they are.
   app.get('/healthz', (req, res) => {
-    const { problems } = check();
+    const { problems, details } = check();
     const full = isLocalRequest(req) || isAuthed(req);
     const shown = full ? problems : publicProblems(problems);
-    res.set('Cache-Control', 'no-store').status(problems.length ? 503 : 200).json(health(!problems.length, { problems: shown, build: buildInfo(REPO) }));
+    // The writer lock's state (leader.js) is for this PC and signed-in users only: it names a database session.
+    res.set('Cache-Control', 'no-store').status(problems.length ? 503 : 200).json(health(!problems.length, { problems: shown, ...(full && details?.writer ? { writer: details.writer } : {}), build: buildInfo(REPO) }));
   });
 }
-const PUBLIC_PROBLEMS = new Set(['no source polled in 15 min', 'triage has not run in 30 min', 'database unreachable']);
+const PUBLIC_PROBLEMS = new Set(['no source polled in 15 min', 'triage has not run in 30 min', 'database unreachable', 'writer lock lost']);
 export const publicProblems = (problems) => [...new Set(problems.map((p) => (PUBLIC_PROBLEMS.has(p) ? p : 'triage is in fallback mode')))];
 
 // The live list is the biggest public answer (thousands of events). Each event travels trimmed to what the map and

@@ -8,6 +8,7 @@
 // and the server answers nothing until it is back.
 import { getPool, newClient, pgJson, pgJsonText, pgText, safeUrl, databaseUrl } from './conn.js';
 import { migrate } from './migrate.js';
+import { acquire, watchLock, lockState, describeHolder } from './leader.js';
 
 const MEMORY = process.env.NEWSMAP_STORE === 'memory';
 export const dbState = { backend: MEMORY ? 'memory' : 'postgres', ok: false, error: null, since: Date.now(), writes: 0, failures: 0, lastWriteMs: 0, lastWriteAt: null, preload: null };
@@ -120,6 +121,7 @@ export function write(ops) {
   const p = chain.then(async () => {
     const t0 = performance.now();
     try {
+      if (!isWriter()) throw Object.assign(new Error('this pipeline does not hold the writer lock right now'), { code: 'NOT_WRITER' });
       if (MEMORY) applyMemory(ops); else await applyPostgres(ops);
       dbState.writes++; dbState.ok = true; dbState.error = null;
       dbState.lastWriteMs = Math.round(performance.now() - t0); dbState.lastWriteAt = new Date().toISOString();
@@ -153,6 +155,13 @@ function kvFlushSoon(ms = 250) {
     });
   }, ms);
   kvTimer.unref?.();
+}
+// Writes every kv row still waiting and resolves when the database has them (the last step of a shutdown).
+export async function kvFlushNow() {
+  if (kvTimer) { clearTimeout(kvTimer); kvTimer = null; }
+  const batch = [...kvDirty]; kvDirty.clear();
+  if (batch.length) await write(batch.map(([key, value]) => ({ t: 'kv', key, value })));
+  await settled();
 }
 export const kvGet = (key, fallback = null) => (kv.has(key) ? kv.get(key) : fallback);
 export function kvSet(key, value) { kv.set(key, value); kvDirty.set(key, value); kvFlushSoon(); }
@@ -216,43 +225,39 @@ async function loadSeen() {
 }
 
 // ---- the single writer ----
-// Only one pipeline may write (ingest, triage, saves, the public feed): it holds this session advisory lock on its own
-// connection for as long as it runs. A second one waits at boot. If the lock's connection drops, the lock is taken
-// again on a new one; if someone else has it by then, this process ends (sphere-run starts it again, and it waits).
-export const PIPELINE_LOCK = 0x4e45575302;
-const LOCK_PING_MS = 5 * 60_000;
-let leader = null;
-async function lockOnce() {
-  const c = newClient();
-  await c.connect();
-  const got = (await c.query('SELECT pg_try_advisory_lock($1) AS ok', [PIPELINE_LOCK])).rows[0].ok;
-  if (!got) { await c.end().catch(() => {}); return null; }
-  // On Windows the connection runs through hostlink's HAProxy, which closes a connection idle for an hour (TCP keepalives
-  // do not count). This one is otherwise silent, so it was dropped and re-taken every hour: a query every 5 minutes keeps it.
-  const ping = setInterval(() => { c.query('SELECT 1').catch(() => {}); }, LOCK_PING_MS);
-  ping.unref?.();
-  c.on('end', () => {
-    clearInterval(ping);
-    if (leader !== c) return;
-    leader = null;
-    console.warn('[pg] the pipeline lock connection closed; taking the lock again');
-    (async () => {
-      for (let i = 0; i < 60; i++) {
-        try { const again = await lockOnce(); if (again) { leader = again; console.log('[pg] pipeline lock held again'); return; } console.error('[pg] another pipeline took the lock: exiting'); process.exit(1); }
-        catch { await new Promise((r) => setTimeout(r, 5_000)); }
-      }
-      console.error('[pg] could not take the pipeline lock again within 5 minutes: exiting'); process.exit(1);
-    })();
+// Only one pipeline may write (ingest, triage, saves, the public feed): it holds a session advisory lock on its own
+// connection for as long as it runs (leader.js). A second one waits at boot. If the lock's connection drops, writes stop
+// (write() refuses with NOT_WRITER, and every caller keeps its changes for the next try) and the lock is taken again,
+// for as long as that takes; a stale session of our own that still holds it is ended. Only when a live pipeline that is
+// not this one has it does this process end (its in-memory state is no longer the truth; sphere-run starts it again,
+// and it waits).
+export { PIPELINE_LOCK } from './leader.js';
+let leader = null, lockUsed = false;
+dbState.lock = lockState;
+export const isWriter = () => !lockUsed || Boolean(leader);
+
+const connectLock = async (name) => { const c = newClient(name); await c.connect(); return c; };
+function holdLock(c, { connect, log, exit, ...opts }) {
+  leader = c;
+  dbState.leader = true;
+  watchLock(c, {
+    log, ...opts,
+    onLost: (why) => {
+      if (leader !== c) return;
+      leader = null; dbState.leader = false;
+      log(`[pg] the writer lock connection was lost (${why}); writes wait until it is held again`);
+      acquire({
+        connect, log, state: 'reacquiring', ...opts,
+        onLiveHolder: (h) => { log(`[pg] another pipeline holds the writer lock now, ${describeHolder(h)}: this one steps down and exits`); exit(1); return true; },
+      }).then((again) => { if (again) holdLock(again, { connect, log, exit, ...opts }); });
+    },
   });
-  return c;
 }
-async function acquireLeader(log) {
-  let lastLog = 0;
-  for (;;) {
-    try { leader = await lockOnce(); if (leader) { dbState.leader = true; return; } } catch (e) { dbState.error = e.code || e.message; }
-    if (Date.now() - lastLog > 60_000) { log('[pg] another pipeline holds the writer lock; waiting'); lastLog = Date.now(); }
-    await new Promise((r) => setTimeout(r, 10_000));
-  }
+// Exported for the tests (connect/exit stand-ins); boot() calls it with the real ones.
+export async function startWriterLock({ connect = connectLock, log = console.log, exit = (code) => process.exit(code), ...opts } = {}) {
+  lockUsed = true;
+  const c = await acquire({ connect, log, state: 'waiting', ...opts });
+  holdLock(c, { connect, log, exit, ...opts });
 }
 
 let booted = null;
@@ -271,7 +276,7 @@ export function boot({ preload = true, legacy = true, kv: loadKv = true, log = c
       }
       return;
     }
-    if (preload) await acquireLeader(log);
+    if (preload) await startWriterLock({ log });
     if (legacy) {
       const { importLegacy } = await import('./legacy.js');
       await importLegacy({ log });

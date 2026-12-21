@@ -12,7 +12,8 @@
 //   every write, and the map layers whose data still lives in the Windows pipeline's memory (traffic, context,
 //   happenings, elections), the last with a short shared cache so a crowd costs Windows one fetch per answer.
 //
-// Probes: PROBE_PORT (:8081) answers /livez (process up) and /readyz (database reachable and the feed loaded).
+// Probes: PROBE_PORT (:8081) answers /livez (process up) and /readyz (the feed is in memory; the database is reported,
+// never required: see probes.js).
 import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
@@ -28,6 +29,7 @@ import { startCache, getBuf, setBuf, countMinute, cacheStatus } from './cache.js
 import { clients, broadcast, openStream, pingAll, listWire } from '../stream.js';
 import { createEdge, scopeKey } from '../edge.js';
 import { LAYERS, MAX_CACHED, layerPath } from './layers.js';
+import { createReadiness } from './probes.js';
 import { buildInfo } from '../sphere-kit.js';
 
 const gzip = promisify(zlib.gzip);
@@ -176,6 +178,7 @@ async function publicStatus() {
 
 // ---- the live map ----
 const feed = new WireFeed({ log });
+const readiness = createReadiness({ feed, dbState, ping: pingDb });
 // /api/events: two lists (the last day, everything live), rebuilt at most every LIST_MS and only when the feed changed.
 const LIST_MS = 2_000;
 const lists = new Map(); // hours -> { version, at, prepared }
@@ -405,7 +408,7 @@ server.headersTimeout = 15_000; server.requestTimeout = 30_000; server.keepAlive
 // Probes, on their own port: never through Anubis, never rate limited.
 const probes = http.createServer(async (req, res) => {
   if (req.url === '/livez') return sendJson(res, 200, { ok: true });
-  if (req.url === '/readyz') { const ok = (await pingDb()) && feed.loaded; return sendJson(res, ok ? 200 : 503, { ok }); }
+  if (req.url === '/readyz') { const r = readiness(); return sendJson(res, r.status, r.body); }
   // The Anubis sidecar's liveness (it listens on loopback only): can its port be opened?
   if (req.url === '/anubisz') {
     const t = new URL(env.EDGE_TARGET || 'http://127.0.0.1:8923');

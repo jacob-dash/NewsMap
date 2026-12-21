@@ -22,8 +22,8 @@ import { relatedHeadline } from './triage.js'; // circular, used only at run tim
 const ENABLED = !/^(0|false|off|no)$/i.test(process.env.GEO_CHECK || '');
 const MAX_PER_DAY = Number(process.env.GEO_CHECK_MAX_PER_DAY) || 600;
 const MIN_SCORE = Number(process.env.GEO_CHECK_MIN_SCORE) || 75;
-const BATCH = 40, BATCHES_PER_TICK = 3, TICK_MS = 90_000;
-const MIN_BATCH = 12, MAX_WAIT_MS = 30 * 60_000;
+const BATCH = config.sphere.enabled ? 3 : 40, BATCHES_PER_TICK = config.sphere.enabled ? 1 : 3, TICK_MS = 90_000;
+const MIN_BATCH = config.sphere.enabled ? 3 : 12, MAX_WAIT_MS = 30 * 60_000;
 const SETTLE_MS = 60_000;       // let the gazetteer and geocoder go first
 const WINDOW_H = 48;            // events older than this are left alone (a day over budget is not made up later)
 
@@ -62,11 +62,11 @@ export const geoCheckOn = () => ENABLED;
 const wordsToo = (e) => onClaude(e.deskModel) && (e.score || 0) >= MIN_SCORE;
 export const geoCheckWillReview = (e) => ENABLED && (!onClaude(e.deskModel) || (e.score || 0) >= MIN_SCORE);
 
-export function geoCheckStatus() { return { enabled: ENABLED, model: config.claude.smartModel, route: route('smart')?.model || null, minScore: MIN_SCORE, ...stats, sentToday }; }
+export function geoCheckStatus() { return { enabled: ENABLED, model: route('smart')?.model || config.claude.smartModel, route: route('smart')?.model || null, minScore: MIN_SCORE, ...stats, sentToday }; }
 
 export function startGeoCheck() {
   if (!ENABLED) { console.log('[geocheck] off (GEO_CHECK=false)'); return; }
-  console.log(`[geocheck] on: ${config.claude.smartModel} reviews gateway pins and Claude's top stories (score >= ${MIN_SCORE}) while the review budget lasts (up to ${MAX_PER_DAY}/day)`);
+  console.log(`[geocheck] on: ${route('smart')?.model || config.claude.smartModel} reviews pins (up to ${MAX_PER_DAY}/day)`);
   // data/geo-recheck.json: [event ids] to review again (after a prompt change), read once and renamed.
   const file = path.join(DATA_DIR, 'geo-recheck.json');
   try {
@@ -90,12 +90,12 @@ async function tick() {
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
     if (today !== day) { day = today; sentToday = 0; }
-    if (route('smart')?.provider !== 'claude') return; // over the review budget (or Claude is down): wait, nothing marked
+    if (!route('smart')) return;
     const todo = [...store.events.values()].filter((e) => due(e, now)).sort((a, b) => Date.parse(b.firstSeen) - Date.parse(a.firstSeen));
     // Batches, not a call per new pin: wait for MIN_BATCH events or until the oldest has waited MAX_WAIT_MS.
     const oldest = Math.min(...todo.map((e) => e.createdAt || 0));
     if (todo.length < MIN_BATCH && !(todo.length && now - oldest - SETTLE_MS >= MAX_WAIT_MS)) return;
-    for (let i = 0; i < BATCHES_PER_TICK && todo.length && sentToday < MAX_PER_DAY && route('smart')?.provider === 'claude'; i++) {
+    for (let i = 0; i < BATCHES_PER_TICK && todo.length && sentToday < MAX_PER_DAY && route('smart'); i++) {
       const batch = todo.splice(0, Math.min(BATCH, MAX_PER_DAY - sentToday));
       sentToday += batch.length;
       await checkBatch(batch);

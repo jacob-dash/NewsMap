@@ -1,4 +1,5 @@
-// Every model call goes through askModel(): Claude first, the OmniRoute gateway (free NVIDIA models) as the fallback.
+// Every model call goes through askModel(). LLM_PROVIDER=sphere pins every tier to SPHERE_MODEL with no fallback.
+// Otherwise: Claude first, the OmniRoute gateway (free NVIDIA models) as the fallback.
 //
 // Routing, per call:
 //  1. Claude while today's priced Claude spend (usage.js, UTC day) is under the cap for the call's tier:
@@ -21,13 +22,14 @@ import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { config } from './config.js';
 import { askClaude, findClaude, cliQueue } from './claudecli.js';
-import { record, spentToday } from './usage.js';
+import { record, spentToday, committedToday, reserve, estimateUsd } from './usage.js';
 import { warmGateway, withGateway, gatewayProcessStatus } from './omniroute.js';
+import { sphereRequest, sphereQueue } from './sphere.js';
 
 export class NoModelError extends Error {}
 
 export const llmGateway = () => config.llm.gateway;
-export const llmName = () => (claudeReady() ? 'Claude' : config.llm.gateway ? 'OmniRoute' : 'model');
+export const llmName = () => (config.sphere.enabled ? 'Sphere' : claudeReady() ? 'Claude' : config.llm.gateway ? 'OmniRoute' : 'model');
 
 // The JSON text in a model answer: as is, without ``` fences, or the outermost {...}.
 export function jsonText(text) {
@@ -112,17 +114,19 @@ function claudeFailed(e) {
 
 // Where a call of this tier would go right now: { provider: 'claude' | 'gateway', model } or null (nothing to call).
 export function route(tier, lane) {
-  if (claudeReady() && Date.now() >= pausedUntil && spentToday() < capFor(tier)) return { provider: 'claude', model: claudeModelFor(tier) };
+  if (config.sphere.enabled) return { provider: 'sphere', model: config.sphere.model };
+  if (claudeReady() && Date.now() >= pausedUntil && committedToday() < capFor(tier)) return { provider: 'claude', model: claudeModelFor(tier) };
   const g = gatewayReady() ? gatewayModelFor(tier, lane) : null;
   return g ? { provider: 'gateway', model: g } : null;
 }
-export const llmAvailable = () => claudeReady() || gatewayReady();
+export const llmAvailable = () => config.sphere.enabled || claudeReady() || gatewayReady();
 export const onClaude = (model) => /^claude-/.test(String(model || ''));
 
 export function llmStatus() {
   const spent = spentToday();
   const r = (tier, lane) => route(tier, lane)?.model || null;
   return {
+    sphere: { enabled: config.sphere.enabled, model: config.sphere.model, context: config.sphere.context, queue: sphereQueue() },
     claude: { mode: config.claude.mode, ready: claudeReady(), pausedUntil: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null, lastError: lastClaudeError, cli: config.claude.mode === 'cli' ? cliQueue() : null },
     gateway: gatewayReady(),
     gatewayProcess: gatewayReady() ? gatewayProcessStatus() : null,
@@ -142,12 +146,28 @@ function thinkingParam(model, thinking) {
   return {};
 }
 
+const textLength = (req) => req.system.join('').length + (Array.isArray(req.prompt) ? req.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('') : req.prompt).length;
 const textOf = (res) => (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
 
 let apiClient = null, apiKeyUsed = '';
 function anthropicApi() {
-  if (!apiClient || apiKeyUsed !== config.claude.apiKey) { apiClient = new Anthropic({ apiKey: config.claude.apiKey, maxRetries: 2, timeout: 180_000 }); apiKeyUsed = config.claude.apiKey; }
+  if (!apiClient || apiKeyUsed !== config.claude.apiKey) { apiClient = new Anthropic({ apiKey: config.claude.apiKey, maxRetries: 1, timeout: 180_000 }); apiKeyUsed = config.claude.apiKey; }
   return apiClient;
+}
+
+// One overall deadline per askModel call (the caller's timeoutMs), shared by every attempt and provider: at most one
+// retry (the SDK backs off with jitter), each attempt given only what is left, and the signal ends a retry still
+// running at the deadline. Before, the API client allowed 180 s x 3 attempts whatever the caller asked for.
+export class DeadlineError extends Error {}
+function deadlineOf(timeoutMs) {
+  const at = Date.now() + Math.max(1, timeoutMs);
+  const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
+  const left = () => {
+    const ms = at - Date.now();
+    if (ms <= 0) throw new DeadlineError(`model call ran past its ${Math.round(timeoutMs / 1000)} s deadline`);
+    return ms;
+  };
+  return { left, expired: () => Date.now() >= at, opts: () => ({ timeout: left(), maxRetries: 1, signal }) };
 }
 
 // Prompt caching on the API. A request is laid out fixed part first: the output schema and the leading `cacheSystem`
@@ -178,15 +198,15 @@ export function apiParams({ model, system, cacheSystem = 1, prompt, schema, maxT
   };
 }
 
-async function viaApi({ stage, ...req }) {
+async function viaApi({ stage, deadline, ...req }) {
   const { model, system, cacheSystem, schema } = req;
   const fixed = system.slice(0, cacheSystem).join('\n\n');
   const params = apiParams(req, fixed ? cachePlan(`${stage}|${model}|${fixed}`) : false);
   // Sonnet 5.5 and Opus 5.5 can decline (stop_reason "refusal") on war and terror headlines; the server-side fallback
   // re-runs such a request on another Claude model inside the same call.
   const res = /claude-(sonnet|opus)-5-5|claude-fable/.test(model)
-    ? await anthropicApi().beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' })
-    : await anthropicApi().messages.create(params);
+    ? await anthropicApi().beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, deadline.opts())
+    : await anthropicApi().messages.create(params, deadline.opts());
   const text = textOf(res);
   return { model: res.model || model, text, data: schema ? parseJson(text) : null, usages: [{ model: res.model || model, usage: res.usage }], truncated: res.stop_reason === 'max_tokens', refusal: res.stop_reason === 'refusal' };
 }
@@ -200,24 +220,24 @@ const NO_THINKING = 'This is quick triage: judge each item at a glance and answe
 // with caching on, the CLI puts its one breakpoint after the user turn with a 1-hour TTL, so every call writes its
 // one-off batch at 2x input to read the fixed ~2.6k (CLI ~640 + rules ~1.3k + schema tool ~660 on the screen) at
 // 0.1x; with the batch longer than the fixed part (screen ~3.6k, desk ~10k) that costs more than no cache at all.
-async function viaCli({ model, system, prompt, schema, effort, thinking, timeoutMs }) {
+async function viaCli({ model, system, prompt, schema, effort, thinking, deadline }) {
   // The CLI takes text only; pictures (the stream wall's frames) are left out and the text decides.
   const text = Array.isArray(prompt) ? prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : prompt;
   const sys = thinking === 'off' && !/claude-opus/.test(model) ? [...system, NO_THINKING] : system;
-  const res = await askClaude({ model, system: sys.join('\n\n'), schema: schema ? z.toJSONSchema(schema) : null, effort, prompt: text, timeoutMs });
+  const res = await askClaude({ model, system: sys.join('\n\n'), schema: schema ? z.toJSONSchema(schema) : null, effort, prompt: text, timeoutMs: deadline.left() });
   const usages = res.models?.length ? res.models : [{ model, usage: res.usage }];
   return { model, text: res.text, data: schema ? (res.data ?? parseJson(res.text)) : null, usages, truncated: res.stopReason === 'max_tokens', refusal: res.stopReason === 'refusal' };
 }
 
-async function viaGateway({ model, system, cacheSystem, prompt, schema, maxTokens, effort, timeoutMs }) {
-  const c = llmClient({ maxRetries: 2, timeout: Math.min(timeoutMs, 180_000) });
+async function viaGateway({ model, system, cacheSystem, prompt, schema, maxTokens, effort, deadline }) {
+  const c = llmClient({ maxRetries: 1, timeout: 180_000 });
   if (!c) throw new NoModelError('no gateway configured');
   const res = await c.messages.create({
     model, max_tokens: maxTokens,
     system: system.map((text, i) => ({ type: 'text', text, ...(i < cacheSystem ? { cache_control: { type: 'ephemeral' } } : {}) })),
     messages: [{ role: 'user', content: prompt }],
     output_config: { effort, ...(schema ? { format: zodOutputFormat(schema) } : {}) },
-  });
+  }, deadline.opts());
   const text = textOf(res);
   return { model, text, data: schema ? parseJson(text) : null, usages: [{ model, usage: res.usage }], truncated: res.stop_reason === 'max_tokens', refusal: res.stop_reason === 'refusal' };
 }
@@ -228,27 +248,46 @@ async function viaGateway({ model, system, cacheSystem, prompt, schema, maxToken
 //   system: string or array of strings, stable first; cacheSystem: how many leading blocks to mark cacheable (API).
 //   items: how many things the call covers (for the ledger's per-item numbers).
 export async function askModel({ stage, tier = 'fast', lane, system, cacheSystem = 1, prompt, schema, maxTokens = 8000, effort = 'low', thinking = 'off', items = 1, timeoutMs = 240_000 }) {
-  const req = { system: [].concat(system || []).filter(Boolean), cacheSystem, prompt: Array.isArray(prompt) ? prompt : String(prompt ?? ''), schema, maxTokens, effort, thinking, timeoutMs };
+  const deadline = deadlineOf(timeoutMs);
+  const req = { system: [].concat(system || []).filter(Boolean), cacheSystem, prompt: Array.isArray(prompt) ? prompt : String(prompt ?? ''), schema, maxTokens, effort, thinking, timeoutMs, deadline };
   const r = route(tier, lane);
   if (!r) throw new NoModelError(tier === 'smart' ? 'the Claude review budget is used up for today' : 'no model available (no Claude and no gateway)');
   let out = null, provider = r.provider;
-  // The gateway is started on demand (omniroute.js): warm it once today's spend is within 10% of this tier's cap, so it
-  // is up before the calls move over.
-  if (r.provider === 'claude' && gatewayReady() && gatewayModelFor(tier, lane) && spentToday() >= 0.9 * capFor(tier)) warmGateway();
-  if (r.provider === 'claude') {
-    try {
-      out = await (config.claude.mode === 'api' ? viaApi : viaCli)({ ...req, stage, model: r.model });
-      fails = 0;
-    } catch (e) {
-      if (e instanceof Anthropic.BadRequestError) throw e; // our request is wrong; another provider will not fix it
-      claudeFailed(e);
-      const g = gatewayReady() ? gatewayModelFor(tier, lane) : null;
-      if (!g) throw e;
-      provider = 'gateway'; r.model = g;
+  if (provider === 'sphere') {
+    out = await sphereRequest({ ...req, timeoutMs: deadline.left(), stage });
+    out.data = schema ? parseJson(out.text) : null;
+    if (schema && !out.truncated && !out.refusal) {
+      const checked = schema.safeParse(out.data);
+      if (!checked.success) throw new Error(`Sphere returned invalid structured output for ${stage}`);
+      out.data = checked.data;
     }
   }
-  if (!out) out = await withGateway(() => viaGateway({ ...req, model: r.model }));
+  // The gateway is started on demand (omniroute.js): warm it once today's spend is within 10% of this tier's cap, so it
+  // is up before the calls move over.
+  if (r.provider === 'claude' && gatewayReady() && gatewayModelFor(tier, lane) && committedToday() >= 0.9 * capFor(tier)) warmGateway();
+  // The worst case of this call is held against the cap while it runs (usage.js reserve), released once it is booked.
+  const held = r.provider === 'claude' ? reserve(estimateUsd(r.model, Math.ceil(textLength(req) / 3), maxTokens)) : null;
+  try {
+    if (r.provider === 'claude') {
+      try {
+        out = await (config.claude.mode === 'api' ? viaApi : viaCli)({ ...req, stage, model: r.model });
+        fails = 0;
+      } catch (e) {
+        if (e instanceof Anthropic.BadRequestError) throw e; // our request is wrong; another provider will not fix it
+        claudeFailed(e);
+        const g = gatewayReady() ? gatewayModelFor(tier, lane) : null;
+        if (!g || deadline.expired()) throw e; // no time left for the gateway either
+        provider = 'gateway'; r.model = g;
+      }
+    }
+    if (!out) out = await withGateway(() => viaGateway({ ...req, model: r.model }));
+  } catch (e) {
+    held?.settle();
+    throw e;
+  }
   let cost = provider === 'claude' ? 0 : null;
-  for (const u of out.usages) { const booked = record(u.model, stage, u.usage, items); if (cost != null && booked.cost != null) cost += booked.cost; }
+  try {
+    for (const u of out.usages) { const booked = record(u.model, stage, u.usage, items); if (cost != null && booked.cost != null) cost += booked.cost; }
+  } finally { held?.settle(); }
   return { provider, model: out.model, data: out.data, text: out.text, truncated: out.truncated, refusal: out.refusal, cost, usage: out.usages[0]?.usage || null };
 }

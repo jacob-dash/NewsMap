@@ -5,8 +5,10 @@
 // 6 MB rewritten every minute, until 2026-12-09), so a restart or a happenings refresh costs nothing. A save writes only new rows.
 // A full day is a few thousand short strings, a few cents.
 import { askModel, llmAvailable } from './llm.js';
+import { config } from './config.js';
 import { z } from 'zod';
 import { take, write } from './pg/ready.js';
+import { onShutdown } from './shutdown.js';
 
 const MAX_CACHE = 30_000;
 const cache = new Map(); // text -> English, or '' when the model returned it unchanged (already English)
@@ -29,7 +31,7 @@ function flush() {
   });
 }
 setInterval(flush, 60_000).unref();
-process.on('exit', flush);
+onShutdown(flush); // its write is awaited by the shutdown's last step (pg settled)
 
 const NON_LATIN = /[\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Greek}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Gujarati}\p{Script=Gurmukhi}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Myanmar}\p{Script=Khmer}\p{Script=Lao}\p{Script=Tibetan}\p{Script=Ethiopic}]/u;
 const LATIN_ACCENTS = /[àáâãäåæçèéêëìíîïñòóôõöøùúûüýÿœßāăąćčďđēėęěğģīįıķļłńņňőŕřśşšţťūůűųźżž]/i;
@@ -64,7 +66,7 @@ export function translate(text, lang, cb) {
   if (queue.size >= BATCH) run(); else if (!timer) timer = setTimeout(run, WAIT_MS);
 }
 
-const BATCH = 100;
+const BATCH = config.sphere.enabled ? 8 : 100;
 // How long the first string of a batch waits for others. Every call is a `claude -p` process: at 3 minutes a call
 // carried 12 strings on average (2026-12-08), at 6 about twice that, still far below BATCH (100 strings of at most 400
 // characters, a few thousand output tokens; a cut-off answer is not cached and is asked again).

@@ -250,7 +250,7 @@ async function pickRound() {
   if (dry.length) return widen(dry);
   const unplaced = Array.isArray(ask.unlabeled) ? ask.unlabeled.filter((s) => s && typeof s.id === 'string').slice(0, 8).map((s) => ({ id: s.id.slice(0, 200), slot: s.slot, title: String(s.title ?? '').slice(0, 200), description: String(s.description ?? '').slice(0, 500) })) : [];
   if (unplaced.length) return locate(unplaced);
-  const candidates = Array.isArray(ask.candidates) ? ask.candidates.slice(0, 40) : [];
+  const candidates = Array.isArray(ask.candidates) ? ask.candidates.slice(0, config.sphere.enabled ? 8 : 40) : [];
   if (!(ask.need > 0) || !candidates.length) return;
   busy = true;
   try {

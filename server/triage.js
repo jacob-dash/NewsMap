@@ -17,6 +17,7 @@ import { sanitize, refine, placeInText, multiPlace } from './geocode.js';
 import { countryName, countryCentroid, findPlaceInText } from './gazetteer.js';
 import { sha1, tokens, tokensOf, jaccard, haversineKm } from './util.js';
 import { geoCheckWillReview } from './geocheck.js';
+import { SphereError } from './sphere.js';
 
 export const CATEGORIES = ['conflict', 'terror', 'disaster', 'accident', 'unrest', 'politics', 'security', 'crime', 'health', 'economy', 'other'];
 
@@ -184,6 +185,26 @@ function isRepeatTitle(item) {
 // Wide-net items are screened best first: the keyword score (cached on the item) orders the queue, so when the hourly
 // cap binds it is the forecasts and features that wait, not the explosions. Items from quiet feeds rank a little lower.
 const heur = (it) => (it.hs ??= heuristicTriage(it).score - (store.sourceHealth.get(it.sourceId)?.quiet ? 10 : 0));
+// The same rank decides which items a full queue gives up first (store.evict): the weakest, then the oldest.
+store.itemScore = heur;
+// Drops queued items published (or, without a date, queued) more than backlogMaxAgeHours ago. Returns how many.
+export function pruneStale(now = Date.now()) {
+  const hours = config.backlogMaxAgeHours;
+  if (!(hours > 0)) return 0;
+  const cutoff = now - hours * 3600_000;
+  const fresh = (it) => { const t = Date.parse(it.ts); return (Number.isFinite(t) ? t : it.qAt || now) >= cutoff; };
+  let dropped = 0;
+  for (const key of ['queue', 'wideQueue', 'candidates']) {
+    const q = store[key], kept = q.filter(fresh);
+    if (kept.length === q.length) continue;
+    dropped += q.length - kept.length;
+    if (key === 'candidates') store.candidates = kept; else { q.length = 0; q.push(...kept); }
+  }
+  if (dropped) { store.stats.stale = (store.stats.stale || 0) + dropped; store.stats.triaged += dropped; store.dirty = true; }
+  return dropped;
+}
+const newestFirst = (a, b) => (Date.parse(b.ts) || b.qAt || 0) - (Date.parse(a.ts) || a.qAt || 0);
+
 function prioritiseWide() {
   const q = store.wideQueue;
   if (q.length < 2) return;
@@ -238,6 +259,10 @@ async function runBatch() {
   if (busy) return;
   busy = true;
   try {
+    // The backlog age cutoff holds in every mode: while the model is paused (backoff) the queues would otherwise only
+    // grow, and the free heuristic drain has no use for yesterday's items either.
+    const stale = pruneStale();
+    if (stale) console.log(`[triage] dropped ${stale} queued item(s) older than ${config.backlogMaxAgeHours} h`);
     const mode = triageStatus().mode;
     if (mode === 'backoff') { store.stats.mode = 'claude'; return; } // paused: the queues wait, nothing is keyword-triaged
     if (mode !== 'claude') {
@@ -260,7 +285,7 @@ async function runBatch() {
     const backlog = store.queue.length + store.wideQueue.length;
     const due1 = backlog >= config.stage1MinBatch || (backlog > 0 && now - Math.min(oldest(store.queue), oldest(store.wideQueue)) >= config.stage1MaxWaitMs);
     if (due1) {
-      const p1 = backlog > 600 ? 4 : backlog > 200 ? 3 : backlog > 60 ? 2 : 1;
+      const p1 = config.sphere.enabled ? 1 : backlog > 600 ? 4 : backlog > 200 ? 3 : backlog > 60 ? 2 : 1;
       for (let i = 0; i < p1; i++) {
         let b = await takeBatch(store.queue, config.stage1BatchSize);
         if (b.length < config.stage1BatchSize) b = b.concat(await takeBatch(store.wideQueue, config.stage1BatchSize - b.length, true));
@@ -270,12 +295,13 @@ async function runBatch() {
     // Stage 2: desk. Never send 1-2 items (the active-events context makes each call expensive). On Claude one lane
     // takes everything; on the gateway, trusted sources go to TRIAGE_MODEL and wide-net items to DESK_MODEL_WIDE.
     const isTrusted = (it) => (it.trust || 1) >= 2;
-    const lanes = route('desk')?.provider === 'claude' ? [[() => true, 'trusted']] : [[isTrusted, 'trusted'], [(it) => !isTrusted(it), 'wide']];
+    const lanes = config.sphere.enabled || route('desk')?.provider === 'claude' ? [[() => true, 'trusted']] : [[isTrusted, 'trusted'], [(it) => !isTrusted(it), 'wide']];
     for (const [inLane, lane] of lanes) {
       const pool = store.candidates.filter(inLane);
+      if (config.deskNewestFirst) pool.sort(newestFirst);
       const due2 = pool.length >= config.deskMinBatch || (pool.length > 0 && now - oldest(pool) >= config.deskMaxWaitMs);
       if (!due2) continue;
-      const p2 = pool.length > 60 ? 2 : 1;
+      const p2 = config.sphere.enabled ? 1 : pool.length > 60 ? 2 : 1;
       for (let i = 0; i < p2; i++) {
         const b = pool.splice(0, config.triageBatchSize);
         if (!b.length) break;
@@ -306,7 +332,7 @@ const MERGE_MIN = 16, MERGE_MAX_WAIT_MS = 15 * 60_000;
 let mergePendingSince = 0;
 async function mergeCheck() {
   if (!llmAvailable() || Date.now() < backoffUntil) return;
-  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, 60);
+  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, config.sphere.enabled ? 5 : 60);
   if (!pairs.length) { mergePendingSince = 0; return; }
   if (!mergePendingSince) mergePendingSince = Date.now();
   if (pairs.length < MERGE_MIN && Date.now() - mergePendingSince < MERGE_MAX_WAIT_MS) return;
@@ -382,7 +408,7 @@ async function locatePass() {
     if (hit) { delete e.relocate; apply(e, sanitize({ name: hit.name, country: hit.country, lat: hit.lat, lon: hit.lon, precision: hit.precision }, { exact: true })); local++; }
     else rest.push(e);
   }
-  const batch = rest.slice(0, 40);
+  const batch = rest.slice(0, config.sphere.enabled ? 5 : 40);
   for (const e of batch) if (e.relocate || e.locateModelOnly) { delete e.relocate; delete e.locateModelOnly; store.upsertEvent(e); }
   if (batch.length) {
     const input = batch.map((e, i) => { const s = e.sources[0] || {}; return JSON.stringify({ i, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }); }).join('\n');
@@ -410,6 +436,7 @@ async function locatePass() {
 // ---------- API helpers ----------
 // Pipeline counters for the admin page (the priced ledger itself is written by askModel).
 function noteCall(out, n) {
+  if (sphereDown) { console.log(`[triage] Sphere answers again after ${sphereDown} failed call(s)`); sphereDown = 0; }
   const u = out.usage || {}, model = out.model;
   store.stats.inputTokens += u.input_tokens || 0; store.stats.outputTokens += u.output_tokens || 0; store.stats.cacheRead += u.cache_read_input_tokens || 0; store.stats.cacheWrite = (store.stats.cacheWrite || 0) + (u.cache_creation_input_tokens || 0);
   const pm = (store.stats.perModel ||= {}); const m = (pm[model] ||= { calls: 0, items: 0, inputTokens: 0, outputTokens: 0, cacheRead: 0 });
@@ -417,8 +444,20 @@ function noteCall(out, n) {
   if (out.provider === 'gateway') lastKey = config.apiKey;
 }
 let lastErrorLogged = '';
+// Sphere worker or link failures (HTTP 5xx/530, unreachable, timed out, no free slot): back off longer each time, up to 5
+// minutes, and log the first one of a run and the recovery instead of an error line with a stack for every call.
+let sphereDown = 0;
+function sphereFailed(e) {
+  sphereDown++;
+  const wait = Math.min(5 * 60_000, 30_000 * 2 ** Math.min(sphereDown - 1, 4));
+  backoffUntil = Date.now() + wait; backoffLabel = e.busy ? 'Sphere busy' : `Sphere ${e.status ? `HTTP ${e.status}` : 'down'}`;
+  store.stats.lastError = `${e.message}; retrying in ${Math.round(wait / 1000)} s`;
+  if (sphereDown === 1 || e.message !== lastErrorLogged) console.warn(`[triage] ${e.message}; backing off ${Math.round(wait / 1000)} s`);
+  lastErrorLogged = e.message;
+}
 function recordError(e) {
   store.stats.apiErrors++;
+  if (e instanceof SphereError && e.transient) { sphereFailed(e); return; }
   if (e instanceof NoModelError) { backoffUntil = Date.now() + 60_000; backoffLabel = 'no model'; store.stats.lastError = e.message; return; }
   if (e instanceof Anthropic.AuthenticationError) { authFailed = true; store.stats.lastError = `authentication error: check the ${llmName()} API key`; console.error('[triage] auth error'); }
   else if (e instanceof Anthropic.RateLimitError) { backoffUntil = Date.now() + 60_000; backoffLabel = 'rate limited'; store.stats.lastError = 'rate limited, backing off 60s'; }
@@ -492,11 +531,11 @@ async function deskBatch(batch, lane = 'trusted') {
   if (answered.length) applyResults(answered, verdict.results);
 }
 
-async function deskCall(batch, lane) {
+export async function deskCall(batch, lane) {
   const now = Date.now();
   // Active events as compact lines, "e<n> | hours-ago | category | place | headline". 12 hours / 120 events: the model
   // can only attach to what it is shown; about 25 tokens a line.
-  const offered = store.recentEvents(12, 120);
+  const offered = store.recentEvents(12, config.sphere.enabled ? 8 : 120);
   const active = offered.map((e, n) => `e${n + 1} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
   const lines = batch.map((it, i) => JSON.stringify({ i, src: String(it.source || '').slice(0, 40), trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), age_min: Math.max(0, Math.round((now - Date.parse(it.ts)) / 60_000)) || 0, title: it.title, snippet: (it.text || '').replace(/\s+/g, ' ').slice(0, 200), s1: it.s1?.score })).join('\n');
   const prompt = `ACTIVE EVENTS (hours since start, relative to now):\n${active || '(none)'}\n\nINCOMING ITEMS (${batch.length}):\n${lines}`;

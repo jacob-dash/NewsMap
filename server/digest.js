@@ -188,7 +188,7 @@ export function generateDigest({ auto = false } = {}) {
   if (running) return running;
   running = (async () => {
     if (!llmAvailable()) throw Object.assign(new Error('No model is configured (no Claude and no gateway)'), { status: 503 });
-    const ctx = buildContext(24, 60);
+    const ctx = buildContext(24, config.sphere.enabled ? 12 : 60);
     if (ctx.count < 5) throw Object.assign(new Error('Too few events for a brief yet'), { status: 409 });
     // The brief tier: CLAUDE_BRIEF_MODEL (Opus) while today's Claude spend is under CLAUDE_BRIEF_DAILY_USD, which sits
     // above the pipeline's cap, so the brief is still written by Claude on a day the pipeline has gone to the gateway.

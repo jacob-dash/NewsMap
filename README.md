@@ -225,6 +225,19 @@ With the full source list the pipeline stays under the $2.50 budget on most days
 
 ### Routing through OmniRoute (free models)
 
+For a linked local worker instead, set `LLM_PROVIDER=sphere`, `CLAUDE_MODE=off`,
+`SPHERE_BASE_URL=https://mcp.spherein.space/v1`, and
+`SPHERE_MODEL=newsmap-worker/newsmap-qwen35-9b`. Set `SPHERE_KEY_FILE` to a protected file outside the
+repository containing a Sphere API key (a `Bearer ` prefix is accepted). Do not commit that file.
+This overrides every inference tier, including pin review and the morning brief, and never falls back to Claude
+or another registered model. Requests run one at a time with thinking disabled and an 85-second deadline.
+The default 8,192-token context uses smaller batches and fewer active events in the desk prompt; optional
+stream-wall decisions use text rather than image frames. Coordinate validation and geocoding remain active.
+The same worker reviews its own pins, so this does not establish accuracy equivalent to the former Sonnet review.
+An offline worker causes retries/backoff. To restore the previous routing, remove `LLM_PROVIDER=sphere` and
+restore the previous `CLAUDE_MODE`, then restart. Verify the real worker separately with
+`node scripts/sphere-smoke.mjs` (`SPHERE_KEY_FILE` must be set in the shell); it uses an isolated in-memory store.
+
 NewsMap falls back to a local [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway when the day's Claude budget is spent or a Claude call fails, so free providers do the work. It works well on **NVIDIA's free API** ([build.nvidia.com](https://build.nvidia.com)). That API allows about 40 requests a minute and publishes no daily token cap. NewsMap averages about 3 calls a minute, roughly 20M tokens a day.
 
 **Setup (Windows)**

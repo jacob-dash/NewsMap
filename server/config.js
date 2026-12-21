@@ -9,6 +9,7 @@ export const DATA_DIR = path.join(ROOT, 'data');
 const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v != null ? n : d; };
 
 const usd = (v, d) => Math.max(0, num(v, d));
+const sphereEnabled = process.env.LLM_PROVIDER === 'sphere';
 // CLAUDE_MODE: cli (the Claude Code CLI on the Claude plan; the default), api (ANTHROPIC_API_KEY, billed), off.
 // The older NEWSMAP_ANTHROPIC_API=true means api.
 function claudeMode() {
@@ -19,6 +20,13 @@ function claudeMode() {
 
 export const config = {
   port: num(process.env.PORT, 3000),
+  sphere: {
+    enabled: sphereEnabled,
+    baseURL: (process.env.SPHERE_BASE_URL || 'https://mcp.spherein.space/v1').replace(/\/+$/, ''),
+    keyFile: process.env.SPHERE_KEY_FILE || '',
+    model: process.env.SPHERE_MODEL || 'newsmap-worker/newsmap-qwen35-9b',
+    context: num(process.env.SPHERE_CONTEXT, 8192),
+  },
   bindHost: (process.env.BIND_HOST || '127.0.0.1').trim(),
   anubisEnabled: process.env.ANUBIS_ENABLED === 'true',
   // Claude is the first choice for every model call, within a daily budget priced at API list prices; past it, or
@@ -65,7 +73,7 @@ export const config = {
   // reaches the desk for the full verdict. On the gateway the trusted lane is capped at DESK_ITEMS_PER_HOUR (overflow is
   // fully triaged on DESK_MODEL_WIDE instead).
   stage1Model: (process.env.STAGE1_MODEL || process.env.WIDE_NET_MODEL || 'newsmap-screen').trim(),
-  stage1BatchSize: num(process.env.STAGE1_BATCH_SIZE, 120),
+  stage1BatchSize: num(process.env.STAGE1_BATCH_SIZE, sphereEnabled ? 16 : 120),
   stage1MinScore: num(process.env.STAGE1_MIN_SCORE, 60),
   deskItemsPerHour: num(process.env.DESK_ITEMS_PER_HOUR, 250),
   // Hybrid desk: shortlist items from trusted sources (wires, majors, official channels: trust >= 2) go to TRIAGE_MODEL;
@@ -80,9 +88,9 @@ export const config = {
   // prompt, CLI overhead, the answer's framing) were a large share of its price. At 90 s a screen call still carried only 40
   // headlines, about 4k fixed tokens each: 240 s fills it to about 100 and halves the screen bill. The desk takes 40
   // items or 4 minutes (its fixed part, rules plus active events, is about 10k tokens a call).
-  stage1MinBatch: num(process.env.STAGE1_MIN_BATCH, 100),
+  stage1MinBatch: num(process.env.STAGE1_MIN_BATCH, sphereEnabled ? 16 : 100),
   stage1MaxWaitMs: num(process.env.STAGE1_MAX_WAIT_SECONDS, 240) * 1000,
-  deskMinBatch: num(process.env.DESK_MIN_BATCH, 40),
+  deskMinBatch: num(process.env.DESK_MIN_BATCH, sphereEnabled ? 3 : 40),
   deskMaxWaitMs: num(process.env.DESK_MAX_WAIT_SECONDS, 240) * 1000,
   minScore: Math.max(0, Math.min(100, num(process.env.MIN_SCORE, 55))),
   bootstrapHours: num(process.env.BOOTSTRAP_HOURS, 6),
@@ -100,9 +108,16 @@ export const config = {
   // Items from tier 3/4 low-trust sources only go to Claude if the keyword pre-filter thinks they might be an event.
   prefilterMinScore: num(process.env.PREFILTER_MIN_SCORE, 30),
   // Hard cost cap: at most this many tier 3/4 items per hour go to Claude; overflow is dropped (counted as `capped`).
-  wideNetClaudePerHour: num(process.env.WIDE_NET_CLAUDE_PER_HOUR, 3000),
+  wideNetClaudePerHour: num(process.env.WIDE_NET_CLAUDE_PER_HOUR, sphereEnabled ? 1000 : 3000),
+  // Items still waiting for triage this long after publication are dropped (counted as `stale`): a live map does not
+  // want yesterday's backlog, and on the one-slot Sphere worker the backlog used to grow faster than it drained, so news
+  // reached the map hours late. It holds in every triage mode (also while the model is paused, when the queues only
+  // grow) and at the queue cap (store.js QUEUE_MAX). Default 6 h on Sphere, 24 h otherwise; 0 = off.
+  backlogMaxAgeHours: num(process.env.BACKLOG_MAX_AGE_HOURS, sphereEnabled ? 6 : 24),
+  // The desk takes the newest shortlisted items first instead of the oldest (default on with Sphere, see above).
+  deskNewestFirst: (process.env.DESK_NEWEST_FIRST ?? (sphereEnabled ? 'true' : 'false')) === 'true',
   triageIntervalMs: 12_000,
-  triageBatchSize: num(process.env.DESK_BATCH_SIZE, 40),
+  triageBatchSize: num(process.env.DESK_BATCH_SIZE, sphereEnabled ? 3 : 40),
   // Live traffic overlays (flights via OpenSky, military via adsb.lol, ships via aisstream.io). See README.
   traffic: {
     enabled: (process.env.TRAFFIC ?? 'true') !== 'false',

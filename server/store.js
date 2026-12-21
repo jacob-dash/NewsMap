@@ -7,6 +7,7 @@ import { translate } from './translate.js';
 import { countryAnchor } from './gazetteer.js';
 import { eventTags } from './tags.js';
 import { take, kvGet, write, archiveSearch, archiveHay } from './pg/ready.js';
+import { onShutdown, installSignals } from './shutdown.js';
 
 // A pin at country level sits at the country's capital (see gazetteer CAPITALS), whichever pass set it.
 function anchorCountryPin(e) {
@@ -85,6 +86,22 @@ const MAX_SOURCES = 4000, MAX_UPDATES = 200;
 const FLUSH_MS = 15_000;
 const SWEEP_MS = 3600_000; // how often flush also looks for edits nobody marked
 const capList = (list, max) => { if (list.length > max) list.splice(1, list.length - max); };
+// A save is written as several bounded transactions, never one that grows with the backlog: event rows go FLUSH_ROWS
+// (or FLUSH_BYTES of JSON) at a time, deletes and seen keys in chunks. Until 2026-12-21 a failed save folded everything
+// into the next one, so after an outage the retry was one transaction too big to finish inside statement_timeout (60 s)
+// and failed again, for ever. Committed batches stay saved; after a failure the rest waits RETRY_MIN_MS, doubling to
+// RETRY_MAX_MS, before the next try (the shutdown save and an explicit force skip the wait).
+const FLUSH_ROWS = 500, FLUSH_BYTES = 4 << 20, FLUSH_DELETES = 5_000, FLUSH_SEEN = 50_000;
+const RETRY_MIN_MS = 15_000, RETRY_MAX_MS = 5 * 60_000;
+// The triage queues are capped at QUEUE_MAX items. When a queue is full, items past the backlog age cutoff go first, then
+// the lowest-ranked (keyword score when triage has registered one, then the oldest) until QUEUE_EVICT places are free,
+// so a flood costs one sort per thousand items. Until 2026-12-21 a full queue refused the newest item instead, which
+// left a stalled desk holding the oldest news and turning away the latest.
+export const QUEUE_MAX = 20_000, QUEUE_EVICT = 1_000;
+// An item's age for the backlog cutoff: publication time, or when it was queued when it has none.
+export const itemTime = (it) => { const t = Date.parse(it.ts); return Number.isFinite(t) ? t : it.qAt || 0; };
+// The backlog age cutoff (ms since epoch) or 0 when BACKLOG_MAX_AGE_HOURS=0 turns it off.
+export const backlogCutoff = (now = Date.now()) => (config.backlogMaxAgeHours > 0 ? now - config.backlogMaxAgeHours * 3600_000 : 0);
 
 class Store extends EventEmitter {
   constructor() {
@@ -106,8 +123,10 @@ class Store extends EventEmitter {
     this.sweptAt = Date.now();
     this.lastFlush = null;       // { at, ms, rows, deleted, bytes } of the last save that wrote anything
     this.flushing = null;        // the save in flight (one at a time)
+    this.saveRetry = null;       // after a failed save: { failures, error, at, nextAt } until a save completes
+    this.itemScore = null;       // ranks queued items for eviction (higher = keep); set by triage
     this.load();
-    // Every FLUSH_MS, and on SIGINT/SIGTERM. Seen keys are written in the same transaction so the two never disagree.
+    // Every FLUSH_MS (skipped while a failed save backs off), and on the way out (shutdown.js).
     setInterval(() => this.flush(), FLUSH_MS).unref();
     setInterval(() => this.prune(), 10 * 60_000).unref();
     setInterval(() => { try { this.mergeDuplicates(); } catch (e) { console.error('[store] merge', e); } }, 2 * 60_000).unref();
@@ -150,11 +169,16 @@ class Store extends EventEmitter {
     this.prune();
   }
 
-  // Saves what changed since the last flush, in one transaction: the rows of edited, new and removed events, new seen
-  // keys, and the queues when `dirty`. Hourly (and on the way out, `sweep`) every event's JSON is also compared with
-  // what was saved, which catches an edit made in place without touch(); that costs one stringify of the store an hour.
-  // Returns a promise for the save (resolves either way; a failure is logged and everything stays pending for the next
-  // flush). A flush called while one is running waits for it and then runs.
+  // Saves what changed since the last flush: the rows of edited, new and removed events, new seen keys, and the queues
+  // when `dirty`. Hourly (and on the way out, `sweep`) every event's JSON is also compared with what was saved, which
+  // catches an edit made in place without touch(); that costs one stringify of the store an hour.
+  // The work goes out as bounded transactions (see FLUSH_ROWS), in this order: event rows, deletes, the queues with the
+  // first chunk of seen keys, the other seen keys. Seen keys go last because a key saved without the queue row or event
+  // holding its item would lose the item after a crash, while the other way round only repeats it. The queues and the
+  // count of seen keys are taken when the save starts, so the saved queues hold every item whose key goes out.
+  // Each batch is marked saved when it commits. A failure ends the save, leaves the rest pending and sets `saveRetry`;
+  // the periodic save then waits out a backoff (RETRY_MIN_MS doubling to RETRY_MAX_MS) unless `force` (shutdown).
+  // Returns a promise that resolves either way. A flush called while one is running waits for it and then runs.
   flush(opts = {}) {
     const run = () => this.flushNow(opts).finally(() => { if (this.flushing === p) this.flushing = null; });
     const p = this.flushing ? this.flushing.then(run) : run();
@@ -162,7 +186,8 @@ class Store extends EventEmitter {
     return p;
   }
 
-  async flushNow({ sweep = Date.now() - this.sweptAt >= SWEEP_MS } = {}) {
+  async flushNow({ sweep = Date.now() - this.sweptAt >= SWEEP_MS, force = false } = {}) {
+    if (!force && this.saveRetry && Date.now() < this.saveRetry.nextAt) return;
     const t0 = performance.now();
     const ids = new Set(this.changed), gone = [], json = new Map();
     for (const id of this.saved.keys()) if (!this.events.has(id)) gone.push(id);
@@ -171,40 +196,74 @@ class Store extends EventEmitter {
       else if (sweep && !ids.has(id)) { const j = JSON.stringify(e); if (fingerprint(j) !== this.saved.get(id)) { ids.add(id); json.set(id, j); } }
     }
     if (sweep) this.sweptAt = Date.now();
-    const seenNew = this.seenNew;
-    if (!this.dirty && !ids.size && !gone.length && !seenNew.k.length) return;
-    this.seenNew = { k: [], ts: [] };
-    const wasDirty = this.dirty;
-    this.dirty = false;
-    let bytes = 0, rows = 0;
-    const ops = [], prints = new Map();
-    for (const id of ids) {
-      const e = this.events.get(id);
-      if (!e) continue;
-      const j = json.get(id) || JSON.stringify(e);
-      // The row is the event as it is now; the fingerprint is of the same text, so a later edit shows up as a change.
-      ops.push({ t: 'event', id, lastSeenMs: activity(e) || Date.now(), json: j });
-      prints.set(id, fingerprint(j)); bytes += j.length; rows++;
-    }
-    for (const id of gone) ops.push({ t: 'eventDel', id });
-    if (seenNew.k.length) ops.push({ t: 'seen', k: seenNew.k, ts: seenNew.ts });
-    if (wasDirty) {
+    if (!this.dirty && !ids.size && !gone.length && !this.seenNew.k.length) return;
+    // The queues as they are now (copies: triage keeps working while the batches go out), and how many seen keys this
+    // save covers (keys marked meanwhile wait for the next one).
+    let queues = null;
+    if (this.dirty) {
+      this.dirty = false;
       const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
-      ops.push({ t: 'kv', key: 'queues', value: { queue: this.queue, wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates } });
-      ops.push({ t: 'kv', key: 'sourceHealth', value: health });
+      queues = [
+        { t: 'kv', key: 'queues', value: { queue: this.queue.slice(), wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates.slice() } },
+        { t: 'kv', key: 'sourceHealth', value: health },
+      ];
     }
+    let seenLeft = this.seenNew.k.length;
+    const pending = [...ids];
+    const done = { rows: 0, deleted: 0, seen: 0, bytes: 0, batches: 0 };
+    let i = 0;
     try {
-      await write(ops);
-      for (const [id, p] of prints) this.saved.set(id, p);
-      for (const id of gone) this.saved.delete(id);
-      for (const id of ids) this.changed.delete(id);
-      this.lastFlush = { at: new Date().toISOString(), ms: Math.round(performance.now() - t0), rows, deleted: gone.length, seen: seenNew.k.length, bytes, sweep };
+      // 1. Event rows. A batch is turned into JSON just before it goes (a backlog is never held as text all at once),
+      // and its ids leave `changed` then, so an edit made while it is in flight marks the event again.
+      while (i < pending.length) {
+        const ops = [], prints = new Map();
+        let bytes = 0;
+        const start = i;
+        for (; i < pending.length && ops.length < FLUSH_ROWS && bytes < FLUSH_BYTES; i++) {
+          const id = pending[i], e = this.events.get(id);
+          this.changed.delete(id);
+          if (!e) continue;
+          // The row is the event as it is now; the fingerprint is of the same text, so a later edit shows up as a change.
+          const j = json.get(id) || JSON.stringify(e);
+          ops.push({ t: 'event', id, lastSeenMs: activity(e) || Date.now(), json: j });
+          prints.set(id, fingerprint(j)); bytes += j.length;
+        }
+        if (!ops.length) continue;
+        try { await write(ops); } catch (err) { i = start; throw err; }
+        for (const [id, p] of prints) this.saved.set(id, p);
+        done.rows += ops.length; done.bytes += bytes; done.batches++;
+      }
+      // 2. Removed events. An id that came back meanwhile is left alone (it is saved as new next time).
+      for (let d = 0; d < gone.length; d += FLUSH_DELETES) {
+        const part = gone.slice(d, d + FLUSH_DELETES).filter((id) => !this.events.has(id));
+        if (!part.length) continue;
+        await write(part.map((id) => ({ t: 'eventDel', id })));
+        for (const id of part) this.saved.delete(id);
+        done.deleted += part.length; done.batches++;
+      }
+      // 3. The queues with the first chunk of seen keys, then the other chunks.
+      while (queues || seenLeft > 0) {
+        const n = Math.min(seenLeft, FLUSH_SEEN);
+        const k = this.seenNew.k.slice(0, n), ts = this.seenNew.ts.slice(0, n);
+        const ops = queues ? [...queues] : [];
+        if (n) ops.push({ t: 'seen', k, ts });
+        await write(ops);
+        // Only now taken off the pending list (markSeen only appends, so the first n are still these keys).
+        if (n) { this.seenNew.k.splice(0, n); this.seenNew.ts.splice(0, n); }
+        queues = null; seenLeft -= n; done.seen += n; done.batches++;
+      }
+      this.saveRetry = null;
+      this.lastFlush = { at: new Date().toISOString(), ms: Math.round(performance.now() - t0), ...done, sweep };
     } catch (e) {
-      // Nothing is marked saved, so the next flush retries; a transient failure (the database restarting) must not
-      // kill the server or lose the changes.
-      if (wasDirty) this.dirty = true;
-      this.seenNew = { k: seenNew.k.concat(this.seenNew.k), ts: seenNew.ts.concat(this.seenNew.ts) };
-      console.warn(`[store] save failed; will retry: ${e.code || e.message || 'database error'}`);
+      // What committed stays saved; the rest is pending again for the next try, after the backoff. A transient failure
+      // (the database restarting) must not kill the server or lose the changes.
+      for (let r = i; r < pending.length; r++) if (this.events.has(pending[r])) this.changed.add(pending[r]);
+      if (queues) this.dirty = true;
+      const failures = (this.saveRetry?.failures || 0) + 1, wait = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1));
+      const error = e.code || e.message || 'database error';
+      this.saveRetry = { failures, error, at: new Date().toISOString(), nextAt: Date.now() + wait };
+      if (done.batches) this.lastFlush = { at: new Date().toISOString(), ms: Math.round(performance.now() - t0), ...done, sweep, partial: true };
+      console.warn(`[store] save failed after ${done.batches} batch(es); will retry in ${Math.round(wait / 1000)} s: ${error}`);
     }
   }
 
@@ -235,11 +294,38 @@ class Store extends EventEmitter {
 
   enqueue(item) {
     item.qAt = Date.now();
+    const cutoff = backlogCutoff(item.qAt);
+    // Already past the backlog cutoff (a feed's old items, a slow poll): it would only be dropped later.
+    if (cutoff && itemTime(item) < cutoff) { this.stats.stale = (this.stats.stale || 0) + 1; return; }
     const q = isWideItem(item) ? this.wideQueue : this.queue;
-    // A queue this long is a flood or a stalled desk, not news: the newest items are dropped and counted.
-    if (q.length >= 20_000) { this.stats.overflow = (this.stats.overflow || 0) + 1; return; }
+    // A queue this long is a flood or a stalled desk, not news: room is made at the stale, weak and old end.
+    if (q.length >= QUEUE_MAX) this.evict(q, cutoff);
     q.push(item);
     this.stats.ingested++; this.dirty = true;
+  }
+
+  // Frees at least QUEUE_EVICT places in a full queue: every item past the cutoff, then the lowest-ranked of the rest
+  // (`itemScore` ascending when triage has set one, oldest first among equals). The order of what stays is kept.
+  // Dropped items were counted as ingested, so they count as triaged too (stale or overflow), as pruneStale does.
+  evict(q, cutoff = backlogCutoff()) {
+    const need = q.length - QUEUE_MAX + QUEUE_EVICT;
+    const drop = new Set();
+    if (cutoff) for (const it of q) if (itemTime(it) < cutoff) drop.add(it);
+    const stale = drop.size;
+    if (drop.size < need) {
+      const score = this.itemScore;
+      const ranked = [];
+      for (const it of q) if (!drop.has(it)) ranked.push([score ? Number(score(it)) || 0 : 0, itemTime(it), it]);
+      ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      for (let i = 0; drop.size < need && i < ranked.length; i++) drop.add(ranked[i][2]);
+    }
+    let w = 0;
+    for (let r = 0; r < q.length; r++) if (!drop.has(q[r])) q[w++] = q[r];
+    q.length = w;
+    this.stats.stale = (this.stats.stale || 0) + stale;
+    this.stats.overflow = (this.stats.overflow || 0) + (drop.size - stale);
+    this.stats.triaged += drop.size;
+    this.dirty = true;
   }
   get queued() { return this.queue.length + this.wideQueue.length + this.candidates.length; }
 
@@ -424,7 +510,6 @@ class Store extends EventEmitter {
 }
 
 export const store = new Store();
-// The last save on the way out, given up to 5 s.
-const finalSave = () => Promise.race([store.flush({ sweep: true }), new Promise((r) => setTimeout(r, 5000).unref())]).finally(() => process.exit(0));
-process.on('SIGINT', finalSave);
-process.on('SIGTERM', finalSave);
+// The last save on the way out (shutdown.js: SIGINT/SIGTERM, the memory guard, the restart script's drain).
+onShutdown(() => store.flush({ sweep: true, force: true }));
+installSignals();

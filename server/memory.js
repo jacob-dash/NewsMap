@@ -1,9 +1,12 @@
 import v8 from 'node:v8';
+import { shutdown } from './shutdown.js';
 
-// Save and restart while there is still headroom, rather than dying at V8's limit.
-export function startMemoryGuard(flush) {
+// Save and restart while there is still headroom, rather than dying at V8's limit. The way out is shutdown(1): every
+// save hook is awaited before the exit (it used to exit 250 ms after a flush it did not wait for), and sphere-run
+// starts the server again. limitMb/everyMs/stop are for tests.
+export function startMemoryGuard({ limitMb, everyMs = 15_000, stop = (code, why) => shutdown(code, why) } = {}) {
   const configured = Number(process.env.MEMORY_RESTART_MB) || 1536;
-  const limit = Math.min(Math.max(256, configured) * 1048576, v8.getHeapStatistics().heap_size_limit * 0.65);
+  const limit = limitMb ? limitMb * 1048576 : Math.min(Math.max(256, configured) * 1048576, v8.getHeapStatistics().heap_size_limit * 0.65);
   let lastLog = 0;
   const timer = setInterval(() => {
     const mem = process.memoryUsage();
@@ -14,9 +17,8 @@ export function startMemoryGuard(flush) {
     if (mem.heapUsed < limit) return;
     clearInterval(timer);
     console.error('[memory] Restarting before heap exhaustion; saving pending state.');
-    try { flush(); } catch (e) { console.error('[memory] Save before restart failed:', e.code || 'filesystem error'); }
-    setTimeout(() => process.exit(1), 250);
-  }, 15_000);
+    stop(1, 'memory');
+  }, everyMs);
   timer.unref();
   return timer;
 }

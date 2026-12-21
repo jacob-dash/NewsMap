@@ -32,7 +32,10 @@ test('a failed save keeps changes pending and retries without crashing', async (
   assert.equal(store.dirty, true);
   assert.ok(store.changed.has('keep1'));
   assert.equal(store.seenNew.k.length, 1, 'seen keys stay pending too');
-  await store.flush();
+  // The periodic save waits out the backoff (Review 13); a forced one (the shutdown save) goes now.
+  assert.ok(store.saveRetry?.nextAt > Date.now());
+  await store.flush({ force: true });
+  assert.equal(store.saveRetry, null);
   assert.equal(store.dirty, false);
   assert.equal(store.changed.size, 0);
   assert.equal(store.seenNew.k.length, 0);

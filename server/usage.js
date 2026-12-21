@@ -2,6 +2,7 @@
 // to data/usage.json so numbers survive restarts, with a cost estimate from list prices. The admin page shows it;
 // the server logs an hourly line.
 import { readDoc, writeDocSoon } from './pg/ready.js';
+import { onShutdown } from './shutdown.js';
 
 // kv row 'doc:usage.json' in PostgreSQL (data/usage.json until 2026-12-09).
 const DOC = 'usage.json';
@@ -10,14 +11,41 @@ const KEEP_DAYS = 60, KEEP_HOURS = 72;
 // List prices, USD per million tokens: input, output, cache read, cache write (5-minute = 1.25x input, 1-hour = 2x).
 // Haiku: the <=100K-token tier. Calls made through the Claude Code CLI are priced the same way, as if they were API
 // calls. Gateway models (OmniRoute's newsmap-* combos on free NVIDIA models) have no price and cost nothing here.
+// Any other Claude id (a new model, or the one a server-side fallback answered with) is priced at TOP, the dearest
+// Claude tier, so it can never count as free against the daily cap.
+const TOP = { in: 10, out: 50, read: 1, write: 12.5, write1h: 20 };
 const PRICES = [
+  [/claude-(fable|mythos)-5-2/, { in: 8, out: 40, read: 0.2, write: 10, write1h: 16 }],
+  [/claude-(fable|mythos)-5(-1)?\b/, TOP],
   [/claude-opus-5-5/, { in: 4, out: 20, read: 0.2, write: 5, write1h: 8 }],
   [/claude-opus-5\b/, { in: 5, out: 25, read: 0.5, write: 6.25, write1h: 10 }],
   [/claude-sonnet-5-5/, { in: 2, out: 10, read: 0.1, write: 2.5, write1h: 4 }],
   [/claude-sonnet-5\b/, { in: 2, out: 10, read: 0.2, write: 2.5, write1h: 4 }],
+  [/claude-opus-4-[5-8]/, { in: 5, out: 25, read: 0.5, write: 6.25, write1h: 10 }],
+  [/claude-sonnet-4-[56]/, { in: 3, out: 15, read: 0.3, write: 3.75, write1h: 6 }],
+  [/claude-haiku-4-5/, { in: 1, out: 5, read: 0.1, write: 1.25, write1h: 2 }],
   [/claude-haiku-5-5/, { in: 0.1, out: 0.5, read: 0.01, write: 0.125, write1h: 0.2 }],
 ];
-export function priceFor(model) { return PRICES.find(([re]) => re.test(model))?.[1] || null; }
+export function priceFor(model) {
+  const m = String(model || '');
+  return PRICES.find(([re]) => re.test(m))?.[1] || (/^claude-/.test(m) ? TOP : null);
+}
+
+// Reserve-then-settle: a Claude call books its worst case before it starts and settles once its real cost is in the
+// ledger, so parallel batches (up to 4 on the desk) cannot each pass a nearly spent cap. llm.js routes on
+// committedToday(); the admin page and the ledger still show only spentToday().
+let reservedUsd = 0;
+export function estimateUsd(model, inputTokens, maxTokens) {
+  const p = priceFor(model); if (!p) return 0;
+  return ((inputTokens || 0) * p.in + (maxTokens || 0) * p.out) / 1e6;
+}
+export function reserve(usd) {
+  const amount = Math.max(0, Number(usd) || 0);
+  reservedUsd += amount;
+  let open = true;
+  return { usd: amount, settle() { if (open) { open = false; reservedUsd = Math.max(0, reservedUsd - amount); } } };
+}
+export const reservedToday = () => reservedUsd;
 export function costOf(model, u) {
   const p = priceFor(model); if (!p) return null;
   return ((u.in || 0) * p.in + (u.out || 0) * p.out + (u.read || 0) * p.read + (u.write || 0) * p.write + (u.write1h || 0) * p.write1h) / 1e6;
@@ -31,7 +59,9 @@ function flush() {
   writeDocSoon(DOC, structuredClone(ledger)); dirty = false;
 }
 setInterval(flush, 60_000).unref();
-process.on('exit', flush);
+// On the way out the ledger is queued as a kv row, which the shutdown's last step writes and waits for. (An 'exit'
+// handler started a database write that could never finish there.)
+onShutdown(flush);
 
 const empty = () => ({ calls: 0, items: 0, in: 0, out: 0, read: 0, write: 0, write1h: 0 });
 const add = (b, u, items) => { b.calls++; b.items += items; b.in += u.in; b.out += u.out; b.read += u.read; b.write += u.write; b.write1h = (b.write1h || 0) + u.write1h; };
@@ -76,6 +106,8 @@ function roll(buckets) {
 
 // Priced spend today (UTC day, as Anthropic bills): what the daily Claude budget (llm.js) is measured against.
 export function spentToday() { return roll([ledger.days[dayKey(Date.now())] || {}]).total.cost; }
+// What the cap is checked against: spent plus the worst case of the calls still running.
+export function committedToday() { return spentToday() + reservedUsd; }
 
 export function usageSummary() {
   const t = Date.now();

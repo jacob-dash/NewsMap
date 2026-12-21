@@ -10,7 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { store, searchArchive } from './store.js';
-import { writeDocSoon, dbState } from './pg/ready.js';
+import { writeDocSoon, dbState, kvFlushNow } from './pg/ready.js';
+import { onShutdown, drain } from './shutdown.js';
 import { startPublisher, publisherStatus } from './pg/publish.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
@@ -19,7 +20,7 @@ import { resumeTranslate, translateStatus } from './translate.js';
 import { startTraffic, trafficStatus } from './traffic.js';
 import { startElections, electionsStatus } from './elections.js';
 import { startHappenings, happeningsStatus } from './happenings.js';
-import { requireAuth, isAuthed, me, prepareAuth, ownProgram } from './auth.js';
+import { requireAuth, isAuthed, me, prepareAuth, ownProgram, thisPc } from './auth.js';
 import { ensureClusterKey } from './cluster-key.js';
 import { ensureNotesKey } from './notes-key.js';
 import { securityHeaders, sameOrigin, rateLimit, allowAttempt, notFound, isLocalRequest, siteOrigin } from './security.js';
@@ -54,7 +55,7 @@ import { startSites, sitesStatus } from './sites.js';
 import { startGatewayManager } from './omniroute.js';
 import { clipboardRoutes } from './routes/clipboard.js';
 import { gatewaySettings, startAnubis, anubisStatus } from './anubis.js';
-import { localKey, localKeyCookie, localSession } from './local-key.js';
+import { localKey, localKeyCookie, localSession, localKeyOk } from './local-key.js';
 import { clients, broadcast, openStream, pingAll } from './stream.js';
 import { eventTags } from './tags.js';
 
@@ -110,9 +111,11 @@ const healthCheck = () => {
   if (t.mode === 'claude' && store.queued > 50 && stale(store.stats.lastTriageAt || store.stats.startedAt, 30)) problems.push('triage has not run in 30 min');
   if (t.mode === 'heuristic' && llmAvailable()) problems.push(t.reason);
   if (!dbState.ok) problems.push('database unreachable');
+  if (dbState.lock?.state === 'reacquiring') problems.push('writer lock lost');
   // The tunnel is reported but never turns this into a 503: the server itself is fine, and restart-task.ps1 waits on a 200.
   const tunnel = tunnelStatus().state;
-  return { problems, details: { tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
+  const { state, since, lastError, holder, ended } = dbState.lock || {};
+  return { problems, details: { writer: { state, since, lastError, holder, ended }, tunnel, uptimeSec: Math.round(process.uptime()), events: store.events.size, queued: store.queued, triage: t.mode, lastTriageAt: store.stats.lastTriageAt, lastPollAt: lastPoll, now: new Date().toISOString() } };
 };
 healthRoute(app, healthCheck);
 // What the public tier (server/public) shows about the pipeline: kv row public:status, written by the publisher.
@@ -131,6 +134,12 @@ app.get('/api/archive', async (req, res) => {
   } catch (e) { res.status(e.status === 503 ? 503 : 500).json({ error: e.status === 503 ? e.message : 'The archive could not be searched' }); }
 });
 app.get('/api/me', me);
+// The restart script's first step (scripts/restart-task.ps1): save everything and answer when it is written, so the
+// task's hard stop that follows loses nothing. This PC with its local key only; the server keeps running.
+app.post('/api/admin/drain', async (req, res) => {
+  if (!thisPc(req) || !localKeyOk(req)) return res.status(403).json({ error: 'This PC with its local key only' });
+  res.json(await drain('restart requested'));
+});
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
@@ -185,7 +194,7 @@ setInterval(pingAll, 20000).unref();
 function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
-    stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, lastSave: store.lastFlush, clients: clients.size,
+    stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, lastSave: store.lastFlush, saveRetry: store.saveRetry, clients: clients.size,
     traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), t3Pins: t3PinsStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
     db: dbState, publish: publisherStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled, gateway: anubisStatus() },
@@ -249,7 +258,8 @@ startMuteKey();
 startActivity();
 startClipboard();
 startUsageLog();
-startMemoryGuard(() => store.flush());
+startMemoryGuard();
+onShutdown(kvFlushNow, { last: true }); // the kv/doc rows the other saves queued, and the database write queue
 // (A save on 'exit' is gone: the database write is asynchronous and would never finish there. The store saves every
 // 15 s and on SIGINT/SIGTERM.)
 startFetchPoolSweep();

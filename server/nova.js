@@ -107,11 +107,19 @@ const listening = () => new Promise((resolve) => {
   s.once('timeout', () => { s.destroy(); resolve(false); });
   s.once('error', () => resolve(false));
 });
-// True when that process id is a running Python (a stale pid file could otherwise point at an unrelated program).
-const isPython = (pid) => new Promise((resolve) => {
-  if (process.platform !== 'win32') { try { process.kill(pid, 0); resolve(true); } catch { resolve(false); } return; }
-  execFile('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10_000 }, (e, out) => resolve(!e && /^"pythonw?\.exe"/i.test(String(out).trim())));
+// True when that process id is a running Python (a stale pid file could otherwise point at an unrelated program), false
+// when it is not, null when the process list could not be read (tasklist can miss its deadline on a busy PC).
+export const isPython = (pid, { platform = process.platform, run = execFile } = {}) => new Promise((resolve) => {
+  if (platform !== 'win32') { try { process.kill(pid, 0); resolve(true); } catch { resolve(false); } return; }
+  run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10_000 }, (e, out) => resolve(e ? null : /^"pythonw?\.exe"/i.test(String(out).trim())));
 });
+// What nova.pid says: 'none', 'hers', 'stale' (safe to delete), or 'unknown' (leave everything as it is and look again).
+export async function pidVerdict(pid, { isAlive = alive, check = isPython } = {}) {
+  if (!pid) return 'none';
+  if (!isAlive(pid)) return 'stale';
+  const python = await check(pid);
+  return python === null ? 'unknown' : python ? 'hers' : 'stale';
+}
 const readPid = () => { try { const n = Number(fs.readFileSync(PID_FILE, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; } };
 // Only while the file still names that copy: a second NewsMap's copy of her that gave up at once (her port was taken)
 // used to remove the file of the copy that is running, and stop-nova.ps1 then found nothing to stop.
@@ -144,7 +152,9 @@ async function launch() {
   // A copy already adopted: a cheap look most of the time (tasklist is a process start, every 15 s), with the full
   // check every tenth time in case its process id has since been given to something else.
   const quick = pid && pid === adopted && ++polls % 10 && alive(pid);
-  const ours = quick || (pid && await isPython(pid)) ? pid : 0;
+  const verdict = quick ? 'hers' : await pidVerdict(pid);
+  if (verdict === 'unknown') return again(15_000);
+  const ours = verdict === 'hers' ? pid : 0;
   if (ours || await listening()) {
     if (ours !== adopted || !noted) { adopted = ours; noted = true; console.log(ours ? `[nova] already running (PID ${ours}, started by an earlier NewsMap); keeping it` : '[nova] already running (not started by NewsMap); leaving it alone'); }
     if (!ours && pid) dropPid(pid);

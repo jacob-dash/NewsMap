@@ -324,7 +324,7 @@
     const upds = ev.updates.slice(-4).reverse().map((u) => `<div class="upd"><span class="t">${ago(u.ts)} · ${esc(u.source)}</span><br>${esc(u.headline)}</div>`).join('');
     // Live traffic near the event (traffic.js fills this in asynchronously and re-renders the popup when ready).
     const tnow = ev.precision !== 'global' && window.NewsMap?.trafficNow ? window.NewsMap.trafficNow(ev.lat, ev.lon, () => { const m = state.markers.get(ev.id); if (m?.isPopupOpen()) m.setPopupContent(popupHtml(state.events.get(ev.id) || ev)); }) : '';
-    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.partial || ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div>${ev.followsUp ? `<div class="meta">Follow-up to: ${esc(ev.followsUp.headline || 'an earlier story')}</div>` : ''}<p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
+    return `<div class="pop"><button class="link share" data-share="${esc(ev.id)}" title="Copy a link to this event">link</button>${ev.partial || ev.sources.length + ev.updates.length >= 3 ? `<button class="link share" data-story="${esc(ev.id)}" title="Every report and update on this story, in order">timeline</button>` : ''}<button class="link share" data-similar="${esc(ev.id)}" title="Events like this one in the archive">similar</button><h3>${esc(ev.headline)}</h3><div class="meta"><b>${esc(CAT_LABEL[ev.category] || ev.category)}</b> · sev ${ev.severity} · ${esc(placeStr(ev))} · ${ago(ev.lastUpdate)}${ev.status !== 'new' ? ` · <b>${ev.status}</b>` : ''}${ev.archived ? ' · <b>archived</b>' : ''}</div>${ev.followsUp ? `<div class="meta">Follow-up to: ${esc(ev.followsUp.headline || 'an earlier story')}</div>` : ''}<p>${esc(ev.summary || '')}</p>${tnow ? `<div class="tnow">${tnow}</div>` : ''}${upds}<div class="src">${srcs}</div></div>`;
   }
   // Shareable link: /e/<id> opens the map on that event (served with title tags for link previews).
   const shareUrl = (id) => `${location.origin}/e/${encodeURIComponent(id)}`;
@@ -375,7 +375,7 @@
 
   // ---- Feed ----
   const feedList = $('#feedList');
-  const sorted = () => [...state.events.values()].filter((ev) => visible(ev) && inPlace(ev)).sort((a, b) => Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate));
+  const sorted = () => [...state.events.values()].filter((ev) => visible(ev) && inPlace(ev)).sort((a, b) => (state.archive && state.search ? a.rank - b.rank : 0) || Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate));
 
   function itemHtml(ev) {
     const pips = [1, 2, 3, 4, 5].map((i) => `<i class="${i <= ev.severity ? 'on' : ''}"></i>`).join('');
@@ -570,7 +570,7 @@
     try { const r = await fetch(`/api/archive?q=${encodeURIComponent(state.search)}&limit=300`); j = await r.json(); if (!r.ok || !Array.isArray(j.events)) throw new Error(j.error || `HTTP ${r.status}`); }
     catch { if (seq === archiveSeq) feedList.innerHTML = '<div class="empty">The archive could not be searched just now. Try again in a moment.</div>'; return; } // it used to stay on "Searching" for good
     if (seq !== archiveSeq) return;
-    for (const ev of j.events) { ev.archived = true; if (!state.events.has(ev.id)) ingest(ev); }
+    j.events.forEach((ev, i) => { ev.archived = true; ev.rank = i; if (!state.events.has(ev.id)) ingest(ev); }); // rank: the server puts the best matches first
     applyFilters();
   }
   // /e/<id> or ?e=<id>: open on that event once the live set is in; fall back to the archive.
@@ -675,6 +675,11 @@
   };
   $('#minSev').value = state.minSev; $('#minSevVal').textContent = state.minSev;
   $('#minSev').oninput = (e) => { state.minSev = Number(e.target.value); $('#minSevVal').textContent = state.minSev; ls.set('nm.minSev', String(state.minSev)); applyFilters(); };
+  document.addEventListener('click', (e) => {
+    const ev = state.events.get(e.target.closest('[data-similar]')?.dataset.similar); if (!ev) return;
+    state.search = $('#search').value = ev.headline.replace(/,/g, ' ').slice(0, 200); // a comma would mean "or"
+    $('#window').value = 'archive'; $('#window').onchange({ target: $('#window') });
+  });
   let st; $('#search').oninput = (e) => { clearTimeout(st); st = setTimeout(() => { state.search = e.target.value.trim(); if (state.archive) loadArchive(); else applyFilters(); }, state.archive ? 400 : 150); };
   $('#newBanner').onclick = () => { feedList.scrollTo({ top: 0, behavior: 'smooth' }); releaseHeld(); };
   feedList.addEventListener('scroll', () => { if (!isScrolled() && held.size) releaseHeld(); }, { passive: true });

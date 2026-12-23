@@ -52,6 +52,9 @@ export function getPool() {
   });
   // An idle client whose connection drops (database restart) emits here; without a handler that would crash node.
   pool.on('error', (e) => console.warn(`[pg] idle connection lost: ${e.code || e.message}`));
+  // pg-pool takes its own listener off a client while it is out on loan (a transaction, a query), so a connection that
+  // drops just then would end node (2026-12-22). Whoever holds the client gets the failure from its query.
+  pool.on('connect', (c) => c.on('error', (e) => console.warn(`[pg] pooled connection lost: ${e.code || e.message}`)));
   return pool;
 }
 

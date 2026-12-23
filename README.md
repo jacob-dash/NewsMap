@@ -373,7 +373,7 @@ NewsMap/
 <details>
 <summary><b>Persistence and the API</b></summary>
 
-- The last 72 hours of events persist in `data/state.json`, so a restart doesn't re-flood the map. Older events move to a searchable daily archive.
+- The last 72 hours of events persist in `data/state.json`, so a restart doesn't re-flood the map. Older events move to a searchable daily archive. Its search lists the events with every word as typed, newest first, then up to 50 of the nearest: most of the words, in any form (PostgreSQL full text, no model). "similar" in an event's popup searches with its headline.
 - Every event has a permanent link at `/e/<id>`, with preview tags for sharing.
 - `/api/health` returns 200 while feeds are polling and triage keeps up, and 503 otherwise, which suits an uptime probe.
 - Daily logs are written to `data/logs/`.

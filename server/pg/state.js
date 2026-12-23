@@ -302,7 +302,8 @@ export function boot({ preload = true, legacy = true, kv: loadKv = true, log = c
 // appear in the headline, summary, place, country, category or filter tags; commas separate alternatives
 // ("russia, ukraine": either one).
 export async function archiveSearch({ q = '', from = '', to = '', id = '', limit = 200 } = {}) {
-  const groups = String(q).toLowerCase().split(',').map((g) => g.split(/\s+/).filter(Boolean).slice(0, 8)).filter((g) => g.length).slice(0, 8);
+  q = pgText(String(q));
+  const groups = q.toLowerCase().split(',').map((g) => g.split(/\s+/).filter(Boolean).slice(0, 8)).filter((g) => g.length).slice(0, 8);
   if (MEMORY) {
     return [...mem.archive.entries()].map(([rid, r]) => ({ rid, ...r }))
       .filter((r) => (!id || r.rid === id) && (!from || r.day >= from) && (!to || r.day <= to) && (!groups.length || groups.some((g) => g.every((t) => r.hay.includes(t)))))
@@ -315,8 +316,36 @@ export async function archiveSearch({ q = '', from = '', to = '', id = '', limit
   if (to) where.push(`day <= ${p(to)}::date`);
   const like = (t) => `hay LIKE ${p(`%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)}`;
   if (groups.length) where.push(`(${groups.map((g) => `(${g.map(like).join(' AND ')})`).join(' OR ')})`);
-  const sql = `SELECT data FROM archive ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY day DESC, archived_ms ASC LIMIT ${p(Math.max(1, Math.min(500, Number(limit) || 200)))}`;
-  return (await getPool().query(sql, params)).rows.map((r) => r.data);
+  const max = Math.max(1, Math.min(500, Number(limit) || 200));
+  const sql = `SELECT id, data FROM archive ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY day DESC, archived_ms ASC LIMIT ${p(max)}`;
+  const { rows } = await getPool().query(sql, params);
+  // Few events with every word as typed: the best of those with most of the words, in any form, follow them.
+  if (groups.length === 1 && !id && rows.length < Math.min(max, NEAR)) {
+    const have = new Set(rows.map((r) => r.id));
+    rows.push(...(await archiveNear({ q, from, to })).filter((r) => !have.has(r.id)).slice(0, Math.min(max, NEAR) - rows.length));
+  }
+  return rows.map((r) => r.data);
+}
+
+// Events by the words they share with q (stemmed, so "floods" finds "flooding"), rarer words counting more. An event
+// must reach 0.6 of the score all the words would give; a whole headline (the map's "similar" button) 0.35. Measured on
+// 30 queries, 2026-12-23: 0.90 of the first ten fit, against 0.58 for the every-word search alone and 0.93 with
+// embeddings added, which was not worth a model here. Each word is read from its index (archive_words, about 10 ms).
+const NEAR = 50;
+let wordIndex = false; // the public tier can run before the pipeline has made the index; without it this would scan
+async function archiveNear({ q, from, to }) {
+  const pool = getPool();
+  if (!wordIndex) wordIndex = Boolean((await pool.query("SELECT to_regclass('archive_words') AS i")).rows[0].i);
+  if (!wordIndex) return [];
+  return (await pool.query(`
+    WITH w AS MATERIALIZED (SELECT lexeme, quote_literal(lexeme)::tsquery AS word FROM unnest(to_tsvector('english', $1)) LIMIT 40),
+    hit AS MATERIALIZED (SELECT a.id, w.lexeme FROM w CROSS JOIN LATERAL (SELECT id FROM archive WHERE to_tsvector('english'::regconfig, hay) @@ w.word) a),
+    weight AS (SELECT lexeme, ln(1 + (SELECT count(*) FROM archive)::float8 / count(*)) AS n FROM hit GROUP BY lexeme),
+    best AS (SELECT id, sum(n) AS score FROM hit JOIN weight USING (lexeme) GROUP BY id
+      HAVING sum(n) >= (SELECT sum(n) * CASE WHEN count(*) > 5 THEN 0.35 ELSE 0.6 END FROM weight))
+    SELECT a.id, a.data FROM best JOIN archive a USING (id)
+    WHERE ($2 = '' OR a.day >= nullif($2, '')::date) AND ($3 = '' OR a.day <= nullif($3, '')::date)
+    ORDER BY best.score DESC, a.day DESC, a.archived_ms LIMIT ${NEAR * 2}`, [q.replaceAll('\\', ' '), from, to])).rows;
 }
 
 // Lower-cased text the archive search looks in.

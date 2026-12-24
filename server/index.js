@@ -91,7 +91,7 @@ const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;'
 // An id that is not live is looked up in the archive, which reads every day file: limited like /api/archive.
 app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   const id = String(req.params.id).slice(0, 40);
-  let ev = store.events.get(id);
+  let ev = store.events.get(id) || store.expired.get(id); // expired: aged out, not in the archive yet
   // Only an id that could be one is looked up on disk, and every address together shares one budget for it.
   if (!ev && /^[\w-]{1,40}$/.test(id) && archiveBudget(req)) ev = (await searchArchive({ id, limit: 1 }).catch(() => []))[0];
   const title = ev ? ev.headline : 'News';

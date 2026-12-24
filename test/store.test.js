@@ -145,6 +145,7 @@ test('pruned events land in the archive and can be searched by text and id', asy
   store.upsertEvent(ev('old1', 'Cyclone makes landfall near Beira', { category: 'disaster', firstSeen: old, lastUpdate: old, lastSeen: old, place: 'Beira', country: 'Mozambique', countryCode: 'MZ' }));
   store.upsertEvent(ev('live1', 'Protest in Lima turns violent'));
   store.prune();
+  await store.flush(); // the archive row goes out with the save that removes the live one
   assert.equal(store.events.size, 1);
   assert.ok(store.events.has('live1'));
   const hits = await searchArchive({ q: 'cyclone beira' });

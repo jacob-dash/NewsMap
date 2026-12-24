@@ -168,10 +168,12 @@ const deskWin = mkWindow();   // items sent to the main (expensive) model
 // The same headline arrives from several feeds (five Google News editions, a wire and its syndications) within minutes;
 // screening it five times is wasted money. The first copy goes through, later copies are dropped for six hours.
 const seenTitles = new Map(); // hash of the normalised title (16 hex characters, not the title itself) -> when first seen
-function isRepeatTitle(item) {
+export function isRepeatTitle(item) {
   const words = [...tokens(item.title)];
   if (words.length < 3) return false;
-  const k = sha1(words.sort().join(' ')).slice(0, 16);
+  // The word split leaves out short numbers: with only the words, "kills 30" was a repeat of "kills 12" and an aftershock
+  // a repeat of the main quake.
+  const k = sha1([...words.sort(), ...(String(item.title).match(/\d+(?:[.,]\d+)?/g) || []).sort()].join(' ')).slice(0, 16);
   const now = Date.now();
   const t = seenTitles.get(k);
   if (t && now - t < 6 * 3600_000) return true;
@@ -329,13 +331,19 @@ const pairKey = (p) => (p.a.id < p.b.id ? `${p.a.id}|${p.b.id}` : `${p.b.id}|${p
 // until there are MERGE_MIN of them or the first has waited MERGE_MAX_WAIT_MS; a call still takes at most 60 pairs
 // (the answer is only the numbers of the matching pairs, far below its 1,000-token cap).
 const MERGE_MIN = 16, MERGE_MAX_WAIT_MS = 15 * 60_000;
+// Pairs one call may hold.
+const MERGE_CAP = config.sphere.enabled ? 5 : 60;
 let mergePendingSince = 0;
+// Whether to ask now: there is a full call, the usual minimum, or the first pair has waited long enough. (Until 2026-12-24
+// the pairs were cut to 5 on Sphere first and then counted against the 16, so every check waited the full 15 minutes.)
+export const mergeDue = ({ waiting, cap, since, now }) => waiting > 0 && (waiting >= Math.min(MERGE_MIN, cap) || now - since >= MERGE_MAX_WAIT_MS);
 async function mergeCheck() {
   if (!llmAvailable() || Date.now() < backoffUntil) return;
-  const pairs = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p))).slice(0, config.sphere.enabled ? 5 : 60);
-  if (!pairs.length) { mergePendingSince = 0; return; }
+  const waiting = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p)));
+  if (!waiting.length) { mergePendingSince = 0; return; }
   if (!mergePendingSince) mergePendingSince = Date.now();
-  if (pairs.length < MERGE_MIN && Date.now() - mergePendingSince < MERGE_MAX_WAIT_MS) return;
+  if (!mergeDue({ waiting: waiting.length, cap: MERGE_CAP, since: mergePendingSince, now: Date.now() })) return;
+  const pairs = waiting.slice(0, MERGE_CAP);
   mergePendingSince = 0;
   const hhmm = (t) => String(t || '').slice(5, 16).replace('T', ' ');
   // Each event once (an event often sits in several pairs), then the pairs as two references: about half the input.

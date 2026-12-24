@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { SeenSet, seenKeyText } from './seen.js';
 import { config } from './config.js';
-import { tokens, tokensOf, jaccard, hoursAgo, haversineKm } from './util.js';
+import { tokens, tokensOf, jaccard, hoursAgo, haversineKm, quakeMagnitude, otherQuake } from './util.js';
 import { translate } from './translate.js';
 import { countryAnchor } from './gazetteer.js';
 import { eventTags } from './tags.js';
@@ -32,18 +32,16 @@ const fingerprint = (json) => crypto.createHash('sha1').update(json).digest('bas
 // Events that age out of the live store go to table archive (one row per event, the day it started), so the map can
 // search past days and a pin's link keeps working. Each row is trimmed to what the page shows. Days older than
 // ARCHIVE_DAYS are deleted. (Until 2026-12-09 these were data/archive/YYYY-MM-DD.jsonl files.)
-function archive(events) {
-  const ops = [], now = Date.now();
-  let n = 0;
-  for (const e of events) {
-    const day = String(e.firstSeen || e.lastUpdate).slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-    const slim = { ...e, tags: eventTags(e), sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
-    ops.push({ t: 'archive', id: String(e.id), day, archivedMs: now + n++, hay: archiveHay(slim), data: slim });
-  }
-  ops.push({ t: 'archivePrune', before: new Date(Date.now() - config.archiveDays * 86400_000).toISOString().slice(0, 10) });
-  return write(ops).catch((e) => console.error('[store] archive', e.code || e.message));
+// The archive row and the delete of the live row go out in one transaction, as part of a save (flushNow): until then the
+// event waits in store.expired and its live row stays. Until 2026-12-24 the archive was written on its own, a failure was
+// only logged, and the next save deleted the live row: every story that expired while the database was away was lost.
+function archiveOp(e, archivedMs) {
+  const day = String(e.firstSeen || e.lastUpdate).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const slim = { ...e, tags: eventTags(e), sources: e.sources.slice(-8), updates: (e.updates || []).slice(-6), archived: true };
+  return { t: 'archive', id: String(e.id), day, archivedMs, hay: archiveHay(slim), data: slim };
 }
+const archivePruneOp = () => ({ t: 'archivePrune', before: new Date(Date.now() - config.archiveDays * 86400_000).toISOString().slice(0, 10) });
 
 // Kept for callers of the file era; finished days are no longer files, so there is nothing to gzip.
 export const gzipArchive = () => 0;
@@ -74,6 +72,13 @@ export const isWideItem = (it) => !it.direct && (it.trust || 1) <= 1 && ((it.tie
 // headline): it orders the feed and drives "just now". `lastSeen` is the last attached source of any kind: it keeps the
 // event in the clustering window and decides expiry. A tenth outlet repeating a six-hour-old story must not bump it.
 const activity = (e) => Date.parse(e.lastSeen || e.lastUpdate);
+
+// The magnitude an event is about: its headline's, or its first report's.
+const eventMagnitude = (e) => quakeMagnitude(e.headline) ?? quakeMagnitude(e.sources[0]?.title);
+// Two entries of one earthquake catalogue (USGS) are two quakes by definition: a revised one keeps its link and attaches.
+const twoFromOneCatalogue = (a, b) => Boolean(a.direct && b.direct && a.sources[0]?.sourceId === b.sources[0]?.sourceId && a.sources[0]?.url !== b.sources[0]?.url);
+// Headline similarity from which two events count as one without asking a model (mergeDuplicates).
+export const SAME = 0.6;
 
 // Token sets of an event's most recent source titles (capped: the fuzzy-match budget).
 const srcTokens = (e) => e.sources.slice(-10).map((src) => tokens(src.title));
@@ -120,6 +125,7 @@ class Store extends EventEmitter {
     this.dirty = false;
     this.changed = new Set();
     this.saved = new Map();      // eventId -> fingerprint of the row in the database
+    this.expired = new Map();    // eventId -> event that aged out and is not in the archive yet (see archiveOp)
     this.sweptAt = Date.now();
     this.lastFlush = null;       // { at, ms, rows, deleted, bytes } of the last save that wrote anything
     this.flushing = null;        // the save in flight (one at a time)
@@ -196,7 +202,7 @@ class Store extends EventEmitter {
       else if (sweep && !ids.has(id)) { const j = JSON.stringify(e); if (fingerprint(j) !== this.saved.get(id)) { ids.add(id); json.set(id, j); } }
     }
     if (sweep) this.sweptAt = Date.now();
-    if (!this.dirty && !ids.size && !gone.length && !this.seenNew.k.length) return;
+    if (!this.dirty && !ids.size && !gone.length && !this.expired.size && !this.seenNew.k.length) return;
     // The queues as they are now (copies: triage keeps working while the batches go out), and how many seen keys this
     // save covers (keys marked meanwhile wait for the next one).
     let queues = null;
@@ -233,9 +239,19 @@ class Store extends EventEmitter {
         for (const [id, p] of prints) this.saved.set(id, p);
         done.rows += ops.length; done.bytes += bytes; done.batches++;
       }
-      // 2. Removed events. An id that came back meanwhile is left alone (it is saved as new next time).
+      // 2. Expired events: into the archive and out of the live table in one transaction, or neither.
+      const expired = [...this.expired.values()];
+      for (let d = 0; d < expired.length; d += FLUSH_ROWS) {
+        const part = expired.slice(d, d + FLUSH_ROWS).filter((e) => !this.events.has(e.id));
+        const at = Date.now();
+        await write([...part.map((e, n) => archiveOp(e, at + n)).filter(Boolean), ...part.map((e) => ({ t: 'eventDel', id: e.id })), ...(d ? [] : [archivePruneOp()])]);
+        for (const e of expired.slice(d, d + FLUSH_ROWS)) this.expired.delete(e.id);
+        for (const e of part) this.saved.delete(e.id);
+        done.deleted += part.length; done.batches++;
+      }
+      // Events removed by hand or by a merge. An id that came back meanwhile is left alone (it is saved as new next time).
       for (let d = 0; d < gone.length; d += FLUSH_DELETES) {
-        const part = gone.slice(d, d + FLUSH_DELETES).filter((id) => !this.events.has(id));
+        const part = gone.slice(d, d + FLUSH_DELETES).filter((id) => !this.events.has(id) && !this.expired.has(id) && this.saved.has(id));
         if (!part.length) continue;
         await write(part.map((id) => ({ t: 'eventDel', id })));
         for (const id of part) this.saved.delete(id);
@@ -269,9 +285,8 @@ class Store extends EventEmitter {
 
   prune() {
     const cutoff = hoursAgo(config.maxAgeHours);
-    const gone = [];
-    for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); gone.push(e); }
-    if (gone.length) archive(gone);
+    for (const [id, e] of this.events) if (activity(e) < cutoff) { this.events.delete(id); this.expired.set(id, e); }
+    if (this.expired.size) this.flush(); // not forced: while the database is away this waits for the next try with the rest
     const seenCutoff = hoursAgo(config.maxAgeHours * 2);
     this.seen.prune(seenCutoff);
     if (Date.now() - this.seenPrunedAt > 24 * 3600_000) {
@@ -355,10 +370,11 @@ class Store extends EventEmitter {
     if (t.size < 3) return null;
     // jaccard(t, b), with the title's words in an array: one title is compared with some 4,000 others, and walking a
     // Set made a new iterator for each of them (the largest single source of garbage in this server).
-    const words = [...t], n = words.length;
+    const words = [...t], n = words.length, magnitude = quakeMagnitude(title);
     const score = (b) => { if (!b.size) return 0; let inter = 0; for (let i = 0; i < n; i++) if (b.has(words[i])) inter++; return inter / (n + b.size - inter); };
     let best = null, bestScore = 0;
     for (const e of pool) {
+      if (magnitude != null && otherQuake(magnitude, eventMagnitude(e))) continue; // an aftershock is not the main quake
       let s = score(tokensOf(e.headline));
       for (let i = Math.max(0, e.sources.length - FUZZY_SOURCES); i < e.sources.length; i++) { const x = score(tokensOf(e.sources[i].title)); if (x > s) s = x; }
       if (s > bestScore) { bestScore = s; best = e; }
@@ -381,14 +397,17 @@ class Store extends EventEmitter {
   duplicateCandidates(min, max = Infinity, hours = 12) {
     const recent = this.recentEvents(24, 600);
     // Tokens and start times once per event, not once per pair: 600 events are 180,000 pairs.
-    const pre = recent.map((e) => ({ t: tokens(e.headline), s: srcTokens(e), first: Date.parse(e.firstSeen) }));
+    const pre = recent.map((e) => ({ t: tokens(e.headline), s: srcTokens(e), first: Date.parse(e.firstSeen), mag: eventMagnitude(e) }));
     const out = [];
     for (let i = 0; i < recent.length; i++) for (let j = i + 1; j < recent.length; j++) {
       const a = recent[i], b = recent[j];
       if (a.countryCode && b.countryCode && a.countryCode !== b.countryCode) continue;
       const apart = Math.abs(pre[i].first - pre[j].first);
       if (apart > hours * 3600_000) continue;
-      const score = this.pairScore(a, b, pre[i].t, pre[j].t, pre[i].s, pre[j].s);
+      if (twoFromOneCatalogue(a, b)) continue;
+      let score = this.pairScore(a, b, pre[i].t, pre[j].t, pre[i].s, pre[j].s);
+      // Two magnitudes too far apart for one quake: never merged on the words alone, the model may still say they are one.
+      if (score >= SAME && otherQuake(pre[i].mag, pre[j].mag)) score = SAME - 0.01;
       // Same place name, or pinned within 60 km of each other and started within six hours: two outlets can describe
       // one attack with hardly a word in common ("truck bomb hits police station" / "explosion on Pan-American highway").
       const near = (a.place && a.place === b.place && a.category === b.category)
@@ -430,7 +449,10 @@ class Store extends EventEmitter {
   mergeDuplicates() {
     const gone = new Set();
     let merged = 0;
-    for (const { a, b } of this.duplicateCandidates(0.6, Infinity, 6)) {
+    for (const { a, b, score } of this.duplicateCandidates(SAME, Infinity, 6)) {
+      // The candidates include pairs at one place from half that likeness on: those are for the model to judge, not to be
+      // merged here (until 2026-12-24 they were, so two incidents in one city within six hours became one).
+      if (score < SAME) continue;
       if (gone.has(a.id) || gone.has(b.id)) continue;
       const [keep, drop] = Date.parse(a.firstSeen) <= Date.parse(b.firstSeen) ? [a, b] : [b, a];
       this.mergeEvents(keep, drop); gone.add(drop.id); merged++;

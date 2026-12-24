@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { store, searchArchive } from './store.js';
-import { writeDocSoon, dbState, kvFlushNow } from './pg/ready.js';
+import { writeDocSoon, dbState, kvFlushNow, mergeGet, mergeList } from './pg/ready.js';
 import { onShutdown, drain } from './shutdown.js';
 import { errors, reportRequest } from './pg/errors.js';
 import { startPublisher, publisherStatus } from './pg/publish.js';
@@ -94,6 +94,8 @@ app.get('/e/:id', rateLimit('share', 30), async (req, res) => {
   let ev = store.events.get(id) || store.expired.get(id); // expired: aged out, not in the archive yet
   // Only an id that could be one is looked up on disk, and every address together shares one budget for it.
   if (!ev && /^[\w-]{1,40}$/.test(id) && archiveBudget(req)) ev = (await searchArchive({ id, limit: 1 }).catch(() => []))[0];
+  // Folded into another event since the link was shared: that one shows it.
+  if (!ev && /^ev_\w{1,40}$/.test(id)) { const m = await mergeGet(id).catch(() => null); if (m && store.events.has(m.keep_id)) return res.redirect(302, `/e/${encodeURIComponent(m.keep_id)}`); }
   const title = ev ? ev.headline : 'News';
   const desc = ev ? `${ev.summary || ''} ${ev.place ? `(${ev.place}${ev.country && ev.country !== ev.place ? `, ${ev.country}` : ''})` : ''}`.trim() : 'Live world news map';
   const meta = `<meta property="og:title" content="${escHtml(title)}" /><meta property="og:description" content="${escHtml(desc)}" /><meta property="og:type" content="article" /><meta property="og:url" content="${escHtml(`${siteOrigin(req)}/e/${encodeURIComponent(id)}`)}" /><meta name="description" content="${escHtml(desc)}" />`;
@@ -146,6 +148,13 @@ app.post('/api/admin/drain', async (req, res) => {
 });
 // "Retry now" on the admin page: clears an API pause (rate limit, spend limit, rejected key) and tries at once.
 app.post('/api/admin/ai/resume', requireAuth, rateLimit('ai-resume', 6), async (req, res) => { resumeTranslate(); const triage = await resumeTriage(); console.log(`[triage] resume requested: ${triage.mode}`); res.json({ triage, lastError: triage.mode === 'claude' ? null : store.stats.lastError || null }); });
+// The merge log: the last events folded into another one, and taking one back (store.js undoMerge).
+app.get('/api/admin/merges', requireAuth, rateLimit('merges', 30), async (req, res) => { res.json({ merges: await mergeList(60) }); });
+app.post('/api/admin/merges/:id/undo', requireAuth, rateLimit('merge-undo', 30), async (req, res) => {
+  const ev = await store.undoMerge(String(req.params.id).slice(0, 60));
+  if (!ev) return res.status(404).json({ error: 'This merge is no longer in the log' });
+  res.json({ ok: true, id: ev.id });
+});
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { writeDocSoon('perf-last.json', req.body); res.json({ ok: true }); });
 animeRoutes(app);

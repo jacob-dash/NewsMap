@@ -74,7 +74,9 @@ export const config = {
   // fully triaged on DESK_MODEL_WIDE instead).
   stage1Model: (process.env.STAGE1_MODEL || process.env.WIDE_NET_MODEL || 'newsmap-screen').trim(),
   stage1BatchSize: num(process.env.STAGE1_BATCH_SIZE, sphereEnabled ? 16 : 120),
-  stage1MinScore: num(process.env.STAGE1_MIN_SCORE, 60),
+  // 57 on the local model: there it lets through as much noise as before (10 %) and finds 72 % of the labelled must-keep
+  // items instead of 56 % (scripts/eval.mjs, 2026-12-24). 55 would find 82 %, with half as much again for the desk to read.
+  stage1MinScore: num(process.env.STAGE1_MIN_SCORE, sphereEnabled ? 57 : 60),
   deskItemsPerHour: num(process.env.DESK_ITEMS_PER_HOUR, 250),
   // Hybrid desk: shortlist items from trusted sources (wires, majors, official channels: trust >= 2) go to TRIAGE_MODEL;
   // items from the wide net (trust 1) get the same full triage on this cheaper model.

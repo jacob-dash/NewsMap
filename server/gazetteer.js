@@ -138,6 +138,22 @@ export function findPlaceInText(text) {
   return best;
 }
 
+// Every country a text names, by its name, people or a big city: Set of codes. Names are matched as written with a
+// capital ("male" is not Malé), and names that are as often something else are left out.
+const AMBIGUOUS = new Set(['georgia', 'jordan', 'chad', 'niger', 'guinea', 'male', 'bali', 'texas', 'valencia', 'birmingham', 'manchester', 'hyderabad', 'nato', 'eu', 'european union']);
+// US states count as the US; Georgia and Washington are left out (a country, a city that is listed anyway).
+const STATES = 'Alabama,Alaska,Arizona,Arkansas,California,Colorado,Connecticut,Delaware,Florida,Hawaii,Idaho,Illinois,Indiana,Iowa,Kansas,Kentucky,Louisiana,Maine,Maryland,Massachusetts,Michigan,Minnesota,Mississippi,Missouri,Montana,Nebraska,Nevada,New Hampshire,New Jersey,New Mexico,New York,North Carolina,North Dakota,Ohio,Oklahoma,Oregon,Pennsylvania,Rhode Island,South Carolina,South Dakota,Tennessee,Texas,Utah,Vermont,Virginia,West Virginia,Wisconsin,Wyoming';
+const NAMED = new Map(STATES.toLowerCase().split(',').map((name) => [name, 'US']));
+for (const [k, cc] of NAME_TO_CC) if (!AMBIGUOUS.has(k)) NAMED.set(k, cc);
+for (const [name, cc] of CITIES) if (cc && !AMBIGUOUS.has(name.toLowerCase())) NAMED.set(name.toLowerCase(), cc);
+const NAMED_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${[...NAMED.keys()].sort((a, b) => b.length - a.length).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+export function countriesIn(text) {
+  const out = new Set();
+  for (const m of String(text || '').matchAll(NAMED_RE)) if (m[1][0] !== m[1][0].toLowerCase()) out.add(NAMED.get(m[1].toLowerCase()));
+  if (/\bUS\b/.test(text)) out.add('US'); // not "us"
+  return out;
+}
+
 // Seats of government. A story placed only at country level ("Russia says it downed 850 drones") is pinned here, not at
 // the geographic middle: the middle of Russia is empty Siberia, of Canada the tundra, of Australia the outback. The
 // centroid above is still what coordinates are sanity-checked against (Vladivostok is far from Moscow but fine).

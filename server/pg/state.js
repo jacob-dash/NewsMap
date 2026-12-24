@@ -14,7 +14,7 @@ const MEMORY = process.env.NEWSMAP_STORE === 'memory';
 export const dbState = { backend: MEMORY ? 'memory' : 'postgres', ok: false, error: null, since: Date.now(), writes: 0, failures: 0, lastWriteMs: 0, lastWriteAt: null, preload: null };
 
 // ---- memory backend (tests) ----
-const mem = { events: new Map(), kv: new Map(), translations: new Map(), ship_static: new Map(), geocache: new Map(), seen: new Map(), archive: new Map() };
+const mem = { events: new Map(), kv: new Map(), translations: new Map(), ship_static: new Map(), geocache: new Map(), seen: new Map(), archive: new Map(), merges: new Map() };
 export const memoryTables = mem; // tests look inside
 
 // ---- operations ----
@@ -23,6 +23,7 @@ export const memoryTables = mem; // tests look inside
 // { t: 'ship', mmsi, data }                     { t: 'shipClear' }         { t: 'geo', key, data }
 // { t: 'seen', k: [bigint as string], ts: [s] } { t: 'seenPrune', before: s }
 // { t: 'archive', id, day, archivedMs, hay, data }                         { t: 'archivePrune', before: 'YYYY-MM-DD' }
+// { t: 'merge', id, keepId, at, by, headline, into, json }          { t: 'mergeDel', id }      { t: 'mergePrune', before: ms }
 function applyMemory(ops) {
   for (const o of ops) {
     switch (o.t) {
@@ -38,6 +39,9 @@ function applyMemory(ops) {
       case 'seenPrune': for (const [k, ts] of mem.seen) if (ts < o.before) mem.seen.delete(k); break;
       case 'archive': mem.archive.set(o.id, { day: o.day, archived_ms: o.archivedMs, hay: o.hay, data: JSON.parse(pgJson(o.data)) }); break;
       case 'archivePrune': for (const [id, r] of mem.archive) if (r.day < o.before) mem.archive.delete(id); break;
+      case 'merge': mem.merges.set(o.id, { id: o.id, keep_id: o.keepId, at_ms: o.at, made_by: o.by, headline: o.headline, into_headline: o.into, data: JSON.parse(pgJsonText(o.json)) }); break;
+      case 'mergeDel': mem.merges.delete(o.id); break;
+      case 'mergePrune': for (const [id, r] of mem.merges) if (r.at_ms < o.before) mem.merges.delete(id); break;
       default: throw new Error(`unknown operation ${o.t}`);
     }
   }
@@ -71,6 +75,13 @@ export async function applyOps(c, ops) {
       [[...last.keys()], [...last.values()].map((o) => o.lastSeenMs), [...last.values()].map((o) => (o.json !== undefined ? pgJsonText(o.json) : pgJson(o.data)))]);
     }
     if (by.has('eventDel')) await c.query('DELETE FROM events WHERE id = ANY($1::text[])', [by.get('eventDel').map((o) => o.id)]);
+    for (const o of by.get('merge') || []) {
+      await c.query(`INSERT INTO merges (id, keep_id, at_ms, data, made_by, headline, into_headline) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+        ON CONFLICT (id) DO UPDATE SET keep_id = excluded.keep_id, at_ms = excluded.at_ms, data = excluded.data, made_by = excluded.made_by, headline = excluded.headline, into_headline = excluded.into_headline`,
+      [o.id, o.keepId, o.at, pgJsonText(o.json), o.by ?? null, pgText(o.headline || ''), pgText(o.into || '')]);
+    }
+    if (by.has('mergeDel')) await c.query('DELETE FROM merges WHERE id = ANY($1::text[])', [by.get('mergeDel').map((o) => o.id)]);
+    for (const o of by.get('mergePrune') || []) await c.query('DELETE FROM merges WHERE at_ms < $1', [o.before]);
     if (by.has('kv')) {
       const last = new Map(by.get('kv').map((o) => [o.key, o]));
       await c.query(`INSERT INTO kv (key, value, updated_ms) SELECT k, v, $3 FROM unnest($1::text[], $2::jsonb[]) AS u(k, v)
@@ -346,6 +357,18 @@ async function archiveNear({ q, from, to }) {
     SELECT a.id, a.data FROM best JOIN archive a USING (id)
     WHERE ($2 = '' OR a.day >= nullif($2, '')::date) AND ($3 = '' OR a.day <= nullif($3, '')::date)
     ORDER BY best.score DESC, a.day DESC, a.archived_ms LIMIT ${NEAR * 2}`, [q.replaceAll('\\', ' '), from, to])).rows;
+}
+
+// The merge log (store.js): one merge by the id of the event that went, and the newest ones for the admin page.
+export async function mergeGet(id) {
+  if (MEMORY) return mem.merges.get(id) || null;
+  return (await getPool().query('SELECT id, keep_id, at_ms::float8 AS at_ms, data FROM merges WHERE id = $1', [pgText(String(id))])).rows[0] || null;
+}
+export async function mergeList(limit = 50) {
+  const row = (r) => ({ id: r.id, keepId: r.keep_id, at: new Date(Number(r.at_ms)).toISOString(), by: r.made_by, headline: r.headline, into: r.into_headline });
+  if (MEMORY) return [...mem.merges.values()].sort((a, b) => b.at_ms - a.at_ms).slice(0, limit).map(row);
+  return (await getPool().query(`SELECT id, keep_id, at_ms::float8 AS at_ms, made_by, headline, into_headline
+    FROM merges ORDER BY at_ms DESC LIMIT $1`, [Math.max(1, Math.min(200, Number(limit) || 50))])).rows.map(row);
 }
 
 // Lower-cased text the archive search looks in.

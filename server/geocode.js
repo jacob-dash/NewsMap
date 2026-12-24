@@ -1,7 +1,7 @@
 // Nominatim (OpenStreetMap) refinement with a disk cache and a strict 1 request/second queue (their usage policy).
 // Claude provides approximate coordinates; this snaps city/region-level places to exact ones when possible.
 import { config } from './config.js';
-import { countryCentroid, countryCode, countryName, findPlaceInText } from './gazetteer.js';
+import { CITIES, countryCentroid, countryCode, countryName, findPlaceInText } from './gazetteer.js';
 import { haversineKm } from './util.js';
 import { take, write } from './pg/ready.js';
 
@@ -34,7 +34,7 @@ async function drain() {
       // Only a real answer is cached; a 429 or 5xx is a miss for now, asked again next time, after a pause.
       if (!res.ok) { slow = res.status === 429 ? 30_000 : 5000; console.warn(`[geocode] Nominatim HTTP ${res.status}`); }
       const j = res.ok ? await res.json() : [];
-      const hit = j[0] ? { lat: Number(j[0].lat), lon: Number(j[0].lon), display: j[0].display_name, type: j[0].type } : null;
+      const hit = j[0] ? { lat: Number(j[0].lat), lon: Number(j[0].lon), display: j[0].display_name, type: j[0].type, km: reach(j[0]) } : null;
       if (res.ok) { cache[key] = hit; if (hit) added.add(key); }
       resolve(hit);
     } catch { resolve(null); }
@@ -45,10 +45,23 @@ async function drain() {
   running = false;
 }
 
-export function lookup(place, country) {
+// How far a hit reaches: from its point to the farthest corner of its bounding box.
+function reach({ lat, lon, boundingbox: b }) {
+  if (!Array.isArray(b) || b.length !== 4) return undefined;
+  const [s, n, w, e] = b.map(Number);
+  const km = Math.round(Math.max(...[[s, w], [s, e], [n, w], [n, e]].map(([y, x]) => haversineKm(Number(lat), Number(lon), y, x))));
+  return Number.isFinite(km) ? km : undefined;
+}
+
+const cacheKey = (place, country) => {
   const cc = countryCode(country) || (country && country.length === 2 ? country.toUpperCase() : '');
-  const key = `${String(place).trim().toLowerCase()}|${cc}`;
-  if (key in cache) return Promise.resolve(cache[key]);
+  return { cc, key: `${String(place).trim().toLowerCase()}|${cc}` };
+};
+export const hitCache = (place, country, hit) => { cache[cacheKey(place, country).key] = hit; }; // for the tests
+// `sized`: the caller needs the hit's reach (km), which hits saved before 2026-12-24 do not have: those are asked again.
+export function lookup(place, country, { sized = false } = {}) {
+  const { key, cc } = cacheKey(place, country);
+  if (key in cache && !(sized && cache[key] && cache[key].km == null)) return Promise.resolve(cache[key]);
   if (pending.has(key)) return pending.get(key);
   const p = new Promise((resolve) => { queue.push({ key, q: place, cc, resolve }); drain(); });
   pending.set(key, p);
@@ -118,14 +131,41 @@ const WATER_TYPES = new Set(['sea', 'ocean', 'bay', 'strait', 'gulf', 'water', '
 const ADMIN_WORD = /\b(oblast|region|province|krai|kray|governorate|department|county|state|prefecture|district|raion|rayon|okrug|regency)\b/i;
 const PARTIAL = /\b(north|south|east|west|northern|southern|eastern|western|northeast|northwest|southeast|southwest|northeastern|northwestern|southeastern|southwestern|central|interior|upper|lower|border|borders|frontier|zone|outskirts)\b/i;
 // "Papua and Southeast Sulawesi", "Kyiv & Odesa", "Black Sea / Poltava Oblast", "Sumy, Cherkasy, Odesa, Chuhuiv".
-export const multiPlace = (place) => /\s(and|&|\/)\s|;/.test(String(place || '')) || (String(place || '').match(/,/g) || []).length >= 2;
+// "Siuna, Matagalpa, Nicaragua" is one place with its region and country. (Until 2026-12-24 any two commas made a list, so
+// every full address the desk wrote was never looked up.)
+export function multiPlace(place) {
+  const parts = String(place || '').split(',').map((p) => p.trim()).filter(Boolean);
+  if (/\s(and|&|\/)\s|;/.test(String(place || ''))) return true;
+  const address = parts.length === 3 && countryCode(parts[2]) && !countryCode(parts[1]);
+  return parts.length >= 3 && !address;
+}
+// The place without its country at the end (the lookup is limited to the country anyway).
+const withoutCountry = (place) => { const parts = String(place).split(',').map((p) => p.trim()); while (parts.length > 1 && countryCode(parts.at(-1))) parts.pop(); return parts.join(', '); };
+const DIRECTION = /\b(north|south|east|west|northern|southern|eastern|western|northeast|northwest|southeast|southwest|northeastern|northwestern|southeastern|southwestern|central|upper|lower)\b/gi;
+// Seas and straits of the built-in list, by their words in any order ("Hormuz Strait").
+const wordKey = (name) => norm(name).split(/[^a-z]+/).filter((w) => w && w !== 'of' && w !== 'the').sort().join(' ');
+const WATERS = new Map(CITIES.filter(([, cc]) => !cc).map(([name, , lat, lon]) => [wordKey(name), { lat, lon }]));
 export async function refine(event) {
   if (!event.place) return null;
   const settle = event.approx ? { approx: undefined, precision: 'country' } : null;
   const isCountry = norm(event.place) === norm(countryName(event.countryCode));
   if (!['city', 'region'].includes(event.precision) || isCountry || vaguePlace(event.place, event.countryCode) || multiPlace(event.place)) return settle;
-  if (!event.approx && PARTIAL.test(event.place)) return null;
   const cc = event.countryCode || event.country;
+  const guess = Number.isFinite(event.lat) && Number.isFinite(event.lon);
+  const water = WATERS.get(wordKey(withoutCountry(event.place)));
+  if (water && guess) return haversineKm(event.lat, event.lon, water.lat, water.lon) > 150 ? { ...water, approx: undefined, refined: true } : settle;
+  if (!event.approx && PARTIAL.test(event.place)) {
+    // The model's own coordinates stand as long as they lie in the area named: "Northern Taiz" must be somewhere in
+    // Taiz. Outside it (or outside North Waziristan, which only sounds like a part of something), the area's point.
+    const whole = withoutCountry(event.place), base = whole.replace(DIRECTION, ' ').replace(/\s{2,}/g, ' ').trim();
+    if (!guess) return null;
+    for (const q of new Set([whole, base])) {
+      const hit = q && await lookup(q, cc, { sized: true });
+      if (!hit || !ADMIN_TYPES.has(hit.type) && !PLACE_TYPES.has(hit.type) || hit.km == null || norm(hit.display) === norm(countryName(event.countryCode))) continue;
+      return haversineKm(event.lat, event.lon, hit.lat, hit.lon) > Math.max(100, hit.km * 1.2) ? { lat: hit.lat, lon: hit.lon, approx: undefined, refined: true } : null;
+    }
+    return null;
+  }
   const text = ` ${norm([event.place, event.headline, event.summary].join(' '))} `;
   const country = norm(countryName(event.countryCode));
   const accept = (hit, q) => {
@@ -134,11 +174,15 @@ export async function refine(event) {
     if (norm(hit.display) === country || hit.display.split(',').length < 2) return false; // the whole country
     if (event.approx) return true;
     if (Number.isFinite(event.lat) && haversineKm(event.lat, event.lon, hit.lat, hit.lon) <= 600) return true;
+    // A big city, or a hit directly under the country ("Astana, Kazakhstan"), has no namesake to be mixed up with.
+    if (hit.type !== 'village' && hit.type !== 'hamlet' && (hit.display.split(',').length === 2 || CITIES.some(([name, c, lat, lon]) => c === event.countryCode && norm(name) === norm(q.split(',')[0]) && haversineKm(lat, lon, hit.lat, hit.lon) < 50))) return true;
     // The hit's admin parts without the place itself and the country: "Tambov Oblast", "Central Federal District".
     const parts = String(hit.display || '').split(',').slice(1, -1).map((p) => p.trim()).filter((p) => !/federal district|^\d/i.test(p));
     return parts.some((p) => mentions(text, p));
   };
-  const queries = [event.place, plainName(event.place)];
+  // As written, without filler, and the town alone when the region given with it is wrong ("Siuna, Matagalpa").
+  const queries = [event.place, plainName(event.place), withoutCountry(event.place)];
+  if (event.precision === 'city' && event.place.includes(',')) queries.push(event.place.split(',')[0]);
   if (event.approx) queries.push(coreWords(event.place).join(' '));
   const tried = new Set();
   for (const q of queries) {

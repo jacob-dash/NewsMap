@@ -14,10 +14,12 @@ import { askModel, route, llmAvailable, llmName, NoModelError } from './llm.js';
 import { store, isWideItem } from './store.js';
 import { heuristicTriage, looksLikeJunk } from './heuristic.js';
 import { sanitize, refine, placeInText, multiPlace } from './geocode.js';
-import { countryName, countryCentroid, findPlaceInText } from './gazetteer.js';
-import { sha1, tokens, tokensOf, jaccard, haversineKm } from './util.js';
+import { countryCode, countryName, countryCentroid, countryAnchor, countriesIn, findPlaceInText } from './gazetteer.js';
+import { sha1, tokens, tokensOf, jaccard, haversineKm, quakeMagnitude } from './util.js';
 import { geoCheckWillReview } from './geocheck.js';
 import { SphereError } from './sphere.js';
+import { EventIndex, mostSimilar, similarPairs } from './similar.js';
+import { translate, needsTranslation } from './translate.js';
 
 export const CATEGORIES = ['conflict', 'terror', 'disaster', 'accident', 'unrest', 'politics', 'security', 'crime', 'health', 'economy', 'other'];
 
@@ -43,6 +45,24 @@ score: 90-100 world-changing or mass casualty; 75-89 major; 60-74 clearly map-wo
 
 Input: one item per line, "index | trust | official tag (kind, country) or - | source | title".
 Output: "keep" lists ONLY the items to keep, as {i: index, score, category}. Leave every other item out: an item you do not list is dropped. Most batches keep a small minority.`;
+// The local 9B model gets its own screen: a score for every line instead of a list of the keepers. Asked for the keepers
+// alone, with "when in doubt, drop", it silently left out 17 of 39 labelled must-keep items (2026-12-24, scripts/eval.mjs:
+// a US-China trade truce, a landslide with 60 dead); a line it has to score is a line it has read.
+// Nothing but the score: every optional field is filled in for every line (600 tokens an answer instead of 160), and with
+// the details in a list of their own the 9B model wrote nonsense for scores.
+const LocalScreenItem = z.object({ i: z.number().int(), score: z.number().int().min(0).max(100) });
+const LocalScreenOutput = z.object({ items: z.array(LocalScreenItem) });
+const LOCAL_SCREEN_SYSTEM = `You score headlines for a live world-news map. The map shows what is happening in the world right now: concrete events, each with a pin. Score EVERY line from 0 to 100 for how much it belongs there.
+
+80-100: major: many dead, war escalation, a leader toppled, a big disaster, a treaty or truce between major powers.
+60-79: a clear event: a strike, attack, shootdown, tanker hit, drone interception; a bombing or mass shooting; a deadly crash, fire, collapse, flood, landslide, storm that cancels flights or cuts power; a quake that did damage; a large protest, coup, crackdown; sanctions, a major law signed, a cabinet or government falling, an agreement between states, a court ruling against a state; an outbreak; a large cyberattack; a killing the whole country follows. A new report, toll or official claim about such an event scores the same as the event.
+40-59: a real event of regional or minor interest: a local crime with one victim, a small fire, a routine court step, a minor quake.
+0-39: not an event: opinion, analysis, explainers, interviews, features, live-blog pages without a named event, sport, entertainment, celebrities, lifestyle, products, company results, share prices, weather forecasts, holiday greetings, advice, anniversaries, statements and visits with no concrete action.
+
+Titles come in any language and are often terse: judge what they mean. Official channels (government, military, state media) count when they announce or claim a concrete action, even if it may be propaganda; their greetings, meetings and praise do not. A sensational claim from a trust 1 source scores a little lower.
+
+Input: one item per line, "index | trust | official tag (kind, country) or - | source | title".
+Output: "items": one {i, score} for every input line, in order.`;
 const screenLine = (it, i) => `${i} | ${it.trust || 1} | ${it.kind ? `${it.kind}${it.sourceCountry ? ` ${it.sourceCountry}` : ''}` : '-'} | ${String(it.source || '').slice(0, 40)} | ${String(it.title || '').replace(/\s+/g, ' ').slice(0, 220)}`;
 
 // ---------- Stage 2: desk ----------
@@ -68,7 +88,6 @@ const Result = z.object({
   location: Location.optional().describe('Leave out when dup=true.'),
 });
 const Output = z.object({ items: z.array(Result) });
-
 const SYSTEM = `You are the desk editor for a live world-news map, like Liveuamap but global. A single analyst watches the map to stay on top of what is happening in the world right now. Items reaching you have passed a first screen; you make the final call on each: does it belong on the map, where, and how big.
 
 ## What is newsworthy here
@@ -101,12 +120,11 @@ You are given the list of currently active events. If an item is about the same 
 Incoming items can also be about each other: when two or more INCOMING items report the same incident and no active event matches, give the first one event null and give each later one event = "i" + the first item's index ("i3"). Never create two events for one incident.
 
 ## Input
-INCOMING ITEMS: one JSON object per line: i (index), src, trust, kind and src_country (official channels only), age_min (minutes since publication), title, snippet, s1 (the screen's score).
+INCOMING ITEMS: one JSON object per line: i (index), src, trust, kind and src_country (official channels only), age_min (minutes since publication), title, ${config.sphere.enabled ? 'en (the title in English, a quick machine translation), ' : ''}snippet, s1 (the screen's score).
 ACTIVE EVENTS: one per line, "ref | hours since it started | category | place | headline".
 
 ## Output
 "items" lists ONLY the items that belong on the map (newsworthy, score ${config.minScore} or more). Leave every other item out: an item you do not list is dropped. For dup=true give only i, score, category, severity, event and dup (the event keeps its own headline and place). Otherwise also headline, summary and location. Headlines: English, factual, specific, present tense, no clickbait, no source name, include place and scale ("Russian missile strike kills 12 in Kharkiv apartment block"). Summaries: English, 1-2 sentences, the concrete facts. Translate non-English items.`;
-
 // ---------- Structured calls ----------
 // Every structured call is validated item by item. A whole-response parse rejects everything over one bad field (a
 // desk batch of 30 was lost to a single invalid category). Here the good items are kept, the bad ones counted, and the
@@ -299,7 +317,7 @@ async function runBatch() {
     const isTrusted = (it) => (it.trust || 1) >= 2;
     const lanes = config.sphere.enabled || route('desk')?.provider === 'claude' ? [[() => true, 'trusted']] : [[isTrusted, 'trusted'], [(it) => !isTrusted(it), 'wide']];
     for (const [inLane, lane] of lanes) {
-      const pool = store.candidates.filter(inLane);
+      const pool = store.candidates.filter((it) => inLane(it) && readyForDesk(it, now));
       if (config.deskNewestFirst) pool.sort(newestFirst);
       const due2 = pool.length >= config.deskMinBatch || (pool.length > 0 && now - oldest(pool) >= config.deskMaxWaitMs);
       if (!due2) continue;
@@ -313,6 +331,8 @@ async function runBatch() {
       }
     }
     await Promise.all(jobs);
+    if (config.sphere.enabled) await attachCheck();
+    else for (const it of store.candidates) delete it.verdict; // held on Sphere before a restart: any other desk takes them as they are
     if (jobs.length) store.stats.lastTriageAt = new Date().toISOString();
   } finally { busy = false; }
 }
@@ -325,6 +345,29 @@ async function runBatch() {
 // (an election night rolling into its results) can still be matched against a fresh event for the same result.
 const MergeOutput = z.object({ same: z.array(z.number().int()) });
 const MERGE_SYSTEM = `You maintain the event list of a live world-news map. Each pair below is two event records that might describe the same incident. Reply with "same": the numbers of the pairs where both records are about one and the same incident; leave every other pair out. Same incident means: another outlet's report of it, a casualty or detail update, or a later development of that specific incident. Distinct incidents are not the same even when they share a place, war, election or day: a different city struck, a different race or seat won, a different crash. Nor is a pair where one record is broader than the other: a roundup, overview, tally or briefing covering several incidents ("midterms reshape Congress", "23 nationals killed in the conflict", "MoD claims strikes on several targets") versus one of the incidents it covers; a reaction, statement, investigation or retaliation versus the incident it responds to. The test: would one pin with one headline represent both records faithfully? Use the times, places, numbers and names; when in doubt, leave the pair out.`;
+// The local model gets every pair whole and has to say what each record is about before it answers. Given two event
+// lists and pairs of numbers it mixed records up (it joined a fire in Ottawa with one in Montreal, and "frozen assets"
+// with "prisoners taken"); scripts/eval.mjs has the scores.
+// A plain yes or no said "same" for 17 of 44 labelled pairs that are not (two air strikes in Gaza, a ban and the return it
+// was made for); naming how the two relate makes it say what kind of "not" it is.
+const RELATIONS = ['one incident', 'two incidents', 'incident and reaction', 'overview and part', 'shared subject only'];
+const LocalMergeItem = z.object({
+  n: z.number().int(),
+  a: z.string().describe('What A is about, max 12 words: who did what, exactly where, when, with which numbers'),
+  b: z.string().describe('What B is about, the same way'),
+  relation: z.string().describe(`One of: ${RELATIONS.join('; ')}`),
+});
+const LocalMergeOutput = z.object({ pairs: z.array(LocalMergeItem) });
+const LOCAL_MERGE_SYSTEM = `Two records on a live news map may be about one story. For every pair, say in a few words what A is about and what B is about, then name their relation:
+
+- one incident: both report one and the same incident, decision or announcement: another outlet's wording, a new toll or detail, a later step of exactly that incident. Tolls and exact places often differ between reports of one incident ("Apapa, Lagos" / "Lagos"; 11 dead / 13 dead), and the pin of a record can be wrong: trust the words.
+- two incidents: two things of one kind that happened separately, even in one city, war or strait: two shootings, two strikes, a drone shot down and a tanker hit, a quake and its aftershock, a traffic crash here and another there.
+- incident and reaction: one is a statement, reaction, protest, lawsuit, security measure or consequence of what the other reports.
+- overview and part: one sums up a day, a campaign or many incidents, the other is one of them.
+- shared subject only: they share a country, person, place or topic, nothing more.
+When torn between "one incident" and another relation, choose the other.
+
+Output: "pairs": one entry for every pair, in order: {n, a, b, relation}.`;
 const judged = new Map(); // "idA|idB" (sorted, so the pair keeps its key when the activity order flips) -> when it was judged (pairs are asked once)
 const pairKey = (p) => (p.a.id < p.b.id ? `${p.a.id}|${p.b.id}` : `${p.b.id}|${p.a.id}`);
 // Every call is a `claude -p` process, and a 5-minute check carried about 7 pairs (2026-12-08). New pairs now wait
@@ -332,20 +375,23 @@ const pairKey = (p) => (p.a.id < p.b.id ? `${p.a.id}|${p.b.id}` : `${p.b.id}|${p
 // (the answer is only the numbers of the matching pairs, far below its 1,000-token cap).
 const MERGE_MIN = 16, MERGE_MAX_WAIT_MS = 15 * 60_000;
 // Pairs one call may hold.
-const MERGE_CAP = config.sphere.enabled ? 5 : 60;
+export const MERGE_CAP = config.sphere.enabled ? 5 : 60;
 let mergePendingSince = 0;
 // Whether to ask now: there is a full call, the usual minimum, or the first pair has waited long enough. (Until 2026-12-24
 // the pairs were cut to 5 on Sphere first and then counted against the 16, so every check waited the full 15 minutes.)
 export const mergeDue = ({ waiting, cap, since, now }) => waiting > 0 && (waiting >= Math.min(MERGE_MIN, cap) || now - since >= MERGE_MAX_WAIT_MS);
-async function mergeCheck() {
-  if (!llmAvailable() || Date.now() < backoffUntil) return;
-  const waiting = store.duplicateCandidates(0.3, 0.6, 24).filter((p) => !judged.has(pairKey(p)));
-  if (!waiting.length) { mergePendingSince = 0; return; }
-  if (!mergePendingSince) mergePendingSince = Date.now();
-  if (!mergeDue({ waiting: waiting.length, cap: MERGE_CAP, since: mergePendingSince, now: Date.now() })) return;
-  const pairs = waiting.slice(0, MERGE_CAP);
-  mergePendingSince = 0;
+// An agency revises a magnitude by a few tenths; a 3.1 and a 5.5 are two quakes whatever the model says.
+const farQuakes = ({ a, b }) => { const [x, y] = [quakeMagnitude(a.headline), quakeMagnitude(b.headline)]; return x != null && y != null && Math.abs(x - y) > 1; };
+// Asks the model about pairs [{ a, b }]: the numbers of those that are one incident, or null for an unreadable answer.
+export async function mergeCall(pairs, stage = 'merge') {
   const hhmm = (t) => String(t || '').slice(5, 16).replace('T', ' ');
+  if (config.sphere.enabled) {
+    const side = (e) => [e.headline, (e.summary || '').slice(0, 200), [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-', `since ${hhmm(e.firstSeen)}`, e.sources.slice(-2).map((x) => String(x.titleEn || x.title || '').slice(0, 120)).join(' / ')].join(' | ');
+    store.stats.apiCalls++;
+    const out = await structured({ stage, tier: 'extra', items: pairs.length, system: LOCAL_MERGE_SYSTEM, maxTokens: 1000, schema: LocalMergeOutput,
+      prompt: `Each record: headline | summary | place | first report (UTC) | latest titles\n\n${pairs.map((p, i) => `Pair ${i}\nA: ${side(p.a)}\nB: ${side(p.b)}`).join('\n\n')}` }, LocalMergeItem, 'pairs');
+    return out.ok ? new Set(out.items.filter((r) => /^one incident/i.test(r.relation) && pairs[r.n] && !farQuakes(pairs[r.n])).map((r) => r.n)) : null;
+  }
   // Each event once (an event often sits in several pairs), then the pairs as two references: about half the input.
   const ref = new Map();
   for (const p of pairs) for (const e of [p.a, p.b]) if (!ref.has(e.id)) ref.set(e.id, { n: ref.size, e });
@@ -357,22 +403,44 @@ async function mergeCheck() {
     'Pairs (number: event event):',
     ...pairs.map((p, i) => `${i}: e${ref.get(p.a.id).n} e${ref.get(p.b.id).n}`),
   ].join('\n');
+  store.stats.apiCalls++;
+  const out = await askModel({ stage: 'merge', tier: 'extra', items: pairs.length, system: MERGE_SYSTEM, maxTokens: 1000,
+    prompt: `Current time (UTC): ${hhmm(new Date().toISOString())}\n\n${input}`, schema: MergeOutput });
+  noteCall(out, pairs.length);
+  const same = MergeOutput.safeParse(out.data);
+  if (!same.success) { console.warn(`[triage] merge check: unreadable answer from ${out.model}`); return null; }
+  return new Set(same.data.same.filter((n) => pairs[n]));
+}
+// Pairs worth asking about, best first. By shared headline words alone (duplicateCandidates, the newest 600 events) a day
+// gave 75 pairs and missed most duplicates; the index looks at every event of the day and finds some 700, nearly all of
+// those above 0.35 one story. Only for the local model, whose calls cost nothing.
+const PAIR_MIN = 0.2;
+export function mergeCandidates() {
+  const near = store.duplicateCandidates(0.3, 0.6, 24);
+  if (!config.sphere.enabled) return near;
+  const have = new Set(near.map(pairKey));
+  return [...similarPairs(new EventIndex(store.recentEvents(24, Infinity)), { min: PAIR_MIN, skip: (a, b) => !store.mayBeOne(a, b) }).filter((p) => !have.has(pairKey(p))), ...near].sort((x, y) => y.score - x.score);
+}
+async function mergeCheck() {
+  if (!llmAvailable() || Date.now() < backoffUntil) return;
+  const waiting = mergeCandidates().filter((p) => !judged.has(pairKey(p)));
+  if (!waiting.length) { mergePendingSince = 0; return; }
+  if (!mergePendingSince) mergePendingSince = Date.now();
+  if (!mergeDue({ waiting: waiting.length, cap: MERGE_CAP, since: mergePendingSince, now: Date.now() })) return;
+  const pairs = waiting.slice(0, MERGE_CAP);
+  mergePendingSince = 0;
   try {
-    store.stats.apiCalls++;
-    const out = await askModel({ stage: 'merge', tier: 'extra', items: pairs.length, system: MERGE_SYSTEM, maxTokens: 1000,
-      prompt: `Current time (UTC): ${hhmm(new Date().toISOString())}\n\n${input}`, schema: MergeOutput });
-    noteCall(out, pairs.length);
-    const same = MergeOutput.safeParse(out.data);
-    if (!same.success) { console.warn(`[triage] merge check: unreadable answer from ${out.model}`); return; }
+    const same = await mergeCall(pairs);
+    if (!same) return;
     const now = Date.now();
     for (const p of pairs) judged.set(pairKey(p), now);
     let merged = 0;
-    for (const n of new Set(same.data.same)) {
+    for (const n of same) {
       const p = pairs[n];
       if (!p || !store.events.has(p.a.id) || !store.events.has(p.b.id)) continue;
       const [keep, drop] = Date.parse(p.a.firstSeen) <= Date.parse(p.b.firstSeen) ? [p.a, p.b] : [p.b, p.a];
       console.log(`[triage] merged "${drop.headline.slice(0, 80)}" into "${keep.headline.slice(0, 80)}"`);
-      store.mergeEvents(keep, drop); merged++;
+      store.mergeEvents(keep, drop, { by: 'model' }); merged++;
     }
     store.stats.merged = (store.stats.merged || 0) + merged;
     console.log(`[triage] merge check: ${merged} of ${pairs.length} pair(s) judged the same incident`);
@@ -393,7 +461,7 @@ const LocateItem = z.object({
 });
 const LocateOutput = z.object({ items: z.array(LocateItem) });
 const LOCATE_SYSTEM = `You place news events on a world map. For each event (headline, summary, outlet and the outlet's country) give the most specific place the text and your knowledge justify: the city or town where it happened, else the region, else the country, with lat/lon from your own knowledge. Place the EVENT, not the outlet and not a politician commenting on it. precision "global" for things with no single place (markets, a worldwide company, a UN vote); "none" only when the text gives no clue at all. Do not assume the outlet's country unless the text supports it. Answer with the event's number i; leave out events with no clue at all.`;
-async function locatePass() {
+export async function locatePass() {
   if (!llmAvailable() || Date.now() < backoffUntil) return;
   const now = Date.now();
   // Unmapped events, plus country-level pins that recheckPlacements() queued for one more try at a specific place.
@@ -478,13 +546,26 @@ function recordError(e) {
   else { store.stats.lastError = String(e.message || e).slice(0, 300); backoffLabel = 'error'; console.error('[triage]', e); backoffUntil = Date.now() + 30_000; }
 }
 
+// The desk finds the event a Hebrew or Chinese headline is about by its words (similar.js), so on the local model a
+// shortlisted title is translated first. Shown stories get their titles translated anyway, and each title only once.
+function askEnglish(item) {
+  if (config.sphere.enabled) translate(item.title, item.lang, (en) => { item.en = en.replace(/\s+/g, ' ').trim().slice(0, 200); }, { soon: true });
+}
+const ENGLISH_WAIT_MS = 3 * 60_000;
+// Whether the desk may take it now: its English title is there, is not needed, or has been waited for long enough.
+export const readyForDesk = (it, now = Date.now()) => !it.verdict && (!config.sphere.enabled || Boolean(it.en) || !needsTranslation(it.title, it.lang) || now - (it.qAt || 0) >= ENGLISH_WAIT_MS);
+
 // ---------- Stage 1 ----------
+export function screenCall(batch) {
+  store.stats.apiCalls++;
+  if (config.sphere.enabled) return structured({ stage: 'screen', tier: 'fast', items: batch.length, system: LOCAL_SCREEN_SYSTEM, prompt: batch.map(screenLine).join('\n'), schema: LocalScreenOutput, maxTokens: 1000 }, LocalScreenItem, 'items');
+  return structured({ stage: 'screen', tier: 'fast', items: batch.length, system: SCREEN_SYSTEM, prompt: batch.map(screenLine).join('\n'), schema: ScreenOutput, maxTokens: 4000 }, ScreenItem, 'keep');
+}
 async function screenBatch(batch) {
   let results = null, failed = false, answeredUpTo = batch.length - 1;
   // Title only, one line per item: the headline decides nearly every screen verdict, and the snippet doubled the bill.
   try {
-    store.stats.apiCalls++;
-    const out = await structured({ stage: 'screen', tier: 'fast', items: batch.length, system: SCREEN_SYSTEM, prompt: batch.map(screenLine).join('\n'), schema: ScreenOutput, maxTokens: 4000 }, ScreenItem, 'keep');
+    const out = await screenCall(batch);
     if (out.refusal || !out.ok) { store.stats.lastError = out.issue; failed = true; }
     else {
       results = new Map(out.items.filter((r) => r.i >= 0 && r.i < batch.length).map((r) => [r.i, r]));
@@ -503,7 +584,7 @@ async function screenBatch(batch) {
     if (unanswered && !giveUp.includes(item)) continue; // requeued
     const r = unanswered ? null : results.get(i);
     let keep, score, category;
-    if (!unanswered) { keep = Boolean(r); score = r?.score || 0; category = pick(r?.category, CATEGORIES, 'other'); }
+    if (!unanswered) { keep = Boolean(r); score = r?.score || 0; category = pick(r?.category, CATEGORIES, config.sphere.enabled ? heuristicTriage(item).category : 'other'); }
     else { const h = heuristicTriage(item); keep = h.newsworthy; score = h.score; category = h.category; }
     store.stats.screened = (store.stats.screened || 0) + 1;
     if (keep && score >= config.stage1MinScore) {
@@ -514,7 +595,7 @@ async function screenBatch(batch) {
         const m = store.findFuzzyMatch(item.title, 12, config.attachThreshold, pool);
         if (m && m.category === category) { store.addSourceToEvent(m, item); store.stats.triaged++; store.stats.attached = (store.stats.attached || 0) + 1; continue; }
       }
-      item.s1 = { score, category }; item.qAt = Date.now(); store.candidates.push(item); store.stats.shortlisted = (store.stats.shortlisted || 0) + 1;
+      item.s1 = { score, category }; askEnglish(item); item.qAt = Date.now(); store.candidates.push(item); store.stats.shortlisted = (store.stats.shortlisted || 0) + 1;
     }
     else { store.stats.triaged++; store.stats.dropped++; }
   }
@@ -536,16 +617,67 @@ async function deskBatch(batch, lane = 'trusted') {
   const answered = verdict ? batch.slice(0, verdict.answeredUpTo + 1) : [];
   const missing = verdict ? batch.slice(verdict.answeredUpTo + 1) : batch;
   if (missing.length) { const dropped = requeue(store.candidates, missing); store.stats.triaged += dropped.length; store.stats.dropped += dropped.length; }
-  if (answered.length) applyResults(answered, verdict.results);
+  if (answered.length) applyResults(...holdAttaches(answered, verdict.results));
 }
 
+// ---------- Attach check ----------
+// Shown the most similar events, the local desk also joins most new stories to something alike: a hotel fire in Cuba to a
+// street fire in Belgium. So on Sphere what it wants to attach waits, still among the candidates (they are saved, a restart
+// loses nothing), until five can be asked about in one call, with the merge check's question. Labelled items
+// (2026-12-24, scripts/eval.mjs --only desk): 66 % joined the right event and 3 % a wrong one; without this check 80 %
+// and 26 %; shown the 8 most recent events, as before, 10 % and 48 %. A right one it refuses is a second event for a
+// while, which the merge check joins.
+const ATTACH_WAIT_MS = 3 * 60_000;
+// Takes the attaches out of a desk answer and keeps them as candidates with their verdict; returns the rest.
+export function holdAttaches(batch, results) {
+  if (!config.sphere.enabled) return [batch, results];
+  const byId = new Map(results.map((r) => [r.id, r]));
+  // "About the same as item 0 of this batch", which itself joins an event: that event.
+  for (const r of results) { const mate = byId.get(r.event_id); if (mate?.event_id) r.event_id = mate.event_id; }
+  const held = new Set(batch.filter((it) => { const r = byId.get(it.id); return r?.score >= config.minScore && store.events.has(r.event_id); }));
+  const now = Date.now();
+  for (const it of held) { it.verdict = { r: byId.get(it.id), at: now, tries: 0 }; store.candidates.push(it); }
+  return [batch.filter((it) => !held.has(it)), results];
+}
+// An item in its own words, as one side of a pair: the desk's headline may already have taken details from the event.
+export const asEvent = (it) => ({ headline: it.en || it.title, summary: it.text || '', firstSeen: it.ts, sources: [{ title: it.title }] });
+export async function attachCheck(now = Date.now(), ask = mergeCall) {
+  // An event that has gone meanwhile (merged, dropped): the desk looks at the item again.
+  for (const it of store.candidates) if (it.verdict && !store.events.has(it.verdict.r.event_id)) { delete it.verdict; it.qAt = now; }
+  const held = store.candidates.filter((it) => it.verdict).sort((a, b) => a.verdict.at - b.verdict.at);
+  if (!held.length || (held.length < MERGE_CAP && now - held[0].verdict.at < ATTACH_WAIT_MS)) return;
+  const part = held.slice(0, MERGE_CAP);
+  let same = null;
+  try { same = await ask(part.map((it) => ({ a: asEvent(it), b: store.events.get(it.verdict.r.event_id) })), 'attach'); } catch (e) { recordError(e); }
+  // No answer three times: the desk's word stands.
+  if (!same) { for (const it of part) it.verdict.tries++; if (part.some((it) => it.verdict.tries < 3)) return; }
+  // Merged or dropped while the model was thinking: the next pass sends those back to the desk.
+  const gone = new Set(part.filter((it) => !store.events.has(it.verdict.r.event_id)));
+  const taken = new Set(part.filter((it) => !gone.has(it)));
+  store.candidates = store.candidates.filter((it) => !taken.has(it));
+  part.forEach((it, n) => {
+    if (gone.has(it)) return;
+    const { r } = it.verdict;
+    delete it.verdict;
+    if (same && !same.has(n)) {
+      store.stats.notSame = (store.stats.notSame || 0) + 1;
+      // A supposed duplicate comes without a headline or place: the desk writes them, once, with that event off its list.
+      if (!r.headline) { if (!it.not) { it.not = r.event_id; it.qAt = now; store.candidates.push(it); } else { store.stats.triaged++; store.stats.dropped++; } return; }
+      Object.assign(r, { not: r.event_id, event_id: null, is_duplicate: false });
+    }
+    applyResults([it], [r]);
+  });
+  store.dirty = true;
+}
+
+const itemText = (it) => `${it.title} ${it.en || ''} ${String(it.text || '').slice(0, 200)}`;
 export async function deskCall(batch, lane) {
   const now = Date.now();
-  // Active events as compact lines, "e<n> | hours-ago | category | place | headline". 12 hours / 120 events: the model
-  // can only attach to what it is shown; about 25 tokens a line.
-  const offered = store.recentEvents(12, config.sphere.enabled ? 8 : 120);
+  // Active events as compact lines, "e<n> | hours-ago | category | place | headline", about 25 tokens each: the model can
+  // only attach to what it is shown. Sphere's context has room for a couple of dozen: those most like the batch's items.
+  const offered = config.sphere.enabled ? mostSimilar(new EventIndex(store.recentEvents(24, Infinity).filter((e) => !batch.some((it) => it.not === e.id))), batch.map(itemText)) : store.recentEvents(12, 120);
   const active = offered.map((e, n) => `e${n + 1} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
-  const lines = batch.map((it, i) => JSON.stringify({ i, src: String(it.source || '').slice(0, 40), trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), age_min: Math.max(0, Math.round((now - Date.parse(it.ts)) / 60_000)) || 0, title: it.title, snippet: (it.text || '').replace(/\s+/g, ' ').slice(0, 200), s1: it.s1?.score })).join('\n');
+  const lines = batch.map((it, i) => JSON.stringify({ i, src: String(it.source || '').slice(0, 40), trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), age_min: Math.max(0, Math.round((now - Date.parse(it.ts)) / 60_000)) || 0, title: it.title, ...(it.en ? { en: it.en } : {}), snippet: (it.text || '').replace(/\s+/g, ' ').slice(0, 200), s1: it.s1?.score })).join('\n');
   const prompt = `ACTIVE EVENTS (hours since start, relative to now):\n${active || '(none)'}\n\nINCOMING ITEMS (${batch.length}):\n${lines}`;
   try {
     store.stats.apiCalls++;
@@ -567,9 +699,10 @@ export async function deskCall(batch, lane) {
     const seen = new Set();
     const results = out.items.filter((r) => r.i >= 0 && r.i < batch.length && !seen.has(r.i) && seen.add(r.i)).map((r) => {
       const loc = r.location || {};
+      const to = ref(r.event, r.i);
       return {
         id: batch[r.i].id, newsworthy: true, score: r.score, severity: r.severity, category: pick(r.category, CATEGORIES, 'other'),
-        headline: clip(r.headline, 200), summary: clip(r.summary, 500), event_id: ref(r.event, r.i), is_duplicate: Boolean(r.dup && ref(r.event, r.i)),
+        headline: clip(r.headline, 200), summary: clip(r.summary, 500), event_id: to, is_duplicate: Boolean(r.dup && to),
         location: { name: loc.name == null ? null : clip(loc.name, 120), country: loc.country ?? null, lat: loc.lat ?? null, lon: loc.lon ?? null, precision: pick(loc.precision, PRECISIONS, 'none') },
         model: out.out.model,
       };
@@ -669,8 +802,33 @@ function conflictingCity(place, lat, lon, cc, text) {
   if (Number.isFinite(lat) && Number.isFinite(lon)) return haversineKm(lat, lon, g.lat, g.lon) > 150 ? g : null;
   return cc && g.country !== String(cc).toUpperCase() ? g : null;
 }
-function deskLocation(item, r, neighbours = []) {
+// A pin in a country the story never names while it names others is another item's place ("Deadly landslide in Peru" at
+// "Eastern Bolivia"). Seats of government and of the big organisations are fair places for a decision about elsewhere.
+const SEATS = /\b(new york|geneva|the hague|brussels|vienna|strasbourg)\b/i;
+function foreignPlace(l, text) {
+  const cc = countryCode(l.country) || String(l.country || '').toUpperCase();
+  const named = countriesIn(text);
+  if (!cc || !named.size || named.has(cc) || SEATS.test(l.name) || placeInText(l.name, text)) return false;
+  const seat = countryAnchor(cc);
+  return !(seat && Number.isFinite(l.lat) && Number.isFinite(l.lon) && haversineKm(l.lat, l.lon, seat.lat, seat.lon) < 60);
+}
+// Whether a report can belong to an event as far as countries go: false when it names countries and none of them is one
+// the event names or is pinned in. The model sometimes answers with the wrong event number; until 2026-12-24 that put a
+// bombing in Pakistan on a pin in Damascus, with 156 sources behind it.
+export function sameCountry(text, event) {
+  const named = countriesIn(text);
+  if (!named.size) return true;
+  const own = countriesIn(`${event.headline} ${event.summary || ''} ${event.place || ''}`);
+  if (event.countryCode) own.add(event.countryCode);
+  return !own.size || [...named].some((cc) => own.has(cc));
+}
+export function deskLocation(item, r, neighbours = []) {
   const l = r.location || {};
+  // Only on the local model: a pin that goes to the locate pass is another call.
+  if (config.sphere.enabled && l.name && ['city', 'region'].includes(l.precision) && !item.direct && foreignPlace(l, `${r.headline || ''} ${r.summary || ''} ${item.title || ''} ${item.en || ''}`)) {
+    console.log(`[triage] desk placed "${(r.headline || item.title).slice(0, 70)}" at "${l.name}", which it does not name; left for the locate pass`);
+    return { name: null, country: null, lat: null, lon: null, precision: 'none', modelOnly: true };
+  }
   // When the review (geocheck.js) will look at this pin a few minutes later: keep the desk's answer. The
   // guard below threw away right answers ("Russia summons envoys" at Moscow, because the text names Benghazi).
   if (!l.name || !['city', 'region'].includes(l.precision) || item.direct || geoCheckWillReview({ deskModel: r.model, score: r.score })) return l;
@@ -716,6 +874,13 @@ function applyResults(batch, results) {
     // Last guard on weak verdicts: sports, line-ups, launches and show business that the cheap desk still waves through.
     if ((r.severity <= 2 || r.category === 'other') && looksLikeJunk(r.headline)) { store.stats.dropped++; store.stats.junk = (store.stats.junk || 0) + 1; continue; }
     let existing = r.event_id ? (store.events.get(r.event_id) || createdFor.get(r.event_id)) : null;
+    if (existing && config.sphere.enabled && !sameCountry(`${r.headline || item.en || item.title} ${r.summary || ''}`, existing)) {
+      store.stats.otherCountry = (store.stats.otherCountry || 0) + 1;
+      console.log(`[triage] "${(r.headline || item.title).slice(0, 70)}" names another country than "${existing.headline.slice(0, 70)}"; not attached`);
+      // A duplicate carries no headline or place of its own: it is left out. Anything else becomes an event.
+      if (!r.headline) { store.stats.dropped++; continue; }
+      existing = null; r.is_duplicate = false;
+    }
     // A development in a story that started more than a day ago does not reopen it. It joins the story's current
     // follow-up event, or becomes one: its own entry in the feed, dated by this article, tagged "follow-up".
     let root = null;
@@ -728,7 +893,7 @@ function applyResults(batch, results) {
     // same country. Older look-alikes (yesterday's strike on the same city) are left to the model and the merge check.
     if (!existing) {
       const m = store.findFuzzyMatch(r.headline, 2, 0.55);
-      if (m && m.category === r.category && Date.now() - Date.parse(m.firstSeen) < 2 * 3600_000 && (!m.countryCode || !r.location?.country || m.countryCode === String(r.location.country).toUpperCase())) existing = m;
+      if (m && m.id !== r.not && m.category === r.category && Date.now() - Date.parse(m.firstSeen) < 2 * 3600_000 && (!m.countryCode || !r.location?.country || m.countryCode === String(r.location.country).toUpperCase())) existing = m;
     }
     if (existing) {
       // An item may only rewrite the event it joins when its new headline is recognisably about the same story. One

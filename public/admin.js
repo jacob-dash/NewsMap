@@ -21,6 +21,7 @@
     for (const b of $('#adminNav').querySelectorAll('button')) { b.classList.toggle('active', b.dataset.view === activeView); if (b.dataset.view === activeView) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
     $('#adminMetrics').classList.toggle('hidden', activeView !== 'overview');
     $('#securityOverview').classList.toggle('hidden', activeView !== 'security');
+    if ($('#mergeCard')) $('#mergeCard').classList.toggle('hidden', activeView !== 'overview');
     if ($('#srcCard')) $('#srcCard').classList.toggle('hidden', activeView !== 'sources');
     const cards = $('#cards');
     if (cards) cards.dataset.view = activeView;
@@ -30,7 +31,7 @@
       card.classList.toggle('hidden', kind !== activeView && !(activeView === 'overview' && kind === 'integrations'));
     }
   }
-  $('#adminNav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { activeView = b.dataset.view; history.replaceState(null, '', `#${activeView}`); applyView(); } };
+  $('#adminNav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { activeView = b.dataset.view; history.replaceState(null, '', `#${activeView}`); applyView(); loadMerges(); } };
   // ---- Auth ----
   // NewsMap has no sign-in of its own: the owner is this PC (localhost, the desktop app) or a spherein.space gateway
   // session. Signing in and out happen at the gateway.
@@ -51,6 +52,18 @@
     catch { indicator.textContent = 'UPDATES PAUSED'; indicator.title = 'Could not reach the server. Retrying automatically.'; }
   }
   async function loadSources() { if (document.activeElement?.id === 'srcQ') return; try { sources = await get('/api/sources'); srcDirty = true; render(); } catch { /* ditto */ } }
+  // The last merges, each with an Undo button (the event that went comes back; the two are not joined again).
+  async function loadMerges() {
+    const card = $('#mergeCard');
+    if (!card || activeView !== 'overview' || card.contains(document.activeElement)) return;
+    let list; try { list = (await get('/api/admin/merges')).merges; } catch { return; }
+    card.innerHTML = `<div class="card wide"><h4>Merged events<span class="r">last ${list.length}, kept 14 days</span></h4><div class="row-list src-list">${list.map((m) => `<div class="r"><span class="pill">${m.by === 'model' ? 'model' : 'same headline'}</span><span class="n" title="${esc(m.headline)} -> ${esc(m.into)}">${esc(m.headline)} <span class="dim">into</span> ${esc(m.into)}</span><span class="d">${ago(m.at)} <button class="link rt" type="button" data-undo="${esc(m.id)}">undo</button></span></div>`).join('') || '<div class="sys-note">None yet.</div>'}</div></div>`;
+    card.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => {
+      b.disabled = true; b.textContent = '…';
+      const r = await fetch(`/api/admin/merges/${encodeURIComponent(b.dataset.undo)}/undo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => null);
+      if (r?.ok) { b.blur(); loadMerges(); } else { b.disabled = false; b.textContent = 'failed, try again'; }
+    });
+  }
   function start() {
     // Sent here by a signed-in-only page (the vault): go back to it once the session exists.
     const next = new URLSearchParams(location.search).get('next');
@@ -59,10 +72,10 @@
     if (to && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') && to.origin === location.origin && to.pathname.startsWith('/vault/')) { location.replace(to.pathname + to.search + to.hash); return; }
     if (status === null) fetch('/api/status').then((r) => r.json()).then((s) => $('#vaultLink')?.classList.toggle('hidden', !s.vault?.enabled)).catch(() => {});
     $('#adminWorkspace').classList.remove('hidden');
-    loginBox.classList.add('hidden'); $('#logout').classList.toggle('hidden', auth?.user?.via !== 'spherein.space'); stop(); loadStatus(); loadSources();
+    loginBox.classList.add('hidden'); $('#logout').classList.toggle('hidden', auth?.user?.via !== 'spherein.space'); stop(); loadStatus().then(loadMerges); loadSources();
     const u = $('#adminUser'); if (auth?.user) { u.textContent = auth.user.via === 'this PC' ? 'this PC' : `${auth.user.name} · ${auth.user.via}`; u.classList.remove('hidden'); }
     // The status read is the heaviest the server answers; a hidden admin tab does not ask for it every five seconds.
-    timers = [setInterval(() => { if (!document.hidden) loadStatus(); }, 5000), setInterval(() => { if (!document.hidden) loadSources(); }, 30_000)];
+    timers = [setInterval(() => { if (!document.hidden) loadStatus(); }, 5000), setInterval(() => { if (!document.hidden) loadSources(); }, 30_000), setInterval(() => { if (!document.hidden) loadMerges(); }, 60_000)];
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && timers.length) loadStatus(); });
   function stop() { timers.forEach(clearInterval); timers = []; }
@@ -180,7 +193,7 @@
         <div class="sys-note">Read every ${fg.refreshHours} hours through the installed Edge, in a window parked off-screen for a few seconds, because MyFigureCollection refuses plain requests. Items the site hides from signed-out visitors are not included. No Claude tokens.</div></div>` : '';
     // Re-rendering must not eat what is being typed into the username box.
     const typing = document.activeElement?.id === 'mfcUser' ? { value: $('#mfcUser').value, at: $('#mfcUser').selectionStart } : null;
-    if (!$('#cards')) body.innerHTML = '<div id="cards" class="admin-grid"></div><div id="srcCard"></div>';
+    if (!$('#cards')) body.innerHTML = '<div id="cards" class="admin-grid"></div><div id="mergeCard"></div><div id="srcCard"></div>';
     const expanded = [...body.querySelectorAll('details[data-detail][open]')].map((d) => d.dataset.detail);
     $('#cards').innerHTML = `
       <div class="card"><h4>Pipeline ${mode}<span class="r">last triage ${stt.lastTriageAt ? ago(stt.lastTriageAt) : 'never'}</span></h4>

@@ -115,6 +115,22 @@ export function tokens(s) {
 }
 const STOP = new Set('the and for with from that this are was were has have had been will into over after says said after amid live latest news update breaking video watch photos'.split(' '));
 
+// The magnitude an earthquake headline names (7.1), or null when it is not about an earthquake or names none. The word
+// split above drops it ("M7.1" -> "m7", "1", both too short), so a main quake and its aftershock had the same words.
+const QUAKE = /quake|aftershock|tremor|seism|sism[oi]|séisme|terremoto|temblor|erdbeben|aardbeving|jordskj[aæä]lv|jordb[aä]v|землетряс|землетрус|deprem|gempa|magnitud|زلزال|地震/iu;
+const CATALOGUE = /^m(?:w|b|l)? ?\d[.,]\d\b.*\b\d+ ?km [nsew]{1,3}\b/iu; // USGS style: "M 5.1 - 45 km SSE of ..."
+const MAGNITUDE = [/\bmagnitud\p{L}*[\s-]+(?:of |de |von |di )?(\d(?:[.,]\d+)?)(?![\d.,]*\d)/iu, /(?<![\d.,])(\d(?:[.,]\d+)?)[\s-]+magnitud/iu, /\bm(?:w|b|l|ag\.?)? ?(\d[.,]\d)(?!\d)/iu, /\bm(?:w|ag\.?)? ?(\d)(?![\d.,]*\d)\b/iu, /(?<![\d.,])(\d[.,]\d)(?![\d%]|[.,]\d| ?(?:%|percent|km|million|billion|m\b))/iu];
+export function quakeMagnitude(s) {
+  const t = String(s || '');
+  if (!QUAKE.test(t) && !CATALOGUE.test(t)) return null;
+  for (const re of MAGNITUDE) { const m = re.exec(t); if (m) { const n = Number(m[1].replace(',', '.')); if (n >= 1 && n < 10) return n; } }
+  return null;
+}
+// Agencies revise a magnitude by a few tenths in the first hours; more than this apart, two headlines are not taken for one
+// quake without asking.
+export const MAGNITUDE_SLACK = 0.35;
+export const otherQuake = (a, b) => a != null && b != null && Math.abs(a - b) > MAGNITUDE_SLACK;
+
 // The same token set, remembered per string. The duplicate check compares every queued title with every headline and
 // source title on the map; re-splitting those each time froze the server for minutes on a long backlog. Read-only.
 const tokenMemo = new Map();

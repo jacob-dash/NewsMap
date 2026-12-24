@@ -12,6 +12,7 @@ import { config } from './config.js';
 import { store, searchArchive } from './store.js';
 import { writeDocSoon, dbState, kvFlushNow } from './pg/ready.js';
 import { onShutdown, drain } from './shutdown.js';
+import { errors, reportRequest } from './pg/errors.js';
 import { startPublisher, publisherStatus } from './pg/publish.js';
 import { startScheduler, getSources, setSourceEnabled, retrySource, sourceSummary } from './ingest/scheduler.js';
 import { startTriage, triageStatus, resumeTriage, CATEGORIES } from './triage.js';
@@ -131,7 +132,10 @@ app.get('/api/archive', async (req, res) => {
   try {
     const events = await searchArchive({ q: String(req.query.q || '').slice(0, 200), from: day(req.query.from), to: day(req.query.to), id: String(req.query.id || '').slice(0, 40), limit });
     res.json({ events, now: new Date().toISOString() });
-  } catch (e) { res.status(e.status === 503 ? 503 : 500).json({ error: e.status === 503 ? e.message : 'The archive could not be searched' }); }
+  } catch (e) {
+    if (e.status !== 503) reportRequest(e, req);
+    res.status(e.status === 503 ? 503 : 500).json({ error: e.status === 503 ? e.message : 'The archive could not be searched' });
+  }
 });
 app.get('/api/me', me);
 // The restart script's first step (scripts/restart-task.ps1): save everything and answer when it is written, so the
@@ -234,8 +238,9 @@ app.delete('/api/events/:id', requireAuth, (req, res) => {
 });
 
 app.use(notFound);
-app.use((err, _req, res, _next) => {
+app.use((err, req, res, _next) => {
   console.error('[http]', err.type || err.code || 'Request failed');
+  if (!(err.status >= 400 && err.status < 500)) reportRequest(err, req);
   if (!res.headersSent) res.status(err.status >= 400 && err.status < 500 ? err.status : 500).json({ error: err.status === 400 ? 'Invalid request' : 'Request failed' });
 });
 
@@ -259,6 +264,8 @@ startActivity();
 startClipboard();
 startUsageLog();
 startMemoryGuard();
+errors.install().start(); // unhandled errors, one row per distinct problem (pg/errors.js)
+onShutdown(() => errors.close());
 onShutdown(kvFlushNow, { last: true }); // the kv/doc rows the other saves queued, and the database write queue
 // (A save on 'exit' is gone: the database write is asynchronous and would never finish there. The store saves every
 // 15 s and on SIGINT/SIGTERM.)

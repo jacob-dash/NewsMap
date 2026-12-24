@@ -9,6 +9,7 @@ import { listNotes, createNote, updateNote, deleteNote } from '../notes.js';
 import { board, addTask, updateTask, editTask, completeTask, removeTask, deleteTask } from '../board.js';
 import { getNetguard } from '../netguard.js';
 import { claudeTarget, sendToClaude } from '../board-claude.js';
+import { reportRequest } from '../pg/errors.js';
 import { config } from '../config.js';
 
 export function extraRoutes(app) {
@@ -29,7 +30,10 @@ export function extraRoutes(app) {
   // PC alerts and private repository findings share this signed-in, read-only route.
   app.get('/api/netguard', requireAuth, (_req, res) => { getNetguard().then((s) => res.json(s)).catch(() => res.status(502).json({ error: 'The firewall could not be read' })); });
   // Notes are private: every route needs a session. Saving is frequent (the editor saves as you type), so the limit is loose.
-  const noteErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : 500).json({ error: e.status ? e.message : 'The note could not be saved' });
+  const noteErr = (res, e) => {
+    if (!e.status) reportRequest(e, res.req);
+    res.status(e.status >= 400 && e.status < 500 ? e.status : 500).json({ error: e.status ? e.message : 'The note could not be saved' });
+  };
   const writes = rateLimit('notes-write', 600, 10 * 60_000);
   const saveNote = (req, res) => { updateNote(String(req.params.id), req.body).then((n) => res.json(n)).catch((e) => noteErr(res, e)); };
   // Listing and adding also take Nova's notes key (notes-key.js); editing and deleting need the user's session. On this PC
@@ -43,7 +47,10 @@ export function extraRoutes(app) {
   // The work board (board.js): its own cards. Reading, adding, completing, the narrow edit (column, title, details,
   // due date) and the remove that must name the card's title also take Nova's notes key (README "Work board"); the
   // full edit (rank) and the plain DELETE need the user's session, like editing a note. Never open to visitors.
-  const boardErr = (res, e) => res.status(e.status >= 400 && e.status < 500 ? e.status : e.status === 503 ? 503 : 500).json({ error: e.status ? e.message : 'The board could not be read or saved' });
+  const boardErr = (res, e) => {
+    if (!e.status) reportRequest(e, res.req);
+    res.status(e.status >= 400 && e.status < 500 ? e.status : e.status === 503 ? 503 : 500).json({ error: e.status ? e.message : 'The board could not be read or saved' });
+  };
   // Each card carries what "Send to Claude" would use (board-claude.js), so its menu can name the model before the click.
   const withClaude = (t) => ({ ...t, claude: claudeTarget(t) });
   app.get('/api/board', signedInOrNova, (_req, res) => { try { const b = board(); res.json({ ...b, tasks: b.tasks.map(withClaude) }); } catch (e) { boardErr(res, e); } });

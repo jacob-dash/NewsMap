@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { searchCameras, cameraById } from '../context.js';
 import { privateAccess, refusePrivate, requirePrivate } from '../local-key.js';
 import { rateLimit } from '../security.js';
+import { reportRequest } from '../pg/errors.js';
 import { getDesktop, setDesktop, proxyWall, proxyMarket } from '../desktop.js';
 
 export function desktopRoutes(app) {
@@ -13,7 +14,10 @@ export function desktopRoutes(app) {
   app.get('/api/desktop', requirePrivate, (_req, res) => { getDesktop().then((s) => res.json(s)).catch(() => res.status(502).json({ error: 'The desktop tools could not be read' })); });
   app.post('/api/desktop/:id/:verb', requirePrivate, rateLimit('desktop', 30), (req, res) => {
     setDesktop(String(req.params.id), String(req.params.verb)).then(() => getDesktop()).then((s) => res.json(s))
-      .catch((e) => res.status(e.status >= 400 && e.status < 600 ? e.status : 500).json({ error: e.status ? e.message : 'That did not work' }));
+      .catch((e) => {
+        if (!e.status) reportRequest(e, req);
+        res.status(e.status >= 400 && e.status < 600 ? e.status : 500).json({ error: e.status ? e.message : 'That did not work' });
+      });
   });
   const writes = rateLimit('streamwall-write', 240);
   const gate = (req, res, next) => {

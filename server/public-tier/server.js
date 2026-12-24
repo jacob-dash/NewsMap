@@ -24,6 +24,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { boot, dbState, pingDb, archiveSearch } from '../pg/state.js';
 import { getPool } from '../pg/conn.js';
+import { errors, reportRequest } from '../pg/errors.js';
 import { WireFeed } from './feed.js';
 import { startCache, getBuf, setBuf, countMinute, cacheStatus } from './cache.js';
 import { clients, broadcast, openStream, pingAll, listWire } from '../stream.js';
@@ -354,7 +355,11 @@ async function handle(req, res) {
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 200));
     const q = { q: String(url.searchParams.get('q') || '').slice(0, 200), from: day(url.searchParams.get('from')), to: day(url.searchParams.get('to')), id: String(url.searchParams.get('id') || '').slice(0, 40), limit };
     try { return sendJson(res, 200, { events: await archive(q), now: new Date().toISOString() }, 'public, max-age=60'); }
-    catch (e) { return e.status === 429 || e.status === 503 ? sendJson(res, e.status, { error: 'The archive is busy. Try again in a minute.' }, 'no-store', { 'Retry-After': '60' }) : sendJson(res, 500, { error: 'The archive could not be searched' }); }
+    catch (e) {
+      if (e.status === 429 || e.status === 503) return sendJson(res, e.status, { error: 'The archive is busy. Try again in a minute.' }, 'no-store', { 'Retry-After': '60' });
+      reportRequest(e, req, p);
+      return sendJson(res, 500, { error: 'The archive could not be searched' });
+    }
   }
   if (p === '/api/digest') {
     const d = await kv('doc:digest.json', 30_000);
@@ -396,10 +401,19 @@ async function handle(req, res) {
   return proxy(req, res);
 }
 
+// The route a failure is filed under: never an id or anything else a visitor asked for.
+const routeName = (url) => {
+  const p = String(url || '').split('?')[0];
+  if (p.startsWith('/e/')) return '/e/:id';
+  if (p.startsWith('/api/events/')) return '/api/events/:id';
+  return p === '/' || files.has(p) || /^\/(healthz|api\/(me|events|archive|digest|stream|health))$/.test(p) ? p : '/other';
+};
+
 const server = http.createServer((req, res) => {
   res.setHeader('X-NewsMap-Tier', 'cluster'); // which tier answered (the Windows NewsMap sends none)
   handle(req, res).catch((e) => {
     console.error('[public] request failed:', e.code || e.message);
+    reportRequest(e, req, routeName(req.url));
     if (!res.headersSent) sendJson(res, 500, { error: 'Request failed' }); else res.destroy();
   });
 });
@@ -423,6 +437,7 @@ async function main() {
   process.env.NEWSMAP_ROLE ||= 'newsmap-public';
   probes.listen(PROBE_PORT, '0.0.0.0');
   startCache();
+  errors.install().start();
   await boot({ preload: false, legacy: false, kv: false, log });
   await feed.start();
   log(`[public] feed loaded: ${feed.events.size} events, seq ${feed.seq}`);
@@ -438,5 +453,5 @@ async function main() {
   }
 }
 // Kubernetes stops a pod with SIGTERM: stop taking requests, let open answers finish, then go.
-process.on('SIGTERM', () => { server.close(); for (const res of clients.keys()) res.end(); setTimeout(() => process.exit(0), 2_000).unref(); });
+process.on('SIGTERM', () => { server.close(); errors.close(); for (const res of clients.keys()) res.end(); setTimeout(() => process.exit(0), 2_000).unref(); });
 main().catch((e) => { console.error('[public] start failed:', e); process.exit(1); });

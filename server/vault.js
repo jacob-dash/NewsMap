@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { config } from './config.js';
+import { Supervisor, queueOwnerAlert } from './supervisor.js';
 import { collectBrowserLinks } from './browserlinks.js';
 
 const PREFIX = '/vault';
@@ -15,6 +16,7 @@ const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept
 export const UPLOAD = /^\/api\/images\/upload\/?$/;
 const UPLOAD_MAX = 64 * 1024 * 1024;
 let child = null, lastError = '', startedAt = null;
+const sup = new Supervisor({ name: 'The vault engine', alert: (text) => { console.warn('[vault] crash loop: restarts paused'); queueOwnerAlert(text); } });
 
 const listening = () => new Promise((resolve) => {
   const s = net.connect({ host: '127.0.0.1', port: config.vault.port });
@@ -30,6 +32,7 @@ async function launch() {
   if (child || await listening()) return again(30_000);
   const script = path.join(config.vault.dir, 'server', 'vault.py');
   if (!fs.existsSync(script)) { lastError = 'VAULT_DIR has no server/vault.py'; console.warn(`[vault] ${lastError}`); return; }
+  if (!sup.mayStart()) { lastError = 'it keeps crashing; restarts are paused for a while'; return again(60_000); }
   // The engine gets its own small environment: none of NewsMap's keys or secrets are passed on.
   const env = { VAULT_PORT: String(config.vault.port), PYTHONIOENCODING: 'utf-8' };
   // The one exception: the gate secret that lets NewsMap, and nothing else, ask for a GitHub unlock (see vault.py).
@@ -38,11 +41,11 @@ async function launch() {
   if (config.vault.host) Object.assign(env, { VAULT_ALIAS: '', VAULT_PUBLIC_URL: `https://${config.vault.host}` });
   for (const k of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'VAULT_DATA', 'VAULT_VIDEO_SITES']) if (process.env[k]) env[k] = process.env[k];
   child = spawn(config.vault.python, [script], { cwd: config.vault.dir, env, windowsHide: true, stdio: 'ignore' });
-  startedAt = new Date().toISOString();
+  startedAt = new Date().toISOString(); sup.started();
   console.log(`[vault] engine started (PID ${child.pid}) on 127.0.0.1:${config.vault.port}`);
-  child.once('error', (e) => { lastError = `cannot start ${config.vault.python}: ${e.code || e.message}`; console.warn(`[vault] ${lastError}`); child = null; again(60_000); });
+  child.once('error', (e) => { lastError = `cannot start ${config.vault.python}: ${e.code || e.message}`; console.warn(`[vault] ${lastError}`); child = null; sup.exited(); again(60_000); });
   // 75 is a Lock (by hand or the idle lock): back at once, locked, so the next click can open it again.
-  child.once('exit', (code) => { if (!child) return; child = null; if (code === 75) { console.log('[vault] locked; engine restarting'); return again(500); } lastError = `engine exited (${code})`; console.warn(`[vault] ${lastError}`); again(15_000); });
+  child.once('exit', (code) => { if (!child) return; child = null; if (code === 75) { console.log('[vault] locked; engine restarting'); sup.starts.pop(); return again(500); } lastError = `engine exited (${code})`; console.warn(`[vault] ${lastError}`); again(sup.exited()); });
 }
 
 export function startVault() {

@@ -19,7 +19,10 @@ import { placeInText } from './geocode.js';
 import { askModel, route, onClaude, NoModelError } from './llm.js';
 import { relatedHeadline } from './triage.js'; // circular, used only at run time
 
-const ENABLED = !/^(0|false|off|no)$/i.test(process.env.GEO_CHECK || '');
+// Off on the local model unless GEO_CHECK=true: it is the same model that placed the pin. In four days it moved 14 of
+// 4,815 pins (several of them to a worse place) and reworded none, for 350 calls a day; on 131 labelled pins of which 18
+// were wrong it changed nothing (2026-12-24, scripts/eval.mjs). The geocoder and the desk's own guard do more (triage.js).
+const ENABLED = config.sphere.enabled ? /^(1|true|on|yes)$/i.test(process.env.GEO_CHECK || '') : !/^(0|false|off|no)$/i.test(process.env.GEO_CHECK || '');
 const MAX_PER_DAY = Number(process.env.GEO_CHECK_MAX_PER_DAY) || 600;
 const MIN_SCORE = Number(process.env.GEO_CHECK_MIN_SCORE) || 75;
 const BATCH = config.sphere.enabled ? 3 : 40, BATCHES_PER_TICK = config.sphere.enabled ? 1 : 3, TICK_MS = 90_000;
@@ -65,7 +68,7 @@ export const geoCheckWillReview = (e) => ENABLED && (!onClaude(e.deskModel) || (
 export function geoCheckStatus() { return { enabled: ENABLED, model: route('smart')?.model || config.claude.smartModel, route: route('smart')?.model || null, minScore: MIN_SCORE, ...stats, sentToday }; }
 
 export function startGeoCheck() {
-  if (!ENABLED) { console.log('[geocheck] off (GEO_CHECK=false)'); return; }
+  if (!ENABLED) { console.log(`[geocheck] off (${config.sphere.enabled && !process.env.GEO_CHECK ? 'local model' : 'GEO_CHECK=false'})`); return; }
   console.log(`[geocheck] on: ${route('smart')?.model || config.claude.smartModel} reviews pins (up to ${MAX_PER_DAY}/day)`);
   // data/geo-recheck.json: [event ids] to review again (after a prompt change), read once and renamed.
   const file = path.join(DATA_DIR, 'geo-recheck.json');
@@ -110,7 +113,7 @@ async function tick() {
 // Up to four distinct outlet titles: they often name the town the rewritten summary left out.
 const titlesOf = (e) => [...new Set((e.sources || []).map((x) => String(x.title || '').slice(0, 140)))].filter((t) => t && t !== e.headline).slice(0, 4);
 const r2 = (n) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : null);
-async function checkBatch(batch) {
+export async function checkBatch(batch) {
   const input = batch.map((e, i) => JSON.stringify({
     id: `p${i}`, headline: e.headline, summary: String(e.summary || '').slice(0, 300), titles: titlesOf(e), ...(wordsToo(e) ? { words: true } : {}),
     pin: { place: e.place || null, country: e.countryCode || null, precision: e.precision, lat: r2(e.lat), lon: r2(e.lon) },

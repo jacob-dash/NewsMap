@@ -49,21 +49,23 @@ const SYSTEM = `You translate short news headlines and event names into natural,
 const Output = z.object({ items: z.array(z.object({ i: z.number().int(), en: z.string() })) });
 
 const queue = new Map(); // text -> callbacks waiting for it
-let timer = null, busy = false, backoffUntil = 0;
+let timer = null, timerAt = 0, busy = false, backoffUntil = 0;
 export const translateStatus = () => ({ cached: cache.size, queued: queue.size });
 export function resumeTranslate() { backoffUntil = 0; run(); }
 
 // Ask for the English version of `text`; cb(en) runs later only if it differs from the original. Never throws.
-export function translate(text, lang, cb) {
+// `soon`: something waits for it (the desk), so its batch goes within a minute.
+export function translate(text, lang, cb, { soon = false } = {}) {
   const t = String(text || '').trim();
   if (!t || t.length > 400) return;
   const hit = cache.get(t);
   if (hit !== undefined) { if (hit && hit !== t) cb(hit); return; }
   if (!llmAvailable() || !needsTranslation(t, lang)) return;
   const waiting = queue.get(t);
-  if (waiting) { waiting.push(cb); return; }
-  queue.set(t, [cb]);
-  if (queue.size >= BATCH) run(); else if (!timer) timer = setTimeout(run, WAIT_MS);
+  if (waiting) waiting.push(cb); else queue.set(t, [cb]);
+  if (queue.size >= BATCH) return run();
+  const at = Date.now() + (soon ? Math.min(SOON_MS, WAIT_MS) : WAIT_MS);
+  if (!timer || at < timerAt) { clearTimeout(timer); timer = setTimeout(run, at - Date.now()); timerAt = at; }
 }
 
 const BATCH = config.sphere.enabled ? 8 : 100;
@@ -71,9 +73,10 @@ const BATCH = config.sphere.enabled ? 8 : 100;
 // carried 12 strings on average (2026-12-08), at 6 about twice that, still far below BATCH (100 strings of at most 400
 // characters, a few thousand output tokens; a cut-off answer is not cached and is asked again).
 const WAIT_MS = Math.max(10_000, Number(process.env.TRANSLATE_WAIT_SECONDS) * 1000 || 360_000);
+const SOON_MS = 45_000;
 // At most this many calls an hour (BATCH strings each). A flood of look-alike titles attached to one event used to
 // queue a translation each and run call after call with no ceiling.
-const MAX_CALLS_PER_HOUR = Math.max(1, Number(process.env.TRANSLATE_CALLS_PER_HOUR) || 40);
+const MAX_CALLS_PER_HOUR = Math.max(1, Number(process.env.TRANSLATE_CALLS_PER_HOUR) || (config.sphere.enabled ? 90 : 40));
 let calls = [];
 async function run() {
   clearTimeout(timer); timer = null;
@@ -83,10 +86,10 @@ async function run() {
   if (calls.length >= MAX_CALLS_PER_HOUR) {
     // Over the ceiling: what is waiting beyond one batch is dropped (not cached, so it is asked again when next seen).
     for (const k of [...queue.keys()].slice(BATCH)) queue.delete(k);
-    timer = setTimeout(run, Math.max(5_000, calls[0] + 3600_000 - Date.now())); return;
+    timerAt = Math.max(Date.now() + 5_000, calls[0] + 3600_000); timer = setTimeout(run, timerAt - Date.now()); return;
   }
   calls.push(Date.now());
-  if (Date.now() < backoffUntil) { timer = setTimeout(run, backoffUntil - Date.now() + 1000); return; }
+  if (Date.now() < backoffUntil) { timerAt = backoffUntil + 1000; timer = setTimeout(run, timerAt - Date.now()); return; }
   busy = true;
   const entries = [...queue.entries()].slice(0, BATCH);
   for (const [k] of entries) queue.delete(k);
@@ -113,6 +116,6 @@ async function run() {
     for (const [k, cbs] of entries) if (!queue.has(k)) queue.set(k, cbs); // try again after the backoff
   } finally {
     busy = false;
-    if (queue.size && !timer) timer = setTimeout(run, 5_000);
+    if (queue.size && !timer) { timerAt = Date.now() + 5_000; timer = setTimeout(run, 5_000); }
   }
 }

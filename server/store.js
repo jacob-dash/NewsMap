@@ -6,7 +6,7 @@ import { tokens, tokensOf, jaccard, hoursAgo, haversineKm, quakeMagnitude, other
 import { translate } from './translate.js';
 import { countryAnchor } from './gazetteer.js';
 import { eventTags } from './tags.js';
-import { take, kvGet, write, archiveSearch, archiveHay } from './pg/ready.js';
+import { take, kvGet, write, archiveSearch, archiveHay, mergeGet } from './pg/ready.js';
 import { onShutdown, installSignals } from './shutdown.js';
 
 // A pin at country level sits at the country's capital (see gazetteer CAPITALS), whichever pass set it.
@@ -86,6 +86,14 @@ const FUZZY_SOURCES = 100;
 
 // The first entry and the newest ones stay. Without a cap one feed sending thousands of look-alike titles grew an
 // event, and the state file written every minute, without end; some events had collected over 400 headline updates.
+const sourceKey = (s) => s.url || `${s.sourceId}|${s.title}`;
+const updateKey = (u) => `${u.ts}|${u.headline}`;
+// What a merge may change on the event that stays, apart from its sources and updates.
+const MERGED_FIELDS = ['headline', 'summary', 'lastUpdate', 'lastSeen', 'severity', 'score', 'maxTrust', 'sourceCount', 'status', 'lat', 'lon', 'place', 'country', 'countryCode', 'precision'];
+const fieldsOf = (e) => Object.fromEntries(MERGED_FIELDS.map((k) => [k, e[k]]));
+// Two events somebody took apart again (undoMerge) stay apart.
+export const keptApart = (a, b) => Boolean(a.notSame?.includes(b.id) || b.notSame?.includes(a.id));
+const MERGE_LOG_DAYS = 14;
 const MAX_SOURCES = 4000, MAX_UPDATES = 200;
 // Rows are written one per changed event, so a save every 15 s costs little and a restart loses at most that much.
 const FLUSH_MS = 15_000;
@@ -117,6 +125,7 @@ class Store extends EventEmitter {
     this.seenPrunedAt = Date.now();
     this.queue = [];             // curated / trusted items waiting for triage (main model)
     this.wideQueue = [];         // wide-net items (tier 3/4, trust 1) waiting for stage 1 (pre-filtered, capped)
+    this.undoing = new Set();    // merges being taken back right now
     this.candidates = [];        // items that passed stage 1, waiting for the desk (stage 2)
     this.sourceHealth = new Map();
     this.stats = { ingested: 0, triaged: 0, shown: 0, dropped: 0, apiCalls: 0, apiErrors: 0, inputTokens: 0, outputTokens: 0, cacheRead: 0, startedAt: new Date().toISOString(), lastTriageAt: null, lastError: null, mode: 'heuristic' };
@@ -126,6 +135,7 @@ class Store extends EventEmitter {
     this.changed = new Set();
     this.saved = new Map();      // eventId -> fingerprint of the row in the database
     this.expired = new Map();    // eventId -> event that aged out and is not in the archive yet (see archiveOp)
+    this.mergeLog = new Map();   // merged event id -> its merge log operation, until the next save
     this.sweptAt = Date.now();
     this.lastFlush = null;       // { at, ms, rows, deleted, bytes } of the last save that wrote anything
     this.flushing = null;        // the save in flight (one at a time)
@@ -202,7 +212,7 @@ class Store extends EventEmitter {
       else if (sweep && !ids.has(id)) { const j = JSON.stringify(e); if (fingerprint(j) !== this.saved.get(id)) { ids.add(id); json.set(id, j); } }
     }
     if (sweep) this.sweptAt = Date.now();
-    if (!this.dirty && !ids.size && !gone.length && !this.expired.size && !this.seenNew.k.length) return;
+    if (!this.dirty && !ids.size && !gone.length && !this.expired.size && !this.mergeLog.size && !this.seenNew.k.length) return;
     // The queues as they are now (copies: triage keeps working while the batches go out), and how many seen keys this
     // save covers (keys marked meanwhile wait for the next one).
     let queues = null;
@@ -248,6 +258,19 @@ class Store extends EventEmitter {
         for (const e of expired.slice(d, d + FLUSH_ROWS)) this.expired.delete(e.id);
         for (const e of part) this.saved.delete(e.id);
         done.deleted += part.length; done.batches++;
+      }
+      // Merges and taken-back merges: the record goes with the delete of the row it describes, or neither does.
+      for (const [id, op] of [...this.mergeLog]) {
+        const del = op.t === 'merge' && !this.events.has(id) && this.saved.has(id);
+        // The kept event with what it took over goes along: a merge made while this save was running is not in it yet.
+        const keep = op.t === 'merge' && this.changed.has(op.keepId) ? this.events.get(op.keepId) : null;
+        const j = keep && JSON.stringify(keep);
+        if (keep) this.changed.delete(keep.id);
+        try { await write([op, ...(keep ? [{ t: 'event', id: keep.id, lastSeenMs: activity(keep) || Date.now(), json: j }] : []), ...(del ? [{ t: 'eventDel', id }] : []), { t: 'mergePrune', before: Date.now() - MERGE_LOG_DAYS * 86400_000 }]); } catch (e) { if (keep) this.changed.add(keep.id); throw e; }
+        if (keep) this.saved.set(keep.id, fingerprint(j));
+        if (this.mergeLog.get(id) === op) this.mergeLog.delete(id);
+        if (del) { this.saved.delete(id); done.deleted++; }
+        done.batches++;
       }
       // Events removed by hand or by a merge. An id that came back meanwhile is left alone (it is saved as new next time).
       for (let d = 0; d < gone.length; d += FLUSH_DELETES) {
@@ -391,6 +414,12 @@ class Store extends EventEmitter {
     return s;
   }
 
+  // What rules two events out as one before any words are compared.
+  mayBeOne(a, b, hours = 24) {
+    if (a.countryCode && b.countryCode && a.countryCode !== b.countryCode) return false;
+    return !twoFromOneCatalogue(a, b) && !keptApart(a, b) && (hours === Infinity || Math.abs(Date.parse(a.firstSeen) - Date.parse(b.firstSeen)) <= hours * 3600_000);
+  }
+
   // Pairs of recent events that may be one incident: compatible country, first seen within `hours` of each other,
   // similarity in [min, max). A pair with the same place name and category qualifies at half the floor (two outlets
   // can describe one crash with hardly a word in common). Newest event first in each pair, best pairs first.
@@ -401,10 +430,8 @@ class Store extends EventEmitter {
     const out = [];
     for (let i = 0; i < recent.length; i++) for (let j = i + 1; j < recent.length; j++) {
       const a = recent[i], b = recent[j];
-      if (a.countryCode && b.countryCode && a.countryCode !== b.countryCode) continue;
       const apart = Math.abs(pre[i].first - pre[j].first);
-      if (apart > hours * 3600_000) continue;
-      if (twoFromOneCatalogue(a, b)) continue;
+      if (apart > hours * 3600_000 || !this.mayBeOne(a, b, Infinity)) continue;
       let score = this.pairScore(a, b, pre[i].t, pre[j].t, pre[i].s, pre[j].s);
       // Two magnitudes too far apart for one quake: never merged on the words alone, the model may still say they are one.
       if (score >= SAME && otherQuake(pre[i].mag, pre[j].mag)) score = SAME - 0.01;
@@ -418,7 +445,11 @@ class Store extends EventEmitter {
   }
 
   // Fold `drop` into `keep`: sources, updates, status; the newer headline wins; a missing location is filled in.
-  mergeEvents(keep, drop) {
+  // What went and what changed is kept in the merge log (table merges, 14 days), so undoMerge can take it back.
+  // `by`: 'local' (near-identical headlines) or 'model'.
+  mergeEvents(keep, drop, { by = 'local' } = {}) {
+    const had = new Set(keep.sources.map(sourceKey)), hadUpdates = new Set(keep.updates.map(updateKey));
+    const record = { by, drop: structuredClone(drop), before: fieldsOf(keep) };
     // A source without a URL is never "the same" as another one on that ground alone.
     const urls = new Set(keep.sources.map((x) => x.url).filter(Boolean));
     for (const src of drop.sources) if (!src.url || !urls.has(src.url)) { keep.sources.push(src); if (src.url) urls.add(src.url); }
@@ -437,10 +468,53 @@ class Store extends EventEmitter {
     if (activity(drop) > activity(keep)) keep.lastSeen = drop.lastSeen || drop.lastUpdate;
     if (keep.lat == null && drop.lat != null) { keep.lat = drop.lat; keep.lon = drop.lon; keep.place = drop.place; keep.country = drop.country; keep.countryCode = drop.countryCode; keep.precision = drop.precision; }
     if (keep.sourceCount >= 3 || (keep.sourceCount >= 2 && keep.maxTrust >= 3)) keep.status = 'confirmed'; else if (keep.sourceCount >= 2) keep.status = 'developing';
+    record.after = fieldsOf(keep);
+    record.sources = keep.sources.map(sourceKey).filter((k) => !had.has(k));
+    record.updates = keep.updates.map(updateKey).filter((k) => !hadUpdates.has(k));
+    this.mergeLog.set(drop.id, { t: 'merge', id: drop.id, keepId: keep.id, at: Date.now(), json: JSON.stringify(record), by, headline: drop.headline, into: record.before.headline });
     this.events.delete(drop.id); this.touch(keep);
     this.emit('event.remove', { id: drop.id });
     this.emit('event.update', keep);
     return keep;
+  }
+
+  // Takes a merge back: the event that went is on the map again as it was, and the one it went into loses what it had
+  // taken over (sources, updates, and headline, place and the like where nothing newer replaced them). The two are never
+  // joined again. Works when the kept event was itself merged away since (the sources are then in that one).
+  // Returns the restored event, or null for an unknown id.
+  async undoMerge(id) {
+    if (this.undoing.has(id)) return null;
+    this.undoing.add(id);
+    try { return await this.takeBack(id); } finally { this.undoing.delete(id); }
+  }
+  async takeBack(id) {
+    await this.flush({ force: true }); // the record may still wait in mergeLog
+    const row = await mergeGet(id);
+    if (!row || this.events.has(id)) return null;
+    const { drop, before, after, sources, updates } = row.data;
+    let keep = this.events.get(row.keep_id);
+    const direct = Boolean(keep);
+    for (let next = row.keep_id, hops = 0; !keep && hops < 10; hops++) {
+      next = (await mergeGet(next))?.keep_id;
+      if (!next) break;
+      keep = this.events.get(next);
+    }
+    if (keep) {
+      const gone = new Set(sources), goneUpdates = new Set(updates);
+      const left = keep.sources.filter((s) => !gone.has(sourceKey(s)));
+      if (left.length) keep.sources = left;
+      keep.updates = keep.updates.filter((u) => !goneUpdates.has(updateKey(u)));
+      for (const k of direct ? MERGED_FIELDS : ['headline', 'summary', 'severity', 'score']) if (JSON.stringify(keep[k]) === JSON.stringify(after[k])) { if (before[k] === undefined) delete keep[k]; else keep[k] = before[k]; }
+      keep.sourceCount = new Set(keep.sources.map((x) => x.sourceId)).size;
+      drop.notSame = [...new Set([...(drop.notSame || []), row.keep_id, keep.id])];
+      this.upsertEvent(keep);
+    }
+    this.events.set(id, drop); this.touch(drop);
+    this.emit('event.new', drop);
+    this.mergeLog.set(id, { t: 'mergeDel', id });
+    await this.flush({ force: true });
+    console.log(`[store] merge undone: "${drop.headline.slice(0, 80)}"${keep ? ` out of "${keep.headline.slice(0, 80)}"` : ''}`);
+    return drop;
   }
 
   // Safety net: merge events that are clearly the same incident (near-identical headlines, same country, started within

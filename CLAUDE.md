@@ -13,6 +13,9 @@ owner's private notes (SPHERE.md); this file holds only what is true wherever th
   `Dockerfile`, which copies only the files that tier needs: a new import in `server/public-tier/` needs a COPY line.
 - `/healthz` (node server and public tier) answers `{ ok, problems, build }`; `build` comes from sphere-kit's
   `buildInfo` (SPHERE_BUILD in the image, else git).
+- Unhandled errors and 500s of both are recorded in the table `sphere_errors` without their text (`server/pg/errors.js`; a
+  handler that answers 500 itself calls `reportRequest`). `server/sphere-errors.js` is generated from the gateway repo's
+  `clients/`: change it there. Test: `SPHERE_TEST_DATABASE_URL=<throwaway db> npm test`.
 
 ## Tests
 - `npm test` (= `node scripts/test.mjs`) runs the suite from an empty temp folder with an in-memory store.

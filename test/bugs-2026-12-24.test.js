@@ -219,7 +219,9 @@ test('an unreadable process list neither deletes nova.pid nor stops the checks',
     w.verdict = 'unknown';
     await look(12);
     assert.ok(fs.existsSync(files.PID_FILE));
-    w.healthy = false; await look(9);
+    w.healthy = false; await look(12);
+    assert.equal(w.ended.length, 0, 'nothing is ended on an id that could not be checked');
+    w.verdict = 'hers'; await look(2);
     assert.equal(w.ended.length, 1);
   } finally { done(); }
 });

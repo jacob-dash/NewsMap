@@ -176,6 +176,9 @@ async function launch() {
   try { await look(); } catch (e) { lastError = e.message; console.warn(`[nova] ${e.message}`); again(15_000); } finally { busy = false; }
 }
 
+// Asked right before a process is ended: Windows gives process ids out again, and the looks in between trust the id.
+const surelyHer = async (pid) => child?.pid === pid || await deps.pidVerdict(pid) === 'hers';
+
 // The health check of a copy NewsMap started (this one or an earlier one). A check that fails while this process itself
 // runs late says more about the PC than about her: it is not counted.
 async function checkHer(pid) {
@@ -183,6 +186,7 @@ async function checkHer(pid) {
   const ok = await deps.checkHealth();
   if (!ok && late) return again(15_000);
   if (!sup.checked(ok, deps.now())) return again(15_000);
+  if (!await surelyHer(pid)) { sup.fails = sup.failsToRestart - 1; return again(15_000); } // the next failed check asks again
   lastError = 'Nova stopped answering her health check; restarting her';
   console.warn(`[nova] ${lastError}`);
   await deps.end(pid);
@@ -201,6 +205,7 @@ async function look() {
     const last = adopted || readNum(LAST_FILE);
     const verdict = last ? await deps.pidVerdict(last) : 'none';
     if (verdict === 'unknown') return again(15_000);
+    if (verdict === 'stale') { adopted = 0; try { fs.unlinkSync(LAST_FILE); } catch { /* not there */ } }
     if (verdict === 'hers' && await deps.listening()) { writePid(last); pid = last; console.warn(`[nova] nova.pid was missing; PID ${last} is still her, so it is back`); }
   }
   // A copy already adopted: a cheap look most of the time (tasklist is a process start, every 15 s), with the full

@@ -70,15 +70,10 @@ test('an event deleted by hand is not archived', async () => {
 
 // ---- C. the status page rule must leave a starting Nova alone ----
 test('a status page that is not up yet does not end a Nova that has just been seen', async () => {
-  const { statusVerdict } = await import('../server/sites.js');
-  const s = 1000;
-  const wake = 120 * s;
-  assert.equal(statusVerdict({ state: 'down', misses: 0, novaHealthy: true, novaSince: 0, now: 20 * s, wakeMs: wake }), 'wait');
-  assert.equal(statusVerdict({ state: 'hung', misses: 20, novaHealthy: true, novaSince: 0, now: 60 * s, wakeMs: wake }), 'wait');
-  assert.equal(statusVerdict({ state: 'down', misses: 1, novaHealthy: true, novaSince: 0, now: 130 * s, wakeMs: wake }), 'wait', 'one look is not enough');
-  assert.equal(statusVerdict({ state: 'down', misses: 9, novaHealthy: true, novaSince: 0, now: 300 * s, wakeMs: wake }), 'restart');
-  assert.equal(statusVerdict({ state: 'hung', misses: 9, novaHealthy: false, novaSince: 0, now: 300 * s, wakeMs: wake }), 'nova', 'when she does not answer either, her own supervisor decides');
-  assert.equal(statusVerdict({ state: 'up', misses: 0, novaHealthy: true, novaSince: 0, now: 300 * s, wakeMs: wake }), 'none');
+  // Agreed with Nova's side the same evening: a dead status port is reported and ends nobody.
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../server/sites.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /child_process|Stop-Process|taskkill|process\.kill/);
 });
 
 // ---- D. nova.pid ----

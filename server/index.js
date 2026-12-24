@@ -2,7 +2,7 @@ import './log.js';
 import './heapdiag.js';
 // Nova, the Discord bridge, the vault engine, the anime site and the T3 pin watcher start here, before anything below
 // waits for PostgreSQL (server/pg/ready.js), so a database outage never takes them down.
-import { startVaultOnce } from './keepalive.js';
+import { startVaultOnce, kept } from './keepalive.js';
 import express from 'express';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -208,7 +208,7 @@ function statusPayload() {
   return {
     now: new Date().toISOString(), triage: triageStatus(), model: config.model, stage1Model: config.stage1Model, deskModelWide: config.deskModelWide, minScore: config.minScore, hasKey: llmAvailable(), llm: llmStatus(),
     stats: store.stats, usage: usageSummary(), queue: store.queued, mainQueue: store.queue.length, wideQueue: store.wideQueue.length, candidates: store.candidates.length, events: store.events.size, lastSave: store.lastFlush, saveRetry: store.saveRetry, clients: clients.size,
-    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: vaultStatus(), netguard: netguardStatus(), desktop: desktopStatus(), nova: novaStatus(), animeSite: animeSiteStatus(), t3Pins: t3PinsStatus(), discord: discordStatus(), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
+    traffic: trafficStatus(), elections: electionsStatus(), context: { ...contextStatus(), wall: wallFeedStatus() }, happenings: happeningsStatus(), anime: animeStatus(), figures: figuresStatus(), vault: kept('vault', vaultStatus), netguard: netguardStatus(), desktop: desktopStatus(), nova: kept('nova', novaStatus), animeSite: animeSiteStatus(), t3Pins: kept('t3Pins', t3PinsStatus), discord: kept('discord', discordStatus), keeper: kept('keeper', () => null), tunnel: tunnelStatus(), sites: sitesStatus(), geocheck: geoCheckStatus(), translate: translateStatus(),
     db: dbState, publish: publisherStatus(),
     sources: sourceSummary(), auth: { publicUrl: config.publicUrl, anubis: config.anubisEnabled, gateway: anubisStatus() },
   };

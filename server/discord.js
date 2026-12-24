@@ -17,6 +17,7 @@ import dotenv from 'dotenv';
 import { config, DATA_DIR, ROOT } from './config.js';
 import { writeFileAtomicSync } from './util.js';
 import { takeLock, dropLock, alive } from './pidlock.js';
+import { Supervisor } from './supervisor.js';
 
 const DIR = (process.env.DISCORD_BRIDGE_DIR || '').trim() || (config.nova.dir ? path.join(config.nova.dir, 'discord') : '');
 const ENABLED = (process.env.DISCORD_BRIDGE_AUTOSTART ?? 'true') !== 'false' && Boolean(DIR);
@@ -32,8 +33,10 @@ const PID_FILE = path.join(DATA_DIR, 'discord.pid'); // written here: the copy N
 const START_LOCK = `${PID_FILE}.starting`; // held by the NewsMap that is starting the bridge, for those few moments
 // child: the copy this process started. adopted: a copy an earlier NewsMap started that is still up.
 // foreign: a copy somebody else started (run.bat, a terminal); watched so no second one starts, never stopped.
-let child = null, adopted = 0, foreign = 0, polls = 0, fails = 0, said = '', lastError = '', startedAt = null;
+let child = null, adopted = 0, foreign = 0, polls = 0, said = '', lastError = '', startedAt = null;
 
+// The shared policy; its alert only goes to the log, since the bridge is what would deliver it.
+const sup = new Supervisor({ name: 'The Discord bridge', stableMs: 60_000, alert: () => console.warn('[discord] keeps crashing: restarts paused') });
 const readNum = (file) => { try { const n = Number(fs.readFileSync(file, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; } };
 // Only while the file still names that copy: a second NewsMap's bridge that gave up at once (the running bridge holds
 // bridge.pid) used to remove the file of the copy that is running.
@@ -118,6 +121,7 @@ async function launch() {
   if (why) { lastError = why; say(`not started: ${why}`, true); return again(60_000); }
   if (!await novaUp()) { say('waiting for Nova before starting the bridge'); return again(10_000); }
   if (child) return;
+  if (!sup.mayStart()) { lastError = 'it keeps crashing; restarts are paused for a while'; return again(60_000); }
   // Two NewsMaps starting at the same moment both got this far: the process list (about a second to read) held no
   // bridge for either, and both started one. Only one can take discord.pid.starting, held from here until
   // discord.pid is written; a copy that wrote discord.pid since the list was read is found by reading it once more,
@@ -145,13 +149,12 @@ function startIt(before, again) {
   const program = rust ? EXE : process.execPath;
   const c = spawn(program, rust ? [] : [SCRIPT], { cwd: DIR, env: { ...childEnv(), NOVA_DISCORD_DIR: DIR, DISCORD_NODE: process.execPath }, windowsHide: true, stdio: ['ignore', 'ignore', fd] });
   fs.closeSync(fd);
-  child = c; startedAt = new Date(began).toISOString();
+  child = c; startedAt = new Date(began).toISOString(); sup.started(began);
   const ended = (text) => {
     if (child !== c) return;
     child = null; dropPid(c.pid);
     // A bridge that keeps giving up at once (Discord refusing the token, say) is retried more and more slowly.
-    fails = Date.now() - began < 60_000 ? fails + 1 : 0;
-    const wait = Math.min(300, 15 * 2 ** Math.max(0, fails - 1));
+    const wait = sup.exited() / 1000;
     lastError = `${text} after ${Math.round((Date.now() - began) / 1000)} s`;
     say(`${lastError}; see ${LOG_FILE}; trying again in ${wait} s`, true);
     again(wait * 1000);
@@ -177,8 +180,10 @@ function stop() {
   if (readNum(LOCK) === pid) { try { fs.unlinkSync(LOCK); } catch { /* already gone */ } }
 }
 
-export function startDiscord() {
+// `leave`: a copy that runs stays up when this process ends, and the next one adopts it (the keeper).
+export function startDiscord({ leave = false } = {}) {
   if (!ENABLED) return;
+  if (leave) { launch(); return; }
   process.once('exit', stop);
   // Closing the console NewsMap runs in arrives as SIGHUP; turn it into an ordinary exit so the line above runs.
   process.once('SIGHUP', () => process.exit(129));

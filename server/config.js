@@ -250,11 +250,17 @@ export const config = {
     enabled: (process.env.SITE_WATCH ?? 'true') !== 'false',
     statusPage: (process.env.STATUS_WATCH ?? 'true') !== 'false',
   },
+  // The keeper (keeper.js): a small process with a task of its own that looks after Nova, her monitor, her Discord bridge,
+  // the vault engine and the T3 pin watcher, so that a NewsMap restart does not touch them. KEEPER_PORT is its loopback
+  // port and the switch: set, NewsMap leaves them to it and only reads its status; empty or 0, NewsMap does it itself.
+  // KEEPER_MONITOR: the command line of Nova's monitor as a JSON array, run in NOVA_DIR; empty, there is none.
+  keeper: { port: num(process.env.KEEPER_PORT, 0), monitor: (process.env.KEEPER_MONITOR || '').trim(), monitorHealth: (process.env.KEEPER_MONITOR_HEALTH || 'http://127.0.0.1:8784/healthz').trim() },
   // Nova, the AI companion (a separate program, see nova.js). NOVA_DIR is her folder (the one holding app/server.py
   // and run.bat); empty, or NOVA_AUTOSTART=false, and NewsMap leaves her alone. NOVA_PYTHON defaults to the
   // environment her run.bat installs. She keeps running through a NewsMap restart (nova.js). NOVA_SHOW=false starts her without opening her
   // page (in the Market Wall window, or else a browser tab).
   nova: {
+    task: (process.env.NOVA_TASK || '').trim().replace(/[^\w .-]/g, ''),
     enabled: (process.env.NOVA_AUTOSTART ?? 'true') !== 'false' && Boolean((process.env.NOVA_DIR || '').trim()),
     dir: (process.env.NOVA_DIR || '').trim(),
     python: (process.env.NOVA_PYTHON || '').trim(),

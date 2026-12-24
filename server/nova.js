@@ -19,6 +19,7 @@ import { config, DATA_DIR, ROOT } from './config.js';
 import { logDir } from './log.js';
 import { writeFileAtomicSync } from './util.js';
 import { takeLock, dropLock, alive } from './pidlock.js';
+import { Supervisor, queueOwnerAlert } from './supervisor.js';
 
 const PID_FILE = path.join(DATA_DIR, 'nova.pid');
 // The same process id once more, kept when nova.pid is deleted: it finds her again when that file was lost while she runs.
@@ -48,60 +49,7 @@ export async function checkHealth(at = address(), ms = 10_000) {
   } catch { return false; }
 }
 
-// One message for the owner's Discord DM, in the outbox Nova's bridge posts from (data/discord/outbox in her folder,
-// the same file shape as her app/discord_outbox.py). Plain text: no ports, paths or log lines.
-let outboxSeq = 0;
-export function queueOwnerAlert(text, novaDir = config.nova.dir) {
-  try {
-    const box = path.join(novaDir, 'data', 'discord', 'outbox');
-    fs.mkdirSync(box, { recursive: true });
-    const n = `${Date.now()}${String(outboxSeq++ % 1000).padStart(3, '0')}`;
-    const tmp = path.join(box, `msg-${n}.tmp`), file = path.join(box, `msg-${n}.json`);
-    fs.writeFileSync(tmp, JSON.stringify({ text: String(text).slice(0, 3800), kind: 'alert', at: Date.now() / 1000 }));
-    fs.renameSync(tmp, file);
-    return file;
-  } catch (e) { console.warn(`[nova] could not queue the alert: ${e.code || e.message}`); return null; }
-}
-
-// The restart policy, apart from the processes so it can be tested.
-const BACKOFF = [15_000, 30_000, 60_000, 120_000, 300_000];
-export class Supervisor {
-  constructor({ maxStarts = 5, windowMs = 30 * 60_000, pauseMs = 30 * 60_000, stableMs = 10 * 60_000, failsToRestart = 8, startupGraceMs = 120_000, alert = () => {} } = {}) {
-    Object.assign(this, { maxStarts, windowMs, pauseMs, stableMs, failsToRestart, startupGraceMs, alert });
-    this.starts = []; this.streak = 0; this.fails = 0; this.startedAt = null; this.pausedUntil = 0; this.alerted = false;
-  }
-  // False while restarts are paused after a crash loop (the first refusal sends the one alert).
-  mayStart(now = Date.now()) {
-    if (now < this.pausedUntil) return false;
-    this.starts = this.starts.filter((t) => now - t < this.windowMs);
-    if (this.starts.length >= this.maxStarts) {
-      this.pausedUntil = now + this.pauseMs;
-      if (!this.alerted) {
-        this.alerted = true;
-        this.alert(`**Nova keeps crashing.** She was started ${this.starts.length} times in ${Math.round(this.windowMs / 60_000)} minutes; NewsMap stops restarting her for ${Math.round(this.pauseMs / 60_000)} minutes. Her own alerts and pages are down meanwhile.`);
-      }
-      return false;
-    }
-    this.alerted = false;
-    return true;
-  }
-  started(now = Date.now()) { this.starts.push(now); this.startedAt = now; this.fails = 0; }
-  // She exited: how long to wait before starting her again.
-  exited(now = Date.now()) {
-    if (this.startedAt != null && now - this.startedAt >= this.stableMs) this.streak = 0;
-    const wait = BACKOFF[Math.min(this.streak, BACKOFF.length - 1)];
-    this.streak++; this.startedAt = null;
-    return wait;
-  }
-  // One health check. True when she has failed enough checks in a row (outside her start-up) to be restarted.
-  checked(ok, now = Date.now()) {
-    if (ok) { this.fails = 0; return false; }
-    if (this.startedAt != null && now - this.startedAt < this.startupGraceMs) return false;
-    if (++this.fails < this.failsToRestart) return false;
-    this.fails = 0;
-    return true;
-  }
-}
+export { Supervisor, queueOwnerAlert };
 const sup = new Supervisor({ alert: (text) => { console.warn('[nova] crash loop: restarts paused'); queueOwnerAlert(text); } });
 
 const listening = () => new Promise((resolve) => {
@@ -161,8 +109,36 @@ function childEnv() {
 // One timer: whoever schedules last decides when the next look is.
 const again = (ms) => { clearTimeout(timer); timer = setTimeout(launch, ms); timer.unref(); lookDue = deps.now() + ms; };
 // What a look calls, in one place so a test can stand in for the processes and the clock.
-const deps = { now: Date.now, pidVerdict: (pid) => pidVerdict(pid), listening: () => listening(), checkHealth: () => checkHealth(), end: (pid) => endTree(pid), spawn };
-export const _test = { deps, look: () => launch(), files: { PID_FILE, LAST_FILE }, reset() { clearTimeout(timer); child = null; adopted = 0; polls = 0; noted = false; busy = false; nextStart = 0; lookDue = 0; Object.assign(sup, { starts: [], streak: 0, fails: 0, startedAt: null, pausedUntil: 0, alerted: false }); } };
+const deps = { now: Date.now, pidVerdict: (pid) => pidVerdict(pid), listening: () => listening(), checkHealth: () => checkHealth(), end: (pid) => endTree(pid), spawn, sessions: (pid) => sessions(pid), runTask: () => runTask(), busyNow: () => busyNow() };
+export const _test = { deps, state: () => ({ child, adopted, taskSince }), look: () => launch(), files: { PID_FILE, LAST_FILE }, reset() { clearTimeout(timer); child = null; adopted = 0; polls = 0; noted = false; busy = false; nextStart = 0; lookDue = 0; taskSince = 0; moved = 0; viaTask = false; Object.assign(sup, { starts: [], streak: 0, fails: 0, startedAt: null, pausedUntil: 0, alerted: false }); } };
+
+// ---- Her own desktop session ----
+// NewsMap and the keeper run whether or not anybody is signed in (session 0), and so does everything they start: there
+// Nova has no screen, no microphone and no idea whether the owner is at the desk. NOVA_TASK names a scheduled task of
+// hers ("only when signed in", no trigger) that starts her in the owner's session instead; she writes data/nova.pid
+// herself then. With nobody signed in she is started as a plain child, as before, and moved over once after a sign-in,
+// when her /healthz says "busy": false. Empty (the default): always a plain child.
+const TASK_GRACE_MS = 120_000;
+// taskSince: when her task was last asked to start her. viaTask: the copy that runs came from it.
+let taskSince = 0, moved = 0, viaTask = false;
+// { signedIn, hers }: whether somebody has a desktop, and the session of process `pid` (null: not known).
+export function readSessions(list, pid) {
+  const rows = [...String(list || '').matchAll(/^"([^"]+)","(\d+)","([^"]*)","(\d+)"/gm)];
+  return { signedIn: rows.some((r) => /^explorer\.exe$/i.test(r[1]) && Number(r[4]) > 0), hers: Number(rows.find((r) => Number(r[2]) === pid)?.[4] ?? NaN) };
+}
+const sessions = (pid) => new Promise((resolve) => execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 30_000, maxBuffer: 8 << 20 }, (e, out) => resolve(e ? { signedIn: false, hers: NaN } : readSessions(out, pid))));
+const runTask = () => new Promise((resolve) => execFile('schtasks', ['/Run', '/TN', config.nova.task], { windowsHide: true, timeout: 30_000 }, (e) => resolve(!e)));
+async function busyNow() {
+  try { const { host, port } = address(); const j = await (await fetch(`http://${host}:${port}/healthz`, { signal: AbortSignal.timeout(5000) })).json(); return j.busy !== false; } catch { return true; }
+}
+// Whether to end her now so that she comes back in the session of the owner who has signed in since.
+async function shouldMove(pid) {
+  if (!config.nova.task || moved === pid || ++polls % 4) return false;
+  const { signedIn, hers } = await deps.sessions(pid);
+  if (!signedIn || hers !== 0 || await deps.busyNow()) return false;
+  moved = pid;
+  return true;
+}
 
 // Her Python is a launcher with the real one under it: both have to go, or the port stays taken.
 const endTree = (pid) => new Promise((resolve) => {
@@ -185,6 +161,12 @@ async function checkHer(pid) {
   const late = lookDue && deps.now() - lookDue > 10_000;
   const ok = await deps.checkHealth();
   if (!ok && late) return again(15_000);
+  if (ok && await shouldMove(pid) && await surelyHer(pid)) {
+    console.log('[nova] the owner has signed in: starting her again in their session');
+    await deps.end(pid);
+    if (child?.pid !== pid) adopted = 0;
+    return again(5_000);
+  }
   if (!sup.checked(ok, deps.now())) return again(15_000);
   if (!await surelyHer(pid)) { sup.fails = sup.failsToRestart - 1; return again(15_000); } // the next failed check asks again
   lastError = 'Nova stopped answering her health check; restarting her';
@@ -216,12 +198,17 @@ async function look() {
   if (verdict === 'unknown') return pid === adopted ? checkHer(pid) : again(15_000);
   const ours = verdict === 'hers' ? pid : 0;
   if (ours || await deps.listening()) {
+    if (taskSince) { taskSince = 0; viaTask = true; }
     if (ours !== adopted || !noted) { adopted = ours; noted = true; console.log(ours ? `[nova] already running (PID ${ours}, started by an earlier NewsMap); keeping it` : '[nova] already running (not started by NewsMap); leaving it alone'); }
     if (!ours && pid) dropPid(pid);
     if (ours && readNum(LAST_FILE) !== ours) writePid(ours);
     // Only a copy NewsMap started or adopted is ever ended; one started by hand is left alone.
     return ours ? checkHer(ours) : again(15_000);
   }
+  // Her task was asked to start her: give her time to open her port and write nova.pid.
+  if (taskSince && deps.now() - taskSince < TASK_GRACE_MS) return again(5_000);
+  // Started by her task and gone, or never seen: there is no exit handler for that copy, so the back-off is set here.
+  if (viaTask || taskSince) { viaTask = false; taskSince = 0; nextStart = deps.now() + sup.exited(deps.now()); }
   if (deps.now() < nextStart) return again(Math.min(15_000, nextStart - deps.now()));
   adopted = 0; noted = false;
   // pythonw: no console at all. With python.exe, "detached" gives her a console of her own, and on Windows 11 that
@@ -236,6 +223,13 @@ async function look() {
   // task) both got this far: neither saw a nova.pid or her port, and both started her. Only one can take
   // nova.pid.starting, held from here until nova.pid is written; the other looks again shortly and adopts her.
   // A copy that wrote nova.pid between the look above and this lock is found by reading the file once more.
+  if (config.nova.task) {
+    if ((await deps.sessions(0)).signedIn && await deps.runTask()) {
+      taskSince = deps.now(); startedAt = new Date().toISOString(); lastError = ''; sup.started(deps.now());
+      console.log(`[nova] started through her own task (${config.nova.task}), in the owner's session`);
+      return again(5_000);
+    }
+  }
   try { if (!takeLock(START_LOCK, { staleMs: 120_000 })) return again(5_000); } catch { /* no lock to be had (data folder not writable): start her as before */ }
   try { return startHer(pid, python); } finally { dropLock(START_LOCK); }
 }

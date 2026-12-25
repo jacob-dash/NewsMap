@@ -85,10 +85,10 @@ test('a call someone waits on goes ahead of the queued pipeline calls', async ()
 });
 test('a queued call fails as busy when its time runs out instead of waiting for the slot', async () => {
   delay = 400;
-  const first = call({ stage: 'screen' });
-  const t = Date.now();
+  let freed = false; // not a clock: on a busy PC everything here runs late
+  const first = call({ stage: 'screen' }).then(() => { freed = true; });
   await assert.rejects(call({ stage: 'translate', timeoutMs: 100 }), (e) => e.name === 'SphereError' && e.busy && e.transient);
-  assert.ok(Date.now() - t < 350, 'rejected before the slot freed up');
+  assert.equal(freed, false, 'rejected before the slot freed up');
   await first;
   delay = 15;
 });

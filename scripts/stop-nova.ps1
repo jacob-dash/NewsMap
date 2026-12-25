@@ -8,9 +8,17 @@ if (!(Test-Path -LiteralPath $novaPidFile)) { Write-Host 'No copy of Nova starte
 $novaId = 0
 [void][int]::TryParse((Get-Content -LiteralPath $novaPidFile -Raw).Trim(), [ref]$novaId)
 $novaProcess = if ($novaId -gt 0) { Get-CimInstance Win32_Process -Filter "ProcessId=$novaId" -ErrorAction SilentlyContinue }
+# Started at boot she runs in the background session, and a shell without elevation can neither read her command line nor
+# end her. That is not "not running": keep nova.pid, or NewsMap stops looking after her (2026-12-24).
+if ($novaProcess -and $novaProcess.Name -match '^pythonw?\.exe$' -and !$novaProcess.CommandLine) {
+  Write-Host "Nova (PID $novaId) runs in the background session: run this again from an elevated PowerShell. Nothing was changed."
+  exit 1
+}
 # Only a Python running her server counts; a stale file could name an unrelated program.
 if ($novaProcess -and $novaProcess.Name -match '^pythonw?\.exe$' -and $novaProcess.CommandLine -match '-m\s+app\.server') {
   & taskkill.exe /PID $novaId /T /F | Out-Null
+  Wait-Process -Id $novaId -Timeout 10 -ErrorAction SilentlyContinue
+  if (Get-Process -Id $novaId -ErrorAction SilentlyContinue) { Write-Host "Nova (PID $novaId) could not be stopped. Nothing was changed."; exit 1 }
   Write-Host "Nova stopped (PID $novaId)."
 } else { Write-Host 'Nova is not running.' }
 Remove-Item -LiteralPath $novaPidFile -Force -ErrorAction SilentlyContinue

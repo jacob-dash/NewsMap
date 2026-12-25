@@ -64,7 +64,7 @@ const vaultOrigin = (() => { try { return config.vault.dir && config.vault.url ?
 // 'unsafe-inline' for styles.
 // The vault's address appears only in the policy of a signed-in page (and on the vault's own name): the header goes to
 // every visitor, and the public map has no reason to tell them a private library exists or where.
-const cspBase = (withVault) => "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (withVault && vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; frame-src 'self' http://127.0.0.1:8777; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const cspBase = (withVault) => "default-src 'self'; script-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://server.arcgisonline.com https://*.anilist.co https://static.myfigurecollection.net; connect-src 'self' http://ipc.localhost" + (withVault && vaultOrigin && vaultOrigin !== 'null' ? ` ${vaultOrigin}` : '') + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 const PAGE_STYLES = "; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'";
 const CSP = `${cspBase(false)}${PAGE_STYLES}`, CSP_SIGNED_IN = `${cspBase(true)}${PAGE_STYLES}`;
 const VAULT_CSP = `${cspBase(true)}; style-src 'self' 'unsafe-inline'`;

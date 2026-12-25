@@ -3,6 +3,7 @@
 # task runs whether or not anybody is signed in, like NewsMap's):
 #   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 on [-Port 8785] [-RestartNova]
 #   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 off
+#   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 restart     (after a change in .env; what it looks after stays up)
 #   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 status
 # Each of on and off restarts NewsMap once: KEEPER_PORT in .env is what decides who looks after those programs, and
 # NewsMap reads it when it starts. Nova keeps running through both, unless -RestartNova is given.
@@ -10,7 +11,7 @@
 # Nova through it (NOVA_TASK), so she has a screen and a microphone. With nobody signed in, after a restart of the PC for
 # example, the keeper starts her in the background by itself.
 # A keeper that does not come up is undone at once, as with "off".
-param([Parameter(Mandatory)][ValidateSet('on', 'off', 'status')][string]$Do, [int]$Port = 8785, [switch]$RestartNova)
+param([Parameter(Mandatory)][ValidateSet('on', 'off', 'restart', 'status')][string]$Do, [int]$Port = 8785, [switch]$RestartNova)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $envFile = Join-Path $root '.env'
@@ -40,6 +41,18 @@ function Stop-Keeper {
 if ($Do -eq 'status') { Get-ScheduledTask -TaskName $task, $novaTask -ErrorAction SilentlyContinue | Format-List TaskName, State; Get-KeeperStatus $Port | ConvertTo-Json -Depth 5; return }
 if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) { throw 'Run this from an elevated PowerShell.' }
 if ($Do -eq 'off') { Stop-Keeper; return }
+if ($Do -eq 'restart') {
+  $before = (Get-KeeperStatus $Port).pid
+  Stop-ScheduledTask -TaskName $task
+  Start-Sleep -Seconds 2
+  Start-ScheduledTask -TaskName $task
+  $seen = $null
+  for ($i = 0; $i -lt 30 -and !($seen -and $seen.pid -ne $before); $i++) { Start-Sleep -Seconds 2; $seen = Get-KeeperStatus $Port }
+  if (!$seen -or $seen.pid -eq $before) { Write-Host "The keeper did not come back on $Port."; exit 1 }
+  Start-Sleep -Seconds 25
+  Get-KeeperStatus $Port | ConvertTo-Json -Depth 5
+  return
+}
 
 if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { throw "Port $Port is taken." }
 # The same launcher, account, triggers and settings as NewsMap's own task; only the program and the log differ.

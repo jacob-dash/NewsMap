@@ -21,6 +21,7 @@
     for (const b of $('#adminNav').querySelectorAll('button')) { b.classList.toggle('active', b.dataset.view === activeView); if (b.dataset.view === activeView) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
     $('#adminMetrics').classList.toggle('hidden', activeView !== 'overview');
     $('#securityOverview').classList.toggle('hidden', activeView !== 'security');
+    if ($('#hugeCard')) $('#hugeCard').classList.toggle('hidden', activeView !== 'overview');
     if ($('#mergeCard')) $('#mergeCard').classList.toggle('hidden', activeView !== 'overview');
     if ($('#srcCard')) $('#srcCard').classList.toggle('hidden', activeView !== 'sources');
     const cards = $('#cards');
@@ -31,7 +32,7 @@
       card.classList.toggle('hidden', kind !== activeView && !(activeView === 'overview' && kind === 'integrations'));
     }
   }
-  $('#adminNav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { activeView = b.dataset.view; history.replaceState(null, '', `#${activeView}`); applyView(); loadMerges(); } };
+  $('#adminNav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { activeView = b.dataset.view; history.replaceState(null, '', `#${activeView}`); applyView(); loadMerges(); loadHuge(); } };
   // ---- Auth ----
   // NewsMap has no sign-in of its own: the owner is this PC (localhost, the desktop app) or a spherein.space gateway
   // session. Signing in and out happen at the gateway.
@@ -52,6 +53,31 @@
     catch { indicator.textContent = 'UPDATES PAUSED'; indicator.title = 'Could not reach the server. Retrying automatically.'; }
   }
   async function loadSources() { if (document.activeElement?.id === 'srcQ') return; try { sources = await get('/api/sources'); srcDirty = true; render(); } catch { /* ditto */ } }
+  // Huge news (server/huge.js): the two switches, a test of each way, and what was sent.
+  let hugeNote = '', hugeBusy = false;
+  async function loadHuge(given) {
+    const card = $('#hugeCard');
+    if (!card || activeView !== 'overview' || (hugeBusy && !given)) return;
+    let h = given; if (!h) { try { h = await get('/api/admin/huge'); } catch { return; } }
+    if (!h.enabled) { card.innerHTML = ''; return; }
+    const sw = (key, on, text) => `<label class="sw" title="${text}"><input type="checkbox" data-huge="${key}" ${on ? 'checked' : ''}/><i></i></label>`;
+    const test = (what, text, off) => `<button class="btn sm" type="button" data-huge-test="${what}" ${off || hugeBusy ? 'disabled' : ''}>${text}</button>`;
+    const call = (c) => (!c ? '' : c.placed ? ' · called' : ` · no call: ${esc(c.why || 'not placed')}`);
+    card.innerHTML = `<div class="card wide"><h4>Huge news</h4><div class="row-list">
+      <div class="r">${sw('messages', h.on.messages, 'Discord message from Nova')}<span class="n">Discord message</span><span class="d">${test('message', 'Send a test')}</span></div>
+      <div class="r">${sw('calls', h.on.calls, 'Phone call for the very biggest')}<span class="n">Phone call${h.phone.ready ? '' : ` <span class="dim">${esc(h.phone.why)}</span>`}</span><span class="d">${test('call', 'Ring me now', !h.phone.ready)}</span></div>
+      ${h.alerts.map((a) => `<div class="r"><span class="pill">${ago(new Date(a.at).toISOString())}</span><span class="n">${a.eventId ? `<a href="/e/${encodeURIComponent(a.eventId)}">${esc(a.about)}</a>` : esc(a.about)}</span><span class="d">${a.after} min after the first report${a.told ? '' : ' · no message sent'}${call(a.call)}${a.corrected ? ' · taken back' : ''}</span></div>`).join('')}</div>
+      ${hugeNote ? `<div class="err-line">${esc(hugeNote)}</div>` : ''}</div>`;
+    const send = async (url, payload) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; };
+    card.querySelectorAll('[data-huge]').forEach((cb) => cb.onchange = async () => {
+      try { hugeNote = ''; loadHuge(await send('/api/admin/huge', { [cb.dataset.huge]: cb.checked })); } catch (e) { hugeNote = e.message; loadHuge(); }
+    });
+    card.querySelectorAll('[data-huge-test]').forEach((b) => b.onclick = async () => {
+      hugeBusy = true; hugeNote = ''; card.querySelectorAll('[data-huge-test]').forEach((x) => { x.disabled = true; }); b.textContent = b.dataset.hugeTest === 'call' ? 'Ringing…' : 'Sending…';
+      try { const j = await send('/api/admin/huge/test', { what: b.dataset.hugeTest }); hugeNote = b.dataset.hugeTest === 'call' ? `Call placed${j.state ? ` (${j.state})` : ''}` : 'Sent'; } catch (e) { hugeNote = e.message; }
+      hugeBusy = false; loadHuge();
+    });
+  }
   // The last merges, each with an Undo button (the event that went comes back; the two are not joined again).
   async function loadMerges() {
     const card = $('#mergeCard');
@@ -72,10 +98,10 @@
     if (to && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') && to.origin === location.origin && to.pathname.startsWith('/vault/')) { location.replace(to.pathname + to.search + to.hash); return; }
     if (status === null) fetch('/api/status').then((r) => r.json()).then((s) => $('#vaultLink')?.classList.toggle('hidden', !s.vault?.enabled)).catch(() => {});
     $('#adminWorkspace').classList.remove('hidden');
-    loginBox.classList.add('hidden'); $('#logout').classList.toggle('hidden', auth?.user?.via !== 'spherein.space'); stop(); loadStatus().then(loadMerges); loadSources();
+    loginBox.classList.add('hidden'); $('#logout').classList.toggle('hidden', auth?.user?.via !== 'spherein.space'); stop(); loadStatus().then(() => { loadMerges(); loadHuge(); }); loadSources();
     const u = $('#adminUser'); if (auth?.user) { u.textContent = auth.user.via === 'this PC' ? 'this PC' : `${auth.user.name} · ${auth.user.via}`; u.classList.remove('hidden'); }
     // The status read is the heaviest the server answers; a hidden admin tab does not ask for it every five seconds.
-    timers = [setInterval(() => { if (!document.hidden) loadStatus(); }, 5000), setInterval(() => { if (!document.hidden) loadSources(); }, 30_000), setInterval(() => { if (!document.hidden) loadMerges(); }, 60_000)];
+    timers = [setInterval(() => { if (!document.hidden) loadStatus(); }, 5000), setInterval(() => { if (!document.hidden) loadSources(); }, 30_000), setInterval(() => { if (!document.hidden) { loadMerges(); loadHuge(); } }, 60_000)];
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && timers.length) loadStatus(); });
   function stop() { timers.forEach(clearInterval); timers = []; }
@@ -193,7 +219,7 @@
         <div class="sys-note">Read every ${fg.refreshHours} hours through the installed Edge, in a window parked off-screen for a few seconds, because MyFigureCollection refuses plain requests. Items the site hides from signed-out visitors are not included. No Claude tokens.</div></div>` : '';
     // Re-rendering must not eat what is being typed into the username box.
     const typing = document.activeElement?.id === 'mfcUser' ? { value: $('#mfcUser').value, at: $('#mfcUser').selectionStart } : null;
-    if (!$('#cards')) body.innerHTML = '<div id="cards" class="admin-grid"></div><div id="mergeCard"></div><div id="srcCard"></div>';
+    if (!$('#cards')) body.innerHTML = '<div id="cards" class="admin-grid"></div><div id="hugeCard"></div><div id="mergeCard"></div><div id="srcCard"></div>';
     const expanded = [...body.querySelectorAll('details[data-detail][open]')].map((d) => d.dataset.detail);
     $('#cards').innerHTML = `
       <div class="card"><h4>Pipeline ${mode}<span class="r">last triage ${stt.lastTriageAt ? ago(stt.lastTriageAt) : 'never'}</span></h4>

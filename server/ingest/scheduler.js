@@ -98,6 +98,7 @@ async function pollSource(s) {
       if (s.kind) it.kind = s.kind;
       if (s.country) it.sourceCountry = s.country;
       store.enqueue(it);
+      store.emit('report', it); // huge.js reads every item as it arrives, before the queue
       fresh++;
     }
     const h = store.sourceHealth.get(s.id) || { ok: 0, fail: 0 };

@@ -177,12 +177,12 @@ export async function fetchRss(source, { signal } = {}) {
     const text = isGoogle ? '' : stripHtml(txt(it.contentSnippet || it.content || it.summary || it.description)).slice(0, 600);
     const ts = parseDate(it.isoDate, it.pubDate, it.published, it.updated) || new Date().toISOString();
     // Google News titles end with " - Publisher"
-    let cleanTitle = title;
-    if (isGoogle) cleanTitle = title.replace(/\s+-\s+[^-]{2,60}$/, '');
+    let cleanTitle = title, publisher = '';
+    if (isGoogle) cleanTitle = title.replace(/\s+-\s+([^-]{2,60})$/, (_m, p) => { publisher = p.trim(); return ''; });
     out.push({
       id: isGoogle ? sha1(`${source.id}|${cleanTitle.toLowerCase()}`) : itemId(source.id, url, cleanTitle),
       sourceId: source.id, source: source.name, trust: source.trust, lang: source.lang || '',
-      title: cleanTitle, text, url, ts,
+      title: cleanTitle, text, url, ts, ...(publisher ? { publisher } : {}),
     });
     } catch { /* skip this item */ }
   }

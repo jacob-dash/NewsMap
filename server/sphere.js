@@ -14,7 +14,7 @@ import { config } from './config.js';
 // over a second (and IPv6 has no route here), so every attempt timed out and calls failed as "unreachable (ETIMEDOUT)".
 if (net.getDefaultAutoSelectFamilyAttemptTimeout() < 2500) net.setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
-const INTERACTIVE = new Set(['digest', 'streamwall']);
+const INTERACTIVE = new Set(['digest', 'streamwall', 'huge']);
 const MAX_REQUEST_MS = 85_000;
 
 // status: HTTP status (0 when there was no answer); transient: a worker, link or network failure that may clear by itself.

@@ -110,7 +110,7 @@ function childEnv() {
 const again = (ms) => { clearTimeout(timer); timer = setTimeout(launch, ms); timer.unref(); lookDue = deps.now() + ms; };
 // What a look calls, in one place so a test can stand in for the processes and the clock.
 const deps = { now: Date.now, pidVerdict: (pid) => pidVerdict(pid), listening: () => listening(), checkHealth: () => checkHealth(), end: (pid) => endTree(pid), spawn, sessions: (pid) => sessions(pid), runTask: () => runTask(), busyNow: () => busyNow() };
-export const _test = { deps, state: () => ({ child, adopted, taskSince }), look: () => launch(), files: { PID_FILE, LAST_FILE }, reset() { clearTimeout(timer); child = null; adopted = 0; polls = 0; noted = false; busy = false; nextStart = 0; lookDue = 0; taskSince = 0; moved = 0; viaTask = false; Object.assign(sup, { starts: [], streak: 0, fails: 0, startedAt: null, pausedUntil: 0, alerted: false }); } };
+export const _test = { deps, state: () => ({ child, adopted, taskSince }), look: () => launch(), files: { PID_FILE, LAST_FILE }, reset() { clearTimeout(timer); child = null; adopted = 0; polls = 0; noted = false; busy = false; nextStart = 0; lookDue = 0; taskSince = 0; moved = 0; viaTask = false; taskOffUntil = 0; Object.assign(sup, { starts: [], streak: 0, fails: 0, startedAt: null, pausedUntil: 0, alerted: false }); } };
 
 // ---- Her own desktop session ----
 // NewsMap and the keeper run whether or not anybody is signed in (session 0), and so does everything they start: there
@@ -121,6 +121,9 @@ export const _test = { deps, state: () => ({ child, adopted, taskSince }), look:
 const TASK_GRACE_MS = 120_000;
 // taskSince: when her task was last asked to start her. viaTask: the copy that runs came from it.
 let taskSince = 0, moved = 0, viaTask = false;
+// Her task did not bring her up: until then she is started as a plain child and left where she is.
+const TASK_REST_MS = 6 * 3600_000;
+let taskOffUntil = 0;
 // { signedIn, hers }: whether somebody has a desktop, and the session of process `pid` (null: not known).
 export function readSessions(list, pid) {
   const rows = [...String(list || '').matchAll(/^"([^"]+)","(\d+)","([^"]*)","(\d+)"/gm)];
@@ -133,7 +136,7 @@ async function busyNow() {
 }
 // Whether to end her now so that she comes back in the session of the owner who has signed in since.
 async function shouldMove(pid) {
-  if (!config.nova.task || moved === pid || ++polls % 4) return false;
+  if (!config.nova.task || deps.now() < taskOffUntil || moved === pid || ++polls % 4) return false;
   const { signedIn, hers } = await deps.sessions(pid);
   if (!signedIn || hers !== 0 || await deps.busyNow()) return false;
   moved = pid;
@@ -208,6 +211,7 @@ async function look() {
   // Her task was asked to start her: give her time to open her port and write nova.pid.
   if (taskSince && deps.now() - taskSince < TASK_GRACE_MS) return again(5_000);
   // Started by her task and gone, or never seen: there is no exit handler for that copy, so the back-off is set here.
+  if (taskSince) { taskOffUntil = deps.now() + TASK_REST_MS; console.warn('[nova] her own task did not bring her up; starting her without it for some hours'); }
   if (viaTask || taskSince) { viaTask = false; taskSince = 0; nextStart = deps.now() + sup.exited(deps.now()); }
   if (deps.now() < nextStart) return again(Math.min(15_000, nextStart - deps.now()));
   adopted = 0; noted = false;
@@ -223,12 +227,14 @@ async function look() {
   // task) both got this far: neither saw a nova.pid or her port, and both started her. Only one can take
   // nova.pid.starting, held from here until nova.pid is written; the other looks again shortly and adopts her.
   // A copy that wrote nova.pid between the look above and this lock is found by reading the file once more.
-  if (config.nova.task) {
-    if ((await deps.sessions(0)).signedIn && await deps.runTask()) {
+  if (config.nova.task && deps.now() >= taskOffUntil && (await deps.sessions(0)).signedIn) {
+    if (await deps.runTask()) {
       taskSince = deps.now(); startedAt = new Date().toISOString(); lastError = ''; sup.started(deps.now());
       console.log(`[nova] started through her own task (${config.nova.task}), in the owner's session`);
       return again(5_000);
     }
+    taskOffUntil = deps.now() + TASK_REST_MS;
+    console.warn(`[nova] her own task (${config.nova.task}) could not be started; starting her without it`);
   }
   try { if (!takeLock(START_LOCK, { staleMs: 120_000 })) return again(5_000); } catch { /* no lock to be had (data folder not writable): start her as before */ }
   try { return startHer(pid, python); } finally { dropLock(START_LOCK); }

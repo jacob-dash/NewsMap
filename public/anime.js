@@ -50,7 +50,7 @@
       setTimeout(() => NM.map.invalidateSize(), 50);
     }
   }
-  // Shift-click: admin. (Ctrl-click anywhere, this mark included, is the status page: statusview.js.)
+  // Shift-click: admin.
   const modClick = (e) => { if (e.shiftKey) { location.href = '/admin'; return true; } return false; };
   $('#brandBtn').onclick = (e) => { if (!modClick(e)) setOpen(true); };
   $('#animeBack').onclick = (e) => { if (!modClick(e)) setOpen(false); };

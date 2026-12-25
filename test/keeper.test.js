@@ -55,6 +55,19 @@ async function fakeService() {
   const step = async (n = 1, late = 0) => { for (let i = 0; i < n; i++) { assert.equal(w.timers.size, 1, 'one timer, whatever happened'); const { fn, ms } = w.next; w.timers.clear(); w.now += ms + late; await fn(); } };
   return { s, w, step };
 }
+test('a service that ends itself cleanly after running a while is back at once; one that keeps doing it is not', async () => {
+  const { s, w, step } = await fakeService();
+  await s.start();
+  w.ok = true; await step(5);
+  w.ok = false; w.child.emit('exit', 0);
+  assert.ok(w.next.ms <= 1000, String(w.next.ms));
+  await step(1);
+  assert.equal(w.spawned, 2);
+  w.child.emit('exit', 0);
+  assert.ok(w.next.ms >= 15_000, 'at once after its start: the usual back-off');
+  await step(1); w.child.emit('exit', 1);
+  assert.ok(w.next.ms >= 30_000);
+});
 test('a service that stops answering is ended after three checks and started again; never while it starts up', async () => {
   const { s, w, step } = await fakeService();
   await s.start();

@@ -34,15 +34,17 @@ export class Service {
     if (!this.sup.mayStart(now)) { this.lastError = 'keeps crashing; restarts are paused for a while'; return this.again(60_000); }
     const c = this.deps.spawn(this.command[0], this.command.slice(1), { cwd: this.cwd, env: childEnv(), windowsHide: true, stdio: 'ignore' });
     this.child = c; this.startedAt = new Date(now).toISOString(); this.sup.started(now);
-    const ended = (text) => {
+    const ended = (text, wanted = false) => {
       if (this.child !== c) return;
       this.child = null; this.lastError = text;
-      const wait = this.sup.exited(this.deps.now());
+      // Code 0 after a good while: it asked for a new start (nova-monitor does, to change its role). Not a crash.
+      const ran = this.deps.now() - now;
+      const wait = wanted && ran >= 60_000 ? 1000 : this.sup.exited(this.deps.now());
       this.log.warn(`[keeper] ${this.name}: ${text}; starting it again in ${wait / 1000} s`);
       this.again(wait);
     };
     c.once('error', (e) => ended(`cannot start: ${e.code || e.message}`));
-    c.once('exit', (code) => ended(`exited (${code})`));
+    c.once('exit', (code) => ended(`exited (${code})`, code === 0));
     this.log.log(`[keeper] ${this.name} started (PID ${c.pid})`);
     this.again(this.everyMs);
   }

@@ -12,7 +12,7 @@ import { store } from './store.js';
 import { askModel, llmAvailable } from './llm.js';
 import { readDoc, writeDoc, writeDocSoon } from './pg/ready.js';
 import { queueOwnerAlert } from './supervisor.js';
-import { callOwner, canRing } from './discordcall.js';
+import { callOwner, canRing, sweepCalls } from './discordcall.js';
 import { countriesIn, countryAnchor, countryName } from './gazetteer.js';
 import { jaccard, tokens } from './util.js';
 import { Reader, NEED, WEIGHTY, countriesOf, samePlace, elsewhere, enough, label, mayCall, oneEvent, WINDOW_MS, outletOf, plain, read, retracts, setLeaders, takesBack, weigh } from './huge-rule.js';
@@ -139,7 +139,7 @@ const DENIES_IT = /\b(?:den(?:y|ies|ied)|dismiss(?:es|ed)|refutes?) (?:\w+ ){0,3
 // ---------- The watcher ----------
 // Everything it needs from outside is handed in, so the tests and the replay run it with stand-ins and their own clock.
 export class Watcher {
-  constructor({ ask = askHuge, send = (text) => (config.nova.dir ? queueOwnerAlert(text) : null), call = (a) => callOwner(a, { file: config.huge.ringFile }), pin = pinFor, save = () => {}, now = Date.now, saved = {}, log = console.log } = {}) {
+  constructor({ ask = askHuge, send = (text) => (config.nova.dir ? queueOwnerAlert(text) : null), call = (a, stop) => callOwner(a, { file: config.huge.ringFile, stop }), pin = pinFor, save = () => {}, now = Date.now, saved = {}, log = console.log } = {}) {
     Object.assign(this, { ask, send, call, pin, save, now, log });
     this.on = { messages: saved.on?.messages !== false, calls: saved.on?.calls !== false };
     this.alerts = Array.isArray(saved.alerts) ? saved.alerts : []; // { id, kind, strength, countries, titles, at, told, call, eventId, ... }
@@ -279,10 +279,10 @@ export class Watcher {
   async ring(story) {
     const a = this.alertOf(story);
     if (!a || a.call || this.disputed(story) || !this.mayRing(story, this.now())) return null; // switched off, taken back, or another call went out, while the model was asked
-    // Written down before the phone rings: after a crash in between there is no second call.
+    // Written down before the call: after a crash in between there is no second call.
     a.call = { at: this.now() }; story.called = true;
     await Promise.race([this.save(this.toJSON()), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
-    const r = await this.call({ kind: a.kind, countries: a.countries });
+    const r = await this.call({ kind: a.kind, countries: a.countries }, () => Boolean(a.corrected) || !this.on.calls);
     Object.assign(a.call, { placed: r.placed, why: r.why || '' });
     this.save(this.toJSON());
     this.log(`[huge] call ${r.placed ? 'placed' : `not placed: ${r.why}`}`);
@@ -431,6 +431,8 @@ export function startHuge() {
   const read2 = new WeakSet();
   const translated = (e) => { for (const s of e.sources.slice(-12)) if (s.titleEn && !read2.has(s)) { read2.add(s); if (s.titleEn !== s.title) take({ ...s, source: s.name }); } };
   store.on('event.new', translated); store.on('event.update', translated);
+  const sweep = () => sweepCalls(config.huge.ringFile).catch((e) => console.warn(`[huge] old calls: ${e.code || e.message}`));
+  sweep(); setInterval(sweep, 10 * MIN).unref();
   setInterval(() => { watcher.tick().catch(() => {}); }, MIN).unref();
   setInterval(() => { watcher.reader.wars.prune(Date.now()); writeDocSoon(DOC, watcher.toJSON()); }, 10 * MIN).unref();
   const leaders = () => { if (Date.now() - (saved(LEADERS)?.at || 0) > 3 * DAY) refreshLeaders().catch((e) => console.warn(`[huge] leaders: ${e.message}`)); };

@@ -47,20 +47,28 @@ async function change(file, how) {
   }
 }
 
+// Calls nobody waits for any more: left by a NewsMap that was restarted meanwhile, or that could not be withdrawn.
+export async function sweepCalls(file, now = Date.now()) {
+  const old = (r) => r?.newsmap && !(now - r.created < WAIT_MS);
+  if (canRing(file).ok && read(file).some(old)) await change(file, (list) => list.filter((r) => !old(r)));
+}
+
 // Asks for one call. Answers { placed, why }: placed once the bridge has taken it off the list, which it does as it posts
-// it and rings. What it has not taken in time is withdrawn, so a bridge that comes back hours later does not ring for it.
-export async function callOwner(alert, { file, waitMs = alert.test ? TEST_WAIT_MS : WAIT_MS, everyMs = 1000 } = {}) {
+// it, just before it rings; whether it could ring is only in the bridge's log. What it has not taken in time, or what
+// stop() no longer wants, is withdrawn, so a bridge that comes back hours later does not ring for it.
+export async function callOwner(alert, { file, waitMs = alert.test ? TEST_WAIT_MS : WAIT_MS, everyMs = 1000, stop = () => false } = {}) {
   const can = canRing(file);
   if (!can.ok) return { placed: false, why: can.why };
   const mark = crypto.randomUUID(), now = Date.now(), mine = (r) => r?.newsmap === mark;
   try {
     await change(file, (list) => [...list, { id: Math.max(0, ...list.map((r) => Number(r?.id) || 0)) + 1, text: spoken(alert), due: now, via: 'user', created: now, newsmap: mark }]);
   } catch { return { placed: false, why: "Nova's list of reminders cannot be read or written" }; }
-  const waiting = () => { try { return read(file).some(mine); } catch { return true; } };
+  const waiting = () => { try { return !fs.existsSync(file) || read(file).some(mine); } catch { return true; } };
   while (waiting()) {
-    if (Date.now() - now >= waitMs) {
+    const stopped = stop();
+    if (stopped || Date.now() - now >= waitMs) {
       try { await change(file, (list) => list.filter((r) => !mine(r))); } catch { return { placed: false, why: "Nova's Discord bridge has not answered; it may still ring" }; }
-      return { placed: false, why: "Nova's Discord bridge did not answer" };
+      return { placed: false, why: stopped ? 'withdrawn before it rang' : "Nova's Discord bridge did not answer" };
     }
     await sleep(everyMs);
   }

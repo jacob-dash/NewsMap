@@ -180,7 +180,7 @@ function stop() {
   if (readNum(LOCK) === pid) { try { fs.unlinkSync(LOCK); } catch { /* already gone */ } }
 }
 
-// `leave`: a copy that runs stays up when this process ends, and the next one adopts it (the keeper).
+// `leave`: no exit hook that stops it (the keeper, which on Windows takes it along anyway when it ends).
 export function startDiscord({ leave = false } = {}) {
   if (!ENABLED) return;
   if (leave) { launch(); return; }

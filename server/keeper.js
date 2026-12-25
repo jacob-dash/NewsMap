@@ -6,8 +6,8 @@
 // GET /healthz on 127.0.0.1:KEEPER_PORT: 200 { ok: true }, or 503 when its own loop has stood still for 90 s. It says
 // nothing about the services: GET /status does. Nova's monitor watches /healthz and only reports; it starts nothing.
 // It takes no commands: scripts/stop-nova.ps1 and stop-discord.ps1 end one service, and the keeper starts it again.
-// Stopping its task leaves all of them running, and the next keeper finds and keeps them; only the pin watcher, which runs
-// inside this process, stops with it.
+// Stopping its task leaves Nova running, and the next keeper finds and keeps her. The others end with it and are back a few
+// seconds after it is: Node on Windows ends the children it did not start detached. The vault engine is locked after that.
 import http from 'node:http';
 import { config } from './config.js';
 

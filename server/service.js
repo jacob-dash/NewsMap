@@ -1,6 +1,6 @@
-// A plain child process kept running by the shared policy (supervisor.js) and checked over HTTP: Nova's monitor. When the
-// keeper is stopped hard its children stay up (sphere-run's --job child lets them go), so one that already answers is used
-// as it is and only replaced once it no longer does.
+// A plain child process kept running by the shared policy (supervisor.js) and checked over HTTP: Nova's monitor. It ends with
+// the keeper (Node on Windows ends its children) and starts again with the next one. One that already answers, started by
+// hand for example, is used as it is and only replaced once it no longer does.
 import { spawn } from 'node:child_process';
 import dotenv from 'dotenv';
 import fs from 'node:fs';

@@ -1,5 +1,5 @@
 // Tells the owner at once when something huge happens: a Discord message through Nova's outbox, and for the very top a
-// phone call (phonecall.js). huge-rule.js decides what counts; this file watches the reports, asks the model, sends, and
+// call on Discord (discordcall.js). huge-rule.js decides what counts; this file watches the reports, asks the model, sends, and
 // remembers what was sent. Every report is read as it comes in from its feed, before the triage queue, because the desk
 // takes a quarter of an hour on a normal day.
 //
@@ -12,7 +12,7 @@ import { store } from './store.js';
 import { askModel, llmAvailable } from './llm.js';
 import { readDoc, writeDoc, writeDocSoon } from './pg/ready.js';
 import { queueOwnerAlert } from './supervisor.js';
-import { callOwner, callState, readAccount } from './phonecall.js';
+import { callOwner, canRing } from './discordcall.js';
 import { countriesIn, countryAnchor, countryName } from './gazetteer.js';
 import { jaccard, tokens } from './util.js';
 import { Reader, NEED, WEIGHTY, countriesOf, samePlace, elsewhere, enough, label, mayCall, oneEvent, WINDOW_MS, outletOf, plain, read, retracts, setLeaders, takesBack, weigh } from './huge-rule.js';
@@ -139,7 +139,7 @@ const DENIES_IT = /\b(?:den(?:y|ies|ied)|dismiss(?:es|ed)|refutes?) (?:\w+ ){0,3
 // ---------- The watcher ----------
 // Everything it needs from outside is handed in, so the tests and the replay run it with stand-ins and their own clock.
 export class Watcher {
-  constructor({ ask = askHuge, send = (text) => (config.nova.dir ? queueOwnerAlert(text) : null), call = (a) => callOwner(a, { file: config.huge.callFile }), pin = pinFor, save = () => {}, now = Date.now, saved = {}, log = console.log } = {}) {
+  constructor({ ask = askHuge, send = (text) => (config.nova.dir ? queueOwnerAlert(text) : null), call = (a) => callOwner(a, { file: config.huge.ringFile }), pin = pinFor, save = () => {}, now = Date.now, saved = {}, log = console.log } = {}) {
     Object.assign(this, { ask, send, call, pin, save, now, log });
     this.on = { messages: saved.on?.messages !== false, calls: saved.on?.calls !== false };
     this.alerts = Array.isArray(saved.alerts) ? saved.alerts : []; // { id, kind, strength, countries, titles, at, told, call, eventId, ... }
@@ -282,9 +282,8 @@ export class Watcher {
     // Written down before the phone rings: after a crash in between there is no second call.
     a.call = { at: this.now() }; story.called = true;
     await Promise.race([this.save(this.toJSON()), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
-    let r = await this.call({ kind: a.kind, countries: a.countries });
-    if (!r.placed && r.again) r = await this.call({ kind: a.kind, countries: a.countries });
-    Object.assign(a.call, { placed: r.placed, id: r.id || '', why: r.why || '' });
+    const r = await this.call({ kind: a.kind, countries: a.countries });
+    Object.assign(a.call, { placed: r.placed, why: r.why || '' });
     this.save(this.toJSON());
     this.log(`[huge] call ${r.placed ? 'placed' : `not placed: ${r.why}`}`);
     return r;
@@ -337,7 +336,7 @@ export class Watcher {
     const now = this.now();
     if (this.tests.filter((t) => now - t.at < DAY).length >= CAPS.tests) return { ok: false, why: `Only ${CAPS.tests} tests a day` };
     this.tests.push({ at: now, what }); await this.save(this.toJSON());
-    if (what === 'call') { const r = await this.call({ test: true }); Object.assign(this.tests.at(-1), { id: r.id || '', placed: r.placed }); return { ok: r.placed, why: r.why, id: r.id }; }
+    if (what === 'call') { const r = await this.call({ test: true }); return { ok: r.placed, why: r.why }; }
     return this.send(`**Test** · This is how news of something huge reaches you. Nothing has happened.\n${linkBase()}/`) ? { ok: true } : { ok: false, why: "Nova's outbox cannot be written" };
   }
 
@@ -438,14 +437,11 @@ export function startHuge() {
   setTimeout(leaders, 2 * MIN).unref(); setInterval(leaders, 6 * HOUR).unref();
 }
 export const hugeStatus = () => {
-  const account = readAccount(config.huge.callFile);
-  return { enabled: Boolean(watcher), phone: { ready: account.ok, why: account.ok ? '' : account.why }, ...(watcher ? watcher.status() : {}) };
+  const ring = canRing(config.huge.ringFile);
+  return { enabled: Boolean(watcher), ring: { ready: ring.ok, why: ring.why }, ...(watcher ? watcher.status() : {}) };
 };
 export const hugeSet = (v) => watcher?.set(v);
 export async function hugeTest(what) {
   if (!watcher) return { ok: false, why: 'Turned off in the settings (HUGE_NEWS=false)' };
-  const r = await watcher.test(what);
-  if (what !== 'call' || !r.id) return r;
-  await new Promise((resolve) => setTimeout(resolve, 45_000).unref());
-  return { ...r, state: await callState(r.id, { file: config.huge.callFile }) };
+  return watcher.test(what);
 }

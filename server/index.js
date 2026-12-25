@@ -156,7 +156,7 @@ app.post('/api/admin/merges/:id/undo', requireAuth, rateLimit('merge-undo', 30),
   if (!ev) return res.status(404).json({ error: 'This merge is no longer in the log' });
   res.json({ ok: true, id: ev.id });
 });
-// Huge news (huge.js): what was sent, the two switches (messages, calls) and a test of each. A test call rings the phone.
+// Huge news (huge.js): what was sent, the two switches (messages, calls) and a test of each. A test call rings the owner on Discord.
 app.get('/api/admin/huge', requireAuth, (_req, res) => res.json(hugeStatus()));
 app.post('/api/admin/huge', requireAuth, rateLimit('huge-set', 30), async (req, res) => { await hugeSet({ messages: req.body?.messages, calls: req.body?.calls }); res.json(hugeStatus()); });
 app.post('/api/admin/huge/test', requireAuth, rateLimit('huge-test', 5), async (req, res) => { const r = await hugeTest(req.body?.what === 'call' ? 'call' : 'message'); res.status(r.ok ? 200 : 409).json(r.ok ? r : { error: r.why }); });

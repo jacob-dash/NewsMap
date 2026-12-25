@@ -65,7 +65,7 @@
     const call = (c) => (!c ? '' : c.placed ? ' · called' : ` · no call: ${esc(c.why || 'not placed')}`);
     card.innerHTML = `<div class="card wide"><h4>Huge news</h4><div class="row-list">
       <div class="r">${sw('messages', h.on.messages, 'Discord message from Nova')}<span class="n">Discord message</span><span class="d">${test('message', 'Send a test')}</span></div>
-      <div class="r">${sw('calls', h.on.calls, 'Phone call for the very biggest')}<span class="n">Phone call${h.phone.ready ? '' : ` <span class="dim">${esc(h.phone.why)}</span>`}</span><span class="d">${test('call', 'Ring me now', !h.phone.ready)}</span></div>
+      <div class="r">${sw('calls', h.on.calls, 'Nova rings you on Discord for the very biggest')}<span class="n">Discord call${h.ring.ready ? '' : ` <span class="dim">${esc(h.ring.why)}</span>`}</span><span class="d">${test('call', 'Ring me now', !h.ring.ready)}</span></div>
       ${h.alerts.map((a) => `<div class="r"><span class="pill">${ago(new Date(a.at).toISOString())}</span><span class="n">${a.eventId ? `<a href="/e/${encodeURIComponent(a.eventId)}">${esc(a.about)}</a>` : esc(a.about)}</span><span class="d">${a.after} min after the first report${a.told ? '' : ' · no message sent'}${call(a.call)}${a.corrected ? ' · taken back' : ''}</span></div>`).join('')}</div>
       ${hugeNote ? `<div class="err-line">${esc(hugeNote)}</div>` : ''}</div>`;
     const send = async (url, payload) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; };
@@ -74,7 +74,7 @@
     });
     card.querySelectorAll('[data-huge-test]').forEach((b) => b.onclick = async () => {
       hugeBusy = true; hugeNote = ''; card.querySelectorAll('[data-huge-test]').forEach((x) => { x.disabled = true; }); b.textContent = b.dataset.hugeTest === 'call' ? 'Ringing…' : 'Sending…';
-      try { const j = await send('/api/admin/huge/test', { what: b.dataset.hugeTest }); hugeNote = b.dataset.hugeTest === 'call' ? `Call placed${j.state ? ` (${j.state})` : ''}` : 'Sent'; } catch (e) { hugeNote = e.message; }
+      try { await send('/api/admin/huge/test', { what: b.dataset.hugeTest }); hugeNote = b.dataset.hugeTest === 'call' ? 'Nova is ringing you on Discord' : 'Sent'; } catch (e) { hugeNote = e.message; }
       hugeBusy = false; loadHuge();
     });
   }

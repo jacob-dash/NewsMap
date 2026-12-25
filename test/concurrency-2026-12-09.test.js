@@ -53,30 +53,35 @@ test('writeFileAtomic tries again when Windows refuses the rename for a moment',
   assert.equal(fs.readFileSync(file, 'utf8'), 'saved');
 });
 
-// A child process that tries for the lock when `go` appears, prints won/lost, and stays up for a moment.
+// A child process that says it is ready, tries for the lock when `go` appears, prints won/lost, and stays up until `end`
+// appears: on a busy PC a late one would otherwise find the winner gone, and rightly take its lock.
 const lockFile = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'pidlock.js')).href;
-const taker = (lock, go) => new Promise((resolve, reject) => {
+const taker = (lock, go, end) => { const c = {}; c.ready = new Promise((ready) => { c.answer = new Promise((resolve, reject) => {
   const code = `
     import fs from 'node:fs';
     const { takeLock } = await import(${JSON.stringify(lockFile)});
+    console.log('ready');
     while (!fs.existsSync(${JSON.stringify(go)})) ;
     console.log(takeLock(${JSON.stringify(lock)}, { staleMs: 120000 }) ? 'won' : 'lost');
-    setTimeout(() => {}, 1500);`;
-  const c = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(end)})) clearInterval(wait); }, 50);
+    setTimeout(() => process.exit(), 60_000).unref();`;
+  const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '';
-  c.stdout.on('data', (d) => { out += d; });
-  c.once('error', reject);
-  c.once('exit', () => resolve(out.trim()));
-});
+  p.stdout.on('data', (d) => { out += d; if (out.includes('ready')) ready(); const m = /won|lost/.exec(out); if (m) resolve(m[0]); });
+  p.once('error', reject);
+  c.gone = new Promise((r) => p.once('exit', () => { ready(); resolve('died'); r(); }));
+}); }); return c; };
 
 test('of six starters at the same moment exactly one takes the lock', async () => {
   for (const leftover of [null, '999999999', '']) {   // no lock, one left by a dead process, an empty one from a crash
-    const lock = path.join(dir, `race-${String(leftover)}.starting`), go = `${lock}.go`;
+    const lock = path.join(dir, `race-${String(leftover)}.starting`), go = `${lock}.go`, end = `${lock}.end`;
     if (leftover !== null) { fs.writeFileSync(lock, leftover); const old = new Date(Date.now() - 10_000); fs.utimesSync(lock, old, old); }
-    const all = Array.from({ length: 6 }, () => taker(lock, go));
-    await new Promise((r) => setTimeout(r, 700));   // all six are spinning on `go` by now
+    const all = Array.from({ length: 6 }, () => taker(lock, go, end));
+    await Promise.all(all.map((c) => c.ready));   // all six are spinning on `go` now
     fs.writeFileSync(go, '');
-    const results = await Promise.all(all);
+    const results = await Promise.all(all.map((c) => c.answer));
+    fs.writeFileSync(end, '');
+    await Promise.all(all.map((c) => c.gone));
     assert.equal(results.filter((r) => r === 'won').length, 1, `leftover ${JSON.stringify(leftover)}: ${results.join(',')}`);
     assert.equal(results.filter((r) => r === 'lost').length, 5);
   }

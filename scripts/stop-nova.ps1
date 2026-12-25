@@ -17,8 +17,11 @@ if ($novaProcess -and $novaProcess.Name -match '^pythonw?\.exe$' -and !$novaProc
 # Only a Python running her server counts; a stale file could name an unrelated program.
 if ($novaProcess -and $novaProcess.Name -match '^pythonw?\.exe$' -and $novaProcess.CommandLine -match '-m\s+app\.server') {
   & taskkill.exe /PID $novaId /T /F | Out-Null
-  Wait-Process -Id $novaId -Timeout 10 -ErrorAction SilentlyContinue
+  # A process that is ending can still be listed for a moment: look for up to 10 seconds before saying it failed.
+  for ($i = 0; $i -lt 40 -and (Get-Process -Id $novaId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
   if (Get-Process -Id $novaId -ErrorAction SilentlyContinue) { Write-Host "Nova (PID $novaId) could not be stopped. Nothing was changed."; exit 1 }
   Write-Host "Nova stopped (PID $novaId)."
 } else { Write-Host 'Nova is not running.' }
-Remove-Item -LiteralPath $novaPidFile -Force -ErrorAction SilentlyContinue
+# Only while it still names her: she may have been started again already.
+$novaNow = "$(Get-Content -LiteralPath $novaPidFile -Raw -ErrorAction SilentlyContinue)".Trim()
+if ($novaNow -eq "$novaId" -or $novaNow -notmatch '^[1-9]\d*$') { Remove-Item -LiteralPath $novaPidFile -Force -ErrorAction SilentlyContinue }

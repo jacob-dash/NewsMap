@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repo = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const args = process.argv.slice(2);
@@ -21,8 +21,9 @@ let status = 1;
 try {
   // node:sqlite (the legacy importer, server/pg/legacy.js) needs the flag on Node 22.12; the test runner passes it on to each test file's process.
   const sqlite = process.allowedNodeEnvironmentFlags.has('--experimental-sqlite') ? ['--experimental-sqlite', '--disable-warning=ExperimentalWarning'] : [];
+  const own = ['--import', pathToFileURL(path.join(repo, 'scripts', 'test-own-folder.mjs')).href]; // a folder for each file
   // NEWSMAP_STORE=memory: the state layer (server/pg) keeps everything in memory, so no test needs or touches PostgreSQL.
-  const r = spawnSync(process.execPath, [...sqlite, '--test', ...files], { cwd: dir, stdio: 'inherit', env: { ...process.env, NEWSMAP_STORE: 'memory' } });
+  const r = spawnSync(process.execPath, [...sqlite, ...own, '--test', ...files], { cwd: dir, stdio: 'inherit', env: { ...process.env, NEWSMAP_STORE: 'memory' } });
   status = r.status ?? 1;
 } finally {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

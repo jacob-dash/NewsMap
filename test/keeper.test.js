@@ -162,6 +162,19 @@ test('a Nova from her task that dies at once is started again more and more slow
     assert.ok(gaps[2] >= 30_000 && gaps[3] >= 60_000, String(gaps));
   } finally { done(); }
 });
+test('a task that does not bring her up: she runs as a plain child, and is not ended again and again for it', async () => {
+  for (const starts of [true, false]) { // the task starts but she never answers; the task cannot be started
+    const { w, look, done } = await taskNova();
+    try {
+      w.taskWorks = false;
+      if (!starts) { const { _test } = await import('../server/nova.js'); _test.deps.runTask = async () => { w.tasks++; return false; }; }
+      await look(20);
+      assert.deepEqual([w.tasks, w.spawned, w.up], [1, 1, true]);
+      await look(200);
+      assert.deepEqual([w.tasks, w.spawned, w.ended], [1, 1, 0]);
+    } finally { done(); }
+  }
+});
 test('a slow tasklist: an unreadable answer neither starts a second Nova nor forgets her', async () => {
   const { w, look, done } = await taskNova();
   try {

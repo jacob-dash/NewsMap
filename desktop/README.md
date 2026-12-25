@@ -27,7 +27,8 @@ What the shell adds on top of a browser tab:
 - If nothing is listening on port 3000 at startup the window shows a built-in
   "NewsMap server is not running" page (`src/index.html`) and probes the port every 3 seconds,
   then switches to the site as soon as it answers. *Reload* in the tray repeats that check.
-- A second launch focuses the existing window instead of opening another one.
+- A second launch focuses the existing window instead of opening another one. With `--swap` it
+  switches that window between the map and the anime calendar instead, without taking the keyboard.
 - Ctrl + / Ctrl − / Ctrl 0 zoom the page.
 
 Set `NEWSMAP_URL` (e.g. `http://127.0.0.1:3000/`) before starting the exe to point it at a

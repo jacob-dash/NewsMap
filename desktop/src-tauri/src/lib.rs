@@ -163,6 +163,19 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// `NewsMap.exe --swap` (the Stream Deck's News key): the map and the anime calendar trade places, by the page's own
+/// buttons and without taking the keyboard. A window that is not on screen is only shown.
+fn swap_view(app: &AppHandle) {
+    let Some(w) = main_window(app) else { return };
+    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return show_main(app);
+    }
+    let _ = w.eval(
+        "(() => { const a = document.getElementById('anime'); \
+         document.getElementById(a && !a.classList.contains('hidden') ? 'animeBack' : 'brandBtn')?.click(); })()",
+    );
+}
+
 fn toggle_main(app: &AppHandle) {
     if let Some(w) = main_window(app) {
         if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
@@ -318,9 +331,13 @@ fn shell_info() -> serde_json::Value {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // A second launch just focuses the existing window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main(app);
+        // A second launch focuses the existing window, or with --swap changes what it shows.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--swap") {
+                swap_view(app);
+            } else {
+                show_main(app);
+            }
         }))
         // Remember size, position and maximized state between launches.
         // VISIBLE is excluded on purpose: closing the window hides it to the

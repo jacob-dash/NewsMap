@@ -3,7 +3,7 @@
 # task runs whether or not anybody is signed in, like NewsMap's):
 #   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 on [-Port 8785] [-RestartNova]
 #   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 off
-#   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 restart     (after a change in .env; what it looks after stays up)
+#   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 restart     (after a change in .env; Nova stays up, the others restart)
 #   powershell -ExecutionPolicy Bypass -File scripts\keeper-task.ps1 status
 # Each of on and off restarts NewsMap once: KEEPER_PORT in .env is what decides who looks after those programs, and
 # NewsMap reads it when it starts. Nova keeps running through both, unless -RestartNova is given.

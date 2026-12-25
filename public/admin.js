@@ -62,7 +62,7 @@
     if (!h.enabled) { card.innerHTML = ''; return; }
     const sw = (key, on, text) => `<label class="sw" title="${text}"><input type="checkbox" data-huge="${key}" ${on ? 'checked' : ''}/><i></i></label>`;
     const test = (what, text, off) => `<button class="btn sm" type="button" data-huge-test="${what}" ${off || hugeBusy ? 'disabled' : ''}>${text}</button>`;
-    const call = (c) => (!c ? '' : c.placed ? ' · called' : ` · no call: ${esc(c.why || 'not placed')}`);
+    const call = (c) => (!c ? '' : c.placed ? ' · Nova asked to ring' : ` · no call: ${esc(c.why || 'not placed')}`);
     card.innerHTML = `<div class="card wide"><h4>Huge news</h4><div class="row-list">
       <div class="r">${sw('messages', h.on.messages, 'Discord message from Nova')}<span class="n">Discord message</span><span class="d">${test('message', 'Send a test')}</span></div>
       <div class="r">${sw('calls', h.on.calls, 'Nova rings you on Discord for the very biggest')}<span class="n">Discord call${h.ring.ready ? '' : ` <span class="dim">${esc(h.ring.why)}</span>`}</span><span class="d">${test('call', 'Ring me now', !h.ring.ready)}</span></div>
@@ -74,7 +74,7 @@
     });
     card.querySelectorAll('[data-huge-test]').forEach((b) => b.onclick = async () => {
       hugeBusy = true; hugeNote = ''; card.querySelectorAll('[data-huge-test]').forEach((x) => { x.disabled = true; }); b.textContent = b.dataset.hugeTest === 'call' ? 'Ringing…' : 'Sending…';
-      try { await send('/api/admin/huge/test', { what: b.dataset.hugeTest }); hugeNote = b.dataset.hugeTest === 'call' ? 'Nova is ringing you on Discord' : 'Sent'; } catch (e) { hugeNote = e.message; }
+      try { await send('/api/admin/huge/test', { what: b.dataset.hugeTest }); hugeNote = b.dataset.hugeTest === 'call' ? 'Nova has it and should ring now' : 'Sent'; } catch (e) { hugeNote = e.message; }
       hugeBusy = false; loadHuge();
     });
   }

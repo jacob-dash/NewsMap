@@ -457,6 +457,22 @@ test('the call: withdrawn when the bridge does not take it, and the own reminder
   assert.equal(r.placed, false); assert.deepEqual(on(file), OWN);
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['reminders.json']);
 });
+test('the call: withdrawn when its story is taken back, and what a restart left is swept', async () => {
+  const file = list(); let taken = false; setTimeout(() => { taken = true; }, 40);
+  const r = await call.callOwner({ kind: 'war' }, { file, waitMs: 5000, everyMs: 10, stop: () => taken });
+  assert.equal(r.placed, false); assert.match(r.why, /withdrawn/); assert.deepEqual(on(file), OWN);
+  const left = (age) => ({ id: 9, text: 'x', due: 1, via: 'user', created: Date.now() - age, newsmap: 'm' });
+  fs.writeFileSync(file, JSON.stringify([...OWN, left(31 * MIN), left(MIN)]));
+  await call.sweepCalls(file);
+  assert.equal(on(file).length, 2, 'the old one is gone, the fresh one and the own one stay'); assert.deepEqual(on(file)[0], OWN[0]);
+});
+test('a correction or the switch stops a call that still waits', async () => {
+  const b = bench(); let stop;
+  b.w.call = async (_a, s) => { stop = s; return { placed: true }; };
+  for (const [i, t] of INVASION.entries()) await b.say(BIG[i], t);
+  assert.equal(stop(), false); b.w.alerts[0].corrected = b.now; assert.equal(stop(), true);
+  b.w.alerts[0].corrected = 0; b.w.set({ calls: false }); assert.equal(stop(), true);
+});
 test('the call: a first reminder, a damaged list left alone, and no bridge', async () => {
   const none = list(null), taken = [], b = bridge(none, taken);
   assert.equal((await call.callOwner({ test: true }, { file: none, waitMs: 5000, everyMs: 10 })).placed, true); clearInterval(b);

@@ -36,6 +36,7 @@ import { layerRoutes } from './routes/layers.js';
 import { extraRoutes } from './routes/extras.js';
 import { scheduleRoutes } from './routes/schedule.js';
 import { startDigest } from './digest.js';
+import { startHuge, hugeStatus, hugeSet, hugeTest } from './huge.js';
 import { startFigures, figuresStatus } from './figures.js';
 import { vaultStatus } from './vault.js';
 import { startNetguard, netguardStatus } from './netguard.js';
@@ -155,6 +156,10 @@ app.post('/api/admin/merges/:id/undo', requireAuth, rateLimit('merge-undo', 30),
   if (!ev) return res.status(404).json({ error: 'This merge is no longer in the log' });
   res.json({ ok: true, id: ev.id });
 });
+// Huge news (huge.js): what was sent, the two switches (messages, calls) and a test of each. A test call rings the phone.
+app.get('/api/admin/huge', requireAuth, (_req, res) => res.json(hugeStatus()));
+app.post('/api/admin/huge', requireAuth, rateLimit('huge-set', 30), async (req, res) => { await hugeSet({ messages: req.body?.messages, calls: req.body?.calls }); res.json(hugeStatus()); });
+app.post('/api/admin/huge/test', requireAuth, rateLimit('huge-test', 5), async (req, res) => { const r = await hugeTest(req.body?.what === 'call' ? 'call' : 'message'); res.status(r.ok ? 200 : 409).json(r.ok ? r : { error: r.why }); });
 // Rendering benchmark results from public/diag.js (open /?perf=1 in the browser under test). /api/perf is the old name.
 app.post(['/api/diag', '/api/perf'], requireAuth, rateLimit('diagnostics', 10), (req, res) => { writeDocSoon('perf-last.json', req.body); res.json({ ok: true }); });
 animeRoutes(app);
@@ -293,6 +298,7 @@ if (selfGateway) {
 const server = app.listen(config.port, config.bindHost, () => {
   console.log(`NewsMap listening on http://localhost:${config.port}`);
   console.log(`Triage: ${JSON.stringify(triageStatus())}`);
+  try { startHuge(); } catch (e) { console.error(`[huge] not started: ${e.message}`); } // before the first poll
   startScheduler();
   startTriage();
   startGeoCheck();

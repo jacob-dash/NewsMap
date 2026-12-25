@@ -266,6 +266,9 @@ export const config = {
     python: (process.env.NOVA_PYTHON || '').trim(),
     show: (process.env.NOVA_SHOW ?? 'true') !== 'false',
   },
+  // Tells the owner at once when something huge happens (huge.js). HUGE_NEWS=false: not at all. HUGE_CALL_FILE: the phone
+  // service's account, a JSON file outside the repository (phonecall.js); without it there are messages only.
+  huge: { enabled: process.env.HUGE_NEWS !== 'false', callFile: (process.env.HUGE_CALL_FILE || '').trim() },
   // Where hostlink (the k3s cluster's way to this PC) ends: a node port and an edge port of their own, on which no
   // request is ever "this PC" (auth.js). NM_CLUSTER_PORT=0 turns both off. See cluster-key.js for the key.
   cluster: (() => {

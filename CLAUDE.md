@@ -45,6 +45,8 @@ owner's private notes (SPHERE.md); this file holds only what is true wherever th
 
 ## Deploy and roll back (pointers)
 - Windows app: commit, then `npm run restart`.
+- Going back to code from before 2026-12-27 (the queues as one kv row): `npm run restart` leaves that row up to date. After a
+  crash instead of a restart, run `node scripts/pg-import-legacy.mjs queues-copy` first, with NewsMap stopped.
 - Public tier: build and apply with the k8s kit's `scripts/apply-newsmap.sh` (sphere-server); cutover and rollback
   with its `cutover-newsmap.ps1 [-Rollback]`. Details in SPHERE.md.
 

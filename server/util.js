@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { writeAtomic } from './sphere-kit.js';
 
 export const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
+// A short fingerprint of a saved row's JSON: tells whether the row has to be written again (store.js, queue-rows.js).
+export const fingerprint = (json) => crypto.createHash('sha1').update(json).digest('base64').slice(0, 12);
 
 // Saves a data file by writing beside it and renaming over it, so a crash mid-write leaves the old copy rather than a
 // cut-off file (which every loader reads as "nothing saved yet": the usage ledger, the figures...). Both forms are

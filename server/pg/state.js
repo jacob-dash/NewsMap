@@ -14,7 +14,7 @@ const MEMORY = process.env.NEWSMAP_STORE === 'memory';
 export const dbState = { backend: MEMORY ? 'memory' : 'postgres', ok: false, error: null, since: Date.now(), writes: 0, failures: 0, lastWriteMs: 0, lastWriteAt: null, preload: null };
 
 // ---- memory backend (tests) ----
-const mem = { events: new Map(), kv: new Map(), translations: new Map(), ship_static: new Map(), geocache: new Map(), seen: new Map(), archive: new Map(), merges: new Map() };
+const mem = { events: new Map(), kv: new Map(), translations: new Map(), ship_static: new Map(), geocache: new Map(), seen: new Map(), archive: new Map(), merges: new Map(), queue_items: new Map() };
 export const memoryTables = mem; // tests look inside
 
 // ---- operations ----
@@ -24,12 +24,20 @@ export const memoryTables = mem; // tests look inside
 // { t: 'seen', k: [bigint as string], ts: [s] } { t: 'seenPrune', before: s }
 // { t: 'archive', id, day, archivedMs, hay, data }                         { t: 'archivePrune', before: 'YYYY-MM-DD' }
 // { t: 'merge', id, keepId, at, by, headline, into, json }          { t: 'mergeDel', id }      { t: 'mergePrune', before: ms }
+// { t: 'queueItem', n, q, pos, json }           { t: 'queueDel', n: [n] }  { t: 'queueClear' }
+// { t: 'queueCopy' }: the items as the kv row 'queues', the form older code reads. Its mark `rows` says the table counts.
+const QUEUES = ['queue', 'wideQueue', 'candidates'];
+const byPos = (q) => [...mem.queue_items.values()].filter((r) => r.q === q).sort((a, b) => a.pos - b.pos).map((r) => r.data);
 function applyMemory(ops) {
   for (const o of ops) {
     switch (o.t) {
       case 'event': mem.events.set(o.id, { last_seen_ms: o.lastSeenMs, data: JSON.parse(o.json !== undefined ? pgJsonText(o.json) : pgJson(o.data)) }); break;
       case 'eventDel': mem.events.delete(o.id); break;
       case 'kv': mem.kv.set(o.key, JSON.parse(pgJson(o.value))); break;
+      case 'queueClear': mem.queue_items.clear(); break;
+      case 'queueDel': for (const n of o.n) mem.queue_items.delete(n); break;
+      case 'queueItem': mem.queue_items.set(o.n, { n: o.n, q: o.q, pos: o.pos, data: JSON.parse(pgJsonText(o.json)) }); break;
+      case 'queueCopy': mem.kv.set('queues', structuredClone({ rows: true, ...Object.fromEntries(QUEUES.map((q) => [q, byPos(q)])) })); break;
       case 'tr': mem.translations.delete(o.text); mem.translations.set(o.text, o.en); break;
       case 'trDel': mem.translations.delete(o.text); break;
       case 'ship': mem.ship_static.set(o.mmsi, o.data); break;
@@ -87,6 +95,19 @@ export async function applyOps(c, ops) {
       await c.query(`INSERT INTO kv (key, value, updated_ms) SELECT k, v, $3 FROM unnest($1::text[], $2::jsonb[]) AS u(k, v)
         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms`,
       [[...last.keys()], [...last.values()].map((o) => pgJson(o.value)), Date.now()]);
+    }
+    if (by.has('queueClear')) await c.query('DELETE FROM queue_items');
+    if (by.has('queueDel')) await c.query('DELETE FROM queue_items WHERE n = ANY($1::bigint[])', [by.get('queueDel').flatMap((o) => o.n)]);
+    if (by.has('queueItem')) {
+      const rows = by.get('queueItem');
+      await c.query(`INSERT INTO queue_items (n, q, pos, data) SELECT * FROM unnest($1::bigint[], $2::text[], $3::float8[], $4::jsonb[])
+        ON CONFLICT (n) DO UPDATE SET q = excluded.q, pos = excluded.pos, data = excluded.data`,
+      [rows.map((o) => o.n), rows.map((o) => o.q), rows.map((o) => o.pos), rows.map((o) => pgJsonText(o.json))]);
+    }
+    if (by.has('queueCopy')) {
+      const list = (q) => `'${q}', coalesce(jsonb_agg(data ORDER BY pos) FILTER (WHERE q = '${q}'), '[]')`;
+      await c.query(`INSERT INTO kv (key, value, updated_ms) SELECT 'queues', jsonb_build_object('rows', true, ${QUEUES.map(list).join(', ')}), $1::bigint FROM queue_items
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms`, [Date.now()]);
     }
     if (by.has('trDel')) await c.query('DELETE FROM translations WHERE text = ANY($1::text[])', [by.get('trDel').map((o) => pgText(o.text))]);
     if (by.has('tr')) {
@@ -150,7 +171,7 @@ export function write(ops) {
 export const settled = () => chain;
 
 // ---- kv and the JSON documents ----
-const kv = new Map(); // key -> value, every row, loaded by boot()
+const kv = new Map(); // key -> value, every row but 'queues' (see loadQueues), loaded by boot()
 const kvDirty = new Map(); // key -> value not yet written
 let kvTimer = null;
 function kvFlushSoon(ms = 250) {
@@ -271,6 +292,14 @@ export async function startWriterLock({ connect = connectLock, log = console.log
   holdLock(c, { connect, log, exit, ...opts });
 }
 
+// The triage queues, for store.js: the rows of queue_items, or the old kv row when it has no mark (older code wrote it
+// last, or nothing has been saved as rows yet).
+async function loadQueues() {
+  const old = (await selectAll("SELECT value FROM kv WHERE key = 'queues' AND NOT value ? 'rows'"))[0];
+  if (old) return { from: 'kv', lists: old.value };
+  return { from: 'rows', rows: await selectAll('SELECT n, q, pos, data FROM queue_items ORDER BY pos') };
+}
+
 let booted = null;
 // Waits for the database, applies migrations, and (pipeline) imports the old files once and preloads every table the
 // modules keep in memory. The public tier boots with preload: false and reads what it needs itself.
@@ -278,8 +307,10 @@ export function boot({ preload = true, legacy = true, kv: loadKv = true, log = c
   booted ||= (async () => {
     await waitForDatabase(log);
     if (MEMORY) {
-      for (const [k, v] of mem.kv) kv.set(k, v);
+      for (const [k, v] of mem.kv) if (k !== 'queues') kv.set(k, v);
       if (preload) {
+        const old = mem.kv.get('queues');
+        preloaded.set('queues', [old && !old.rows ? { from: 'kv', lists: old } : { from: 'rows', rows: [...mem.queue_items.values()].sort((a, b) => a.pos - b.pos) }]);
         preloaded.set('events', [...mem.events.values()].map((r) => r.data));
         preloaded.set('translations', [...mem.translations].map(([text, en]) => ({ text, en })));
         preloaded.set('ship_static', [...mem.ship_static].map(([mmsi, data]) => ({ mmsi, data })));
@@ -292,10 +323,11 @@ export function boot({ preload = true, legacy = true, kv: loadKv = true, log = c
       const { importLegacy } = await import('./legacy.js');
       await importLegacy({ log });
     }
-    if (loadKv) for (const r of await selectAll('SELECT key, value FROM kv')) kv.set(r.key, r.value);
+    if (loadKv) for (const r of await selectAll("SELECT key, value FROM kv WHERE key <> 'queues'")) kv.set(r.key, r.value);
     if (!preload) return;
     const t0 = performance.now();
     preloaded.set('events', (await selectAll('SELECT data FROM events')).map((r) => r.data));
+    preloaded.set('queues', [await loadQueues()]);
     preloaded.set('translations', await selectAll('SELECT text, en FROM translations ORDER BY n'));
     preloaded.set('ship_static', await selectAll('SELECT mmsi, data FROM ship_static'));
     preloaded.set('geocache', await selectAll('SELECT key, data FROM geocache'));

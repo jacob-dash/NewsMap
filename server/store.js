@@ -1,8 +1,8 @@
-import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { SeenSet, seenKeyText } from './seen.js';
 import { config } from './config.js';
-import { tokens, tokensOf, jaccard, hoursAgo, haversineKm, quakeMagnitude, otherQuake } from './util.js';
+import { QueueRows } from './queue-rows.js';
+import { fingerprint, tokens, tokensOf, jaccard, hoursAgo, haversineKm, quakeMagnitude, otherQuake } from './util.js';
 import { translate } from './translate.js';
 import { countryAnchor } from './gazetteer.js';
 import { eventTags } from './tags.js';
@@ -19,10 +19,9 @@ function anchorCountryPin(e) {
 }
 
 // The live events, queues and source yields live in PostgreSQL (server/pg): table events (one row per event, its
-// JSON) and kv rows 'queues' and 'sourceHealth'. Until 2026-12-09 they were data/newsmap.db (SQLite), and before that
-// one state.json of ~27 MB rewritten every minute; server/pg/legacy.js imports the old files once.
-// A short fingerprint of an event's saved JSON, for the hourly check that catches edits nobody marked (see flush).
-const fingerprint = (json) => crypto.createHash('sha1').update(json).digest('base64').slice(0, 12);
+// JSON), table queue_items (one row per waiting item, queue-rows.js) and kv row 'sourceHealth'. Until 2026-12-09 they
+// were data/newsmap.db (SQLite), and before that one state.json of ~27 MB rewritten every minute; server/pg/legacy.js
+// imports the old files once.
 
 // ---- Seen ids ----
 // Over a million ids (every feed item of the last six days). In memory they are a compact table of 64-bit keys
@@ -106,6 +105,9 @@ const capList = (list, max) => { if (list.length > max) list.splice(1, list.leng
 // RETRY_MAX_MS, before the next try (the shutdown save and an explicit force skip the wait).
 const FLUSH_ROWS = 500, FLUSH_BYTES = 4 << 20, FLUSH_DELETES = 5_000, FLUSH_SEEN = 50_000;
 const RETRY_MIN_MS = 15_000, RETRY_MAX_MS = 5 * 60_000;
+// After the copy for older code (copyQueues), saves keep it up to date for this long: the restart script stops the server
+// seconds after its last save.
+const COPY_MS = 60_000;
 // The triage queues are capped at QUEUE_MAX items. When a queue is full, items past the backlog age cutoff go first, then
 // the lowest-ranked (keyword score when triage has registered one, then the oldest) until QUEUE_EVICT places are free,
 // so a flood costs one sort per thousand items. Until 2026-12-21 a full queue refused the newest item instead, which
@@ -127,6 +129,8 @@ class Store extends EventEmitter {
     this.wideQueue = [];         // wide-net items (tier 3/4, trust 1) waiting for stage 1 (pre-filtered, capped)
     this.undoing = new Set();    // merges being taken back right now
     this.candidates = [];        // items that passed stage 1, waiting for the desk (stage 2)
+    this.queueRows = new QueueRows(); // what table queue_items holds of the three
+    this.copyUntil = 0;          // see copyQueues
     this.sourceHealth = new Map();
     this.stats = { ingested: 0, triaged: 0, shown: 0, dropped: 0, apiCalls: 0, apiErrors: 0, inputTokens: 0, outputTokens: 0, cacheRead: 0, startedAt: new Date().toISOString(), lastTriageAt: null, lastError: null, mode: 'heuristic' };
     // What the next flush writes: `dirty` = the queues and source yields (anyone may set it); `changed` = ids of events
@@ -174,11 +178,12 @@ class Store extends EventEmitter {
       // state does not, so a feed starts "pending" again but keeps its record.
       for (const [id, h] of kvGet('sourceHealth', []) || []) this.sourceHealth.set(id, { ok: 0, fail: 0, items: h.items || 0, shown: h.shown || 0 });
       // Re-split persisted queues so wide-net items never end up on the main model after a restart.
-      const q = kvGet('queues', {}) || {};
-      const all = [...(Array.isArray(q.queue) ? q.queue : []), ...(Array.isArray(q.wideQueue) ? q.wideQueue : [])];
+      const q = this.queueRows.load(take('queues')[0]);
+      const all = [...q.queue, ...q.wideQueue];
       this.queue = all.filter((it) => !isWideItem(it));
       this.wideQueue = all.filter(isWideItem);
-      this.candidates = Array.isArray(q.candidates) ? q.candidates : [];
+      this.candidates = q.candidates;
+      if (this.queueRows.whole) this.dirty = true; // read from the old kv row: the first save makes them rows
       console.log(`[store] loaded ${this.events.size} events, ${this.seen.size} seen ids, ${this.queue.length} + ${this.wideQueue.length} queued items`);
       for (const e of this.recentEvents(24, 400)) this.translateEvent(e);
     } catch (e) { console.error('[store] load', e.message); }
@@ -188,6 +193,7 @@ class Store extends EventEmitter {
   // Saves what changed since the last flush: the rows of edited, new and removed events, new seen keys, and the queues
   // when `dirty`. Hourly (and on the way out, `sweep`) every event's JSON is also compared with what was saved, which
   // catches an edit made in place without touch(); that costs one stringify of the store an hour.
+  // Of the queues only the rows that changed are written (queue-rows.js).
   // The work goes out as bounded transactions (see FLUSH_ROWS), in this order: event rows, deletes, the queues with the
   // first chunk of seen keys, the other seen keys. Seen keys go last because a key saved without the queue row or event
   // holding its item would lose the item after a crash, while the other way round only repeats it. The queues and the
@@ -219,14 +225,11 @@ class Store extends EventEmitter {
     if (this.dirty) {
       this.dirty = false;
       const health = [...this.sourceHealth.entries()].filter(([, h]) => h.items).map(([id, h]) => [id, { items: h.items, shown: h.shown || 0 }]);
-      queues = [
-        { t: 'kv', key: 'queues', value: { queue: this.queue.slice(), wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates.slice() } },
-        { t: 'kv', key: 'sourceHealth', value: health },
-      ];
+      queues = { health, lists: { queue: this.queue.slice(), wideQueue: this.wideQueue.slice(0, 5000), candidates: this.candidates.slice() } };
     }
     let seenLeft = this.seenNew.k.length;
     const pending = [...ids];
-    const done = { rows: 0, deleted: 0, seen: 0, bytes: 0, batches: 0 };
+    const done = { rows: 0, deleted: 0, seen: 0, queued: 0, bytes: 0, batches: 0 };
     let i = 0;
     try {
       // 1. Event rows. A batch is turned into JSON just before it goes (a backlog is never held as text all at once),
@@ -284,9 +287,12 @@ class Store extends EventEmitter {
       while (queues || seenLeft > 0) {
         const n = Math.min(seenLeft, FLUSH_SEEN);
         const k = this.seenNew.k.slice(0, n), ts = this.seenNew.ts.slice(0, n);
-        const ops = queues ? [...queues] : [];
+        const items = queues && this.queueRows.changes(queues.lists);
+        const ops = queues ? [...items.ops, { t: 'kv', key: 'sourceHealth', value: queues.health }] : [];
+        if (items?.ops.length && Date.now() < this.copyUntil) ops.push({ t: 'queueCopy' });
         if (n) ops.push({ t: 'seen', k, ts });
         await write(ops);
+        if (items) { items.saved(); done.queued = items.rows + items.deleted; }
         // Only now taken off the pending list (markSeen only appends, so the first n are still these keys).
         if (n) { this.seenNew.k.splice(0, n); this.seenNew.ts.splice(0, n); }
         queues = null; seenLeft -= n; done.seen += n; done.batches++;
@@ -304,6 +310,14 @@ class Store extends EventEmitter {
       if (done.batches) this.lastFlush = { at: new Date().toISOString(), ms: Math.round(performance.now() - t0), ...done, sweep, partial: true };
       console.warn(`[store] save failed after ${done.batches} batch(es); will retry in ${Math.round(wait / 1000)} s: ${error}`);
     }
+  }
+
+  // The queues as the one kv row that code from before 2026-12-27 reads, so going back to it loses nothing: written on
+  // the way out only (it is 4 MB). Load ignores it while it carries the mark `rows`; older code writes it without.
+  copyQueues() {
+    if (this.queueRows.whole) return Promise.resolve(); // the kv row still is the truth
+    this.copyUntil = Date.now() + COPY_MS;
+    return write([{ t: 'queueCopy' }]).catch((e) => console.warn(`[store] the queues were not copied for older code: ${e.code || e.message}`));
   }
 
   prune() {
@@ -607,5 +621,5 @@ class Store extends EventEmitter {
 
 export const store = new Store();
 // The last save on the way out (shutdown.js: SIGINT/SIGTERM, the memory guard, the restart script's drain).
-onShutdown(() => store.flush({ sweep: true, force: true }));
+onShutdown(() => store.flush({ sweep: true, force: true }).then(() => store.copyQueues()));
 installSignals();

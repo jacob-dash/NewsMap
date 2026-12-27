@@ -30,7 +30,7 @@ test('old kv row -> rows -> a crash -> older code -> rows again, nothing lost', 
   const c = new pg.Client({ connectionString: url });
   await c.connect();
   const kvRow = async () => (await c.query("SELECT value FROM kv WHERE key = 'queues'")).rows[0]?.value;
-  const rows = async () => (await c.query('SELECT n::int, q, pos, data FROM queue_items ORDER BY q, pos')).rows;
+  const rows = async () => (await c.query('SELECT n::int, q, pos, data, xmin::text FROM queue_items ORDER BY q, pos')).rows;
   // What the code before 2026-12-27 did: the whole row, no mark.
   const olderCodeSaves = (v) => c.query("INSERT INTO kv VALUES ('queues', $1, 1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify(v)]);
   const it = (id, over) => ({ id, title: id, ts: new Date().toISOString(), trust: 2, tier: 1, ...over });
@@ -55,7 +55,7 @@ test('old kv row -> rows -> a crash -> older code -> rows again, nothing lost', 
     const before = await rows();
     assert.deepEqual(life('out(ids())'), next.ids);
     assert.deepEqual(life('await save(); out(ids())'), next.ids);
-    assert.deepEqual(await rows(), before, 'loading and saving again changes no row');
+    assert.deepEqual(await rows(), before, 'loading and saving again writes no row (xmin)');
 
     // The last save on the way out leaves what older code reads: the three lists in the one row.
     life("await save(); await store.copyQueues(); store.enqueue(item('late')); await save();");

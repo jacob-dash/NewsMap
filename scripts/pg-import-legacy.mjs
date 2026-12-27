@@ -4,8 +4,8 @@
 //                                                             imports parts already marked done again
 //   node scripts/pg-import-legacy.mjs reset --yes             empty every NewsMap table (before a fresh import)
 //   node scripts/pg-import-legacy.mjs queues-copy             writes the waiting items to the kv row that code from
-//                                                             before 2026-12-27 reads; needed before going back to it
-//                                                             only when the last stop was a crash (a restart does it)
+//                                                             before 2026-12-27 reads: run it before going back to that
+//                                                             code (the last save of a restart writes it once more)
 // The address comes from NEWSMAP_DATABASE_URL / NEWSMAP_PG_ENV_FILE / the Infrastructure copy (server/pg/conn.js).
 // The import renames each imported file to *.before-postgres.* once its rows are verified: point it at a copy to try it.
 import path from 'node:path';

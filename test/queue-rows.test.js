@@ -171,8 +171,14 @@ test('on the way out the queues are copied to the kv row older code reads, and k
   assert.ok(!tables.kv.get('queues')?.queue?.length, 'an ordinary save writes no copy');
   await store.copyQueues();
   assert.deepEqual(copied(), { rows: true, queue: ['a'], wideQueue: ['w'], candidates: ['c'] });
-  store.enqueue(main('b')); await save();
-  assert.deepEqual(copied().queue, ['a', 'b'], 'a save between the drain and the stop');
+  store.copyUntil = 0; store.enqueue(main('b')); store.dirty = true;
+  const { drain } = await import('../server/shutdown.js');
+  assert.equal((await drain('test')).ok, true);
+  assert.deepEqual(copied().queue, ['a', 'b'], 'the restart script asks for it with its drain');
+  store.enqueue(main('late')); await save();
+  assert.deepEqual(copied().queue, ['a', 'b', 'late'], 'a save between the drain and the stop');
   store.copyUntil = 0; store.enqueue(main('d')); await save();
-  assert.deepEqual(copied().queue, ['a', 'b']);
+  assert.deepEqual(copied().queue, ['a', 'b', 'late'], 'and no longer after the minute');
+  await failing('after', () => store.copyQueues());
+  assert.deepEqual(inTable().queue, ['a', 'b', 'late', 'd'], 'a copy that fails costs the rows nothing');
 });

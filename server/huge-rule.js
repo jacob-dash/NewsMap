@@ -11,7 +11,7 @@
 //   4. Wars already going on: a strike between two countries that were striking each other last week is not news here.
 // Only then is a model asked (huge.js), and its answer can only stop an alert or let it through, never word it.
 import { countriesIn, countryName } from './gazetteer.js';
-import { jaccard, tokens } from './util.js';
+import { jaccard, tokens, clipText } from './util.js';
 
 export const WINDOW_MS = 90 * 60_000;
 // Outlets needed for the message and for the call. "Solid" is a source with trust 2 or 3 (sources.js), also when its
@@ -138,7 +138,7 @@ const TOLL = /\b(?:so far|in total|total|this (?:year|month|week)|over (?:the )?
 // Fighters dead, not people attacked.
 const FIGHTERS = /(?:\d|hundreds|thousands)(?: of)?(?: (?!after|in|by|as|from|when|at\b)[\w-]+){0,2} (?!after|in|by)(?:hamas|houthis?|hezbollah|isis|troops|soldiers|fighters|militants|terrorists|russians|jihadists|rebels|insurgents)\b/i;
 
-export const plain = (s, max = 300) => String(s ?? '').normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().slice(0, max);
+export const plain = (s, max = 300) => clipText(String(s ?? '').normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim(), max);
 
 // Names of the leaders in office (huge.js keeps them current from Wikidata): surname -> country code. These are only what
 // the rule knows before the first download.
@@ -264,7 +264,7 @@ export function outletOf(item) {
   if (!name) return { shown: 'Google News', name: 'google news', solid: false };
   const family = FAMILY.find(([r]) => r.test(name))?.[1];
   const trusted = (Number(item.trust) || 1) >= 2 && !item.kind && (!google || (!anyone && name === bareName(item.source)));
-  return { shown: own.replace(/\s*\((?:TG|via Google News)\)\s*$/i, '').slice(0, 40), name: family || name, solid: trusted || SOLID.has(family) };
+  return { shown: clipText(own.replace(/\s*\((?:TG|via Google News)\)\s*$/i, ''), 40), name: family || name, solid: trusted || SOLID.has(family) };
 }
 
 // ---------- 2. and 3. Stories ----------

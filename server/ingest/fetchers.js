@@ -5,7 +5,7 @@ import Parser from 'rss-parser';
 import rssUtils from 'rss-parser/lib/utils.js';
 import { execFile } from 'node:child_process';
 import { config } from '../config.js';
-import { sha1, canonicalUrl, stripHtml, dropTags, STRIP_MAX, sleep } from '../util.js';
+import { sha1, canonicalUrl, stripHtml, dropTags, STRIP_MAX, sleep, clipText } from '../util.js';
 import { readText, readDecoded, assertPublicUrl, fetchPublic, isRefused } from './network.js';
 
 const parser = new Parser({
@@ -169,12 +169,12 @@ export async function fetchRss(source, { signal } = {}) {
     // One item this code cannot read must not cost the feed's other items (the body is remembered above, so an
     // error here would skip the whole feed until its body changed).
     try {
-    const title = stripHtml(txt(it.title).slice(0, 4000)).slice(0, MAX_TITLE);
+    const title = clipText(stripHtml(clipText(txt(it.title), 4000)), MAX_TITLE);
     if (!title) continue;
     let url = clipUrl(txt(it.link)) || clipUrl(txt(it.guid)) || '';
     // Google News RSS wraps links; keep them (they redirect) but dedupe on title+source for those.
     const isGoogle = /news\.google\.com/.test(source.url);    // Google News "content" is just the title plus publisher name; it adds nothing and pollutes summaries.
-    const text = isGoogle ? '' : stripHtml(txt(it.contentSnippet || it.content || it.summary || it.description)).slice(0, 600);
+    const text = isGoogle ? '' : clipText(stripHtml(txt(it.contentSnippet || it.content || it.summary || it.description)), 600);
     const ts = parseDate(it.isoDate, it.pubDate, it.published, it.updated) || new Date().toISOString();
     // Google News titles end with " - Publisher"
     let cleanTitle = title, publisher = '';
@@ -205,10 +205,10 @@ export async function fetchTelegram(source, { signal } = {}) {
     if (text.length < 15) continue;
     const links = [...b.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/t\.me\//.test(u));
     const firstSentence = text.split(/(?<=[.!?])\s+/)[0];
-    const title = (firstSentence.length >= 20 && firstSentence.length <= 220 ? firstSentence : text.slice(0, 180)).trim();
+    const title = (firstSentence.length >= 20 && firstSentence.length <= 220 ? firstSentence : clipText(text, 180)).trim();
     out.push({
       id: sha1(`tg|${post}`), sourceId: source.id, source: source.name, trust: source.trust, lang: source.lang || '',
-      title, text: text.slice(0, 600), url: clipUrl(links[0]) || `https://t.me/${String(post).slice(0, 200)}`, ts: parseDate(dt) || new Date().toISOString(),
+      title, text: clipText(text, 600), url: clipUrl(links[0]) || `https://t.me/${String(post).slice(0, 200)}`, ts: parseDate(dt) || new Date().toISOString(),
     });
   }
   return out;
@@ -224,7 +224,7 @@ export async function fetchUsgs(source, { signal } = {}) {
     const mag = Number(p.mag);
     if (!(mag >= 5.0)) continue; // only quakes people actually care about
     const severity = mag >= 7 ? 5 : mag >= 6.3 ? 4 : mag >= 5.8 ? 3 : 2;
-    const place = String(p.place || 'unknown location').slice(0, 200);
+    const place = clipText(p.place || 'unknown location', 200);
     const title = `M${mag.toFixed(1)} earthquake ${place}${p.tsunami ? ' — tsunami advisory' : ''}`;
     out.push({
       id: sha1(`usgs|${f.id}`), sourceId: source.id, source: source.name, trust: 3, lang: 'en',
@@ -240,8 +240,8 @@ export async function fetchGdacs(source, { signal } = {}) {
   const feed = await parseFeed(source.url, { signal });
   const out = [];
   for (const it of (feed.items || []).slice(0, MAX_ITEMS)) {
-    const title = stripHtml(txt(it.title).slice(0, 4000)).slice(0, MAX_TITLE);
-    const country = String(it.gdacsCountry || '').slice(0, 120);
+    const title = clipText(stripHtml(clipText(txt(it.title), 4000)), MAX_TITLE);
+    const country = clipText(it.gdacsCountry || '', 120);
     const level = (it.alertLevel || title.match(/^(Green|Orange|Red)/i)?.[1] || 'Green').toLowerCase();
     if (level === 'green') continue; // only Orange/Red alerts are noteworthy
     let lat = Number(it.geoLat), lon = Number(it.geoLong);
@@ -251,8 +251,8 @@ export async function fetchGdacs(source, { signal } = {}) {
     const ts = parseDate(it.dateModified, it.isoDate, it.pubDate) || new Date().toISOString();
     out.push({
       id: sha1(`gdacs|${it.guid || it.link}|${level}`), sourceId: source.id, source: source.name, trust: 3, lang: 'en',
-      title: title.replace(/\s+\d{2}\/\d{2}\/\d{4}.*$/, ''), text: stripHtml(it.contentSnippet || it.content || '').slice(0, 500), url: clipUrl(txt(it.link)), ts,
-      direct: { category: 'disaster', severity, score: 60 + severity * 8, place: country, country, precision: 'region', lat, lon, summary: stripHtml(it.contentSnippet || it.content || '').slice(0, 300) },
+      title: title.replace(/\s+\d{2}\/\d{2}\/\d{4}.*$/, ''), text: clipText(stripHtml(it.contentSnippet || it.content || ''), 500), url: clipUrl(txt(it.link)), ts,
+      direct: { category: 'disaster', severity, score: 60 + severity * 8, place: country, country, precision: 'region', lat, lon, summary: clipText(stripHtml(it.contentSnippet || it.content || ''), 300) },
     });
   }
   return out;

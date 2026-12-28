@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { config } from './config.js';
 import { desktopKeepalive } from './desktop-keepalive.js';
 import { store } from './store.js';
+import { clipText } from './util.js';
 
 const d = config.desktop;
 const root = d.dir ? path.resolve(d.dir) : '';
@@ -186,7 +187,7 @@ const Queries = z.object({ topics: z.array(z.object({ topic: z.string(), queries
 async function widen(topics) {
   busy = true;
   try {
-    const news = store.listEvents(24).sort((a, b) => (b.severity || 0) - (a.severity || 0)).slice(0, 30).map((e) => `${String(e.headline || '').slice(0, 160)}${e.place ? ` (${String(e.place).slice(0, 60)})` : ''}`);
+    const news = store.listEvents(24).sort((a, b) => (b.severity || 0) - (a.severity || 0)).slice(0, 30).map((e) => `${clipText(e.headline || '', 160)}${e.place ? ` (${clipText(e.place, 60)})` : ''}`);
     const res = await askWall(WIDEN, JSON.stringify({ TOPICS: topics, NEWS: news }), Queries, 1500, topics.length);
     if (res.stop_reason === 'refusal' || !res.parsed_output) throw new Error(`the model returned no phrases (${res.stop_reason})`);
     const queries = {};
@@ -246,19 +247,18 @@ async function pickRound() {
   if (busy || Date.now() < backoffUntil) return;
   let ask;
   try { ask = await wall('/api/pending'); } catch { return; } // the wall is not running: nothing to do, nothing spent
-  const dry = Array.isArray(ask.need_queries) ? ask.need_queries.filter((t) => typeof t === 'string').slice(0, 8).map((t) => t.slice(0, 80)) : [];
+  const dry = Array.isArray(ask.need_queries) ? ask.need_queries.filter((t) => typeof t === 'string').slice(0, 8).map((t) => clipText(t, 80)) : [];
   if (dry.length) return widen(dry);
-  const unplaced = Array.isArray(ask.unlabeled) ? ask.unlabeled.filter((s) => s && typeof s.id === 'string').slice(0, 8).map((s) => ({ id: s.id.slice(0, 200), slot: s.slot, title: String(s.title ?? '').slice(0, 200), description: String(s.description ?? '').slice(0, 500) })) : [];
+  const unplaced = Array.isArray(ask.unlabeled) ? ask.unlabeled.filter((s) => s && typeof s.id === 'string').slice(0, 8).map((s) => ({ id: s.id.slice(0, 200), slot: s.slot, title: clipText(s.title, 200), description: clipText(s.description, 500) })) : [];
   if (unplaced.length) return locate(unplaced);
   const candidates = Array.isArray(ask.candidates) ? ask.candidates.slice(0, config.sphere.enabled ? 8 : 40) : [];
   if (!(ask.need > 0) || !candidates.length) return;
   busy = true;
   try {
-    const clip = (s, n) => String(s ?? '').slice(0, n);
-    const res = await askWall(SYSTEM, JSON.stringify({ NEED: Math.min(8, ask.need), TOPICS: (ask.topics || []).map((t) => clip(t, 80)), ON_WALL: (ask.current || []).map((s) => clip(s.title, 200)), REPEATED: (Array.isArray(ask.repeated) ? ask.repeated : []).slice(0, 12).map((t) => clip(t, 200)), CANDIDATES: candidates.map((c) => ({ id: clip(c.id, 20), title: clip(c.title, 200), channel: clip(c.channel, 80), viewers: clip(c.viewers, 30), topic: clip(c.topic, 80) })) }), Picks, 2000, candidates.length);
+    const res = await askWall(SYSTEM, JSON.stringify({ NEED: Math.min(8, ask.need), TOPICS: (ask.topics || []).map((t) => clipText(t, 80)), ON_WALL: (ask.current || []).map((s) => clipText(s.title, 200)), REPEATED: (Array.isArray(ask.repeated) ? ask.repeated : []).slice(0, 12).map((t) => clipText(t, 200)), CANDIDATES: candidates.map((c) => ({ id: clipText(c.id, 20), title: clipText(c.title, 200), channel: clipText(c.channel, 80), viewers: clipText(c.viewers, 30), topic: clipText(c.topic, 80) })) }), Picks, 2000, candidates.length);
     if (res.stop_reason === 'refusal' || !res.parsed_output) throw new Error(`the model returned no choice (${res.stop_reason})`);
     const offered = new Set(candidates.map((c) => c.id));
-    const picks = res.parsed_output.picks.filter((p) => offered.has(p.id)).slice(0, ask.need).map((p) => ({ id: p.id, why: clip(p.why, 160).trim(), where: clip(p.where, 60).trim() }));
+    const picks = res.parsed_output.picks.filter((p) => offered.has(p.id)).slice(0, ask.need).map((p) => ({ id: p.id, why: clipText(p.why, 160).trim(), where: clipText(p.where, 60).trim() }));
     await wall('/api/action', { do: 'pick', picks });
     picker.rounds++; picker.picked += picks.length; picker.lastAt = new Date().toISOString(); picker.lastError = null;
     console.log(`[desktop] stream wall: chose ${picks.length} of ${candidates.length} candidates for ${ask.need} open slot(s)`);

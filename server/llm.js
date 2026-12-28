@@ -247,9 +247,12 @@ async function viaGateway({ model, system, cacheSystem, prompt, schema, maxToken
 // model for the tier), or the provider's error when the last option failed.
 //   system: string or array of strings, stable first; cacheSystem: how many leading blocks to mark cacheable (API).
 //   items: how many things the call covers (for the ledger's per-item numbers).
+// Half an emoji in a prompt makes the local server refuse the whole call (util.js clipText). Our own cuts never leave one,
+// but a feed can deliver one and an older saved row can hold one: it goes out as U+FFFD.
+const whole = (v) => (typeof v === 'string' ? v.toWellFormed() : v?.type === 'text' ? { ...v, text: String(v.text ?? '').toWellFormed() } : v);
 export async function askModel({ stage, tier = 'fast', lane, system, cacheSystem = 1, prompt, schema, maxTokens = 8000, effort = 'low', thinking = 'off', items = 1, timeoutMs = 240_000 }) {
   const deadline = deadlineOf(timeoutMs);
-  const req = { system: [].concat(system || []).filter(Boolean), cacheSystem, prompt: Array.isArray(prompt) ? prompt : String(prompt ?? ''), schema, maxTokens, effort, thinking, timeoutMs, deadline };
+  const req = { system: [].concat(system || []).filter(Boolean).map(whole), cacheSystem, prompt: Array.isArray(prompt) ? prompt.map(whole) : whole(String(prompt ?? '')), schema, maxTokens, effort, thinking, timeoutMs, deadline };
   const r = route(tier, lane);
   if (!r) throw new NoModelError(tier === 'smart' ? 'the Claude review budget is used up for today' : 'no model available (no Claude and no gateway)');
   let out = null, provider = r.provider;

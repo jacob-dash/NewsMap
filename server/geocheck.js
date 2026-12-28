@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { store } from './store.js';
 import { config, DATA_DIR } from './config.js';
 import { countryCode as codeOf, countryAnchor } from './gazetteer.js';
-import { haversineKm } from './util.js';
+import { haversineKm, clipText } from './util.js';
 import { placeInText } from './geocode.js';
 import { askModel, route, onClaude, NoModelError } from './llm.js';
 import { relatedHeadline } from './triage.js'; // circular, used only at run time
@@ -111,11 +111,11 @@ async function tick() {
 }
 
 // Up to four distinct outlet titles: they often name the town the rewritten summary left out.
-const titlesOf = (e) => [...new Set((e.sources || []).map((x) => String(x.title || '').slice(0, 140)))].filter((t) => t && t !== e.headline).slice(0, 4);
+const titlesOf = (e) => [...new Set((e.sources || []).map((x) => clipText(x.title, 140)))].filter((t) => t && t !== e.headline).slice(0, 4);
 const r2 = (n) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : null);
 export async function checkBatch(batch) {
   const input = batch.map((e, i) => JSON.stringify({
-    id: `p${i}`, headline: e.headline, summary: String(e.summary || '').slice(0, 300), titles: titlesOf(e), ...(wordsToo(e) ? { words: true } : {}),
+    id: `p${i}`, headline: e.headline, summary: clipText(e.summary, 300), titles: titlesOf(e), ...(wordsToo(e) ? { words: true } : {}),
     pin: { place: e.place || null, country: e.countryCode || null, precision: e.precision, lat: r2(e.lat), lon: r2(e.lon) },
   })).join('\n');
   const res = await askModel({ stage: 'geocheck', tier: 'smart', items: batch.length, system: SYSTEM, prompt: input, schema: Output, maxTokens: 6000, thinking: 'auto' });
@@ -128,7 +128,7 @@ export async function checkBatch(batch) {
   stats.checked += batch.length;
   const ids = new Set(batch.map((e) => e.id));
   let moved = 0, reworded = 0;
-  const clip = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const clip = (t, n) => clipText(String(t || '').replace(/\s+/g, ' ').trim(), n);
   for (const f of fixes) {
     const e = ids.has(f.id) && store.events.get(f.id);
     ids.delete(f.id); // one answer per event: the first

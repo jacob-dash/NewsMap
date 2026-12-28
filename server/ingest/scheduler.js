@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { store } from '../store.js';
 import { allSources } from '../sources.js';
 import { FETCHERS, feedSkips } from './fetchers.js';
-import { httpUrl, pLimit, hoursAgo, detachStrings } from '../util.js';
+import { httpUrl, pLimit, hoursAgo, detachStrings, clipText } from '../util.js';
 import { isAlertChatter } from '../heuristic.js';
 import { withPollDeadline } from './network.js';
 import { readDoc, writeDoc } from '../pg/ready.js';
@@ -84,7 +84,7 @@ async function pollSource(s) {
     // Whatever a fetcher returns, one poll brings in a bounded number of items with bounded titles.
     for (const it of items.slice(0, 500)) {
       if (store.hasSeen(it.id)) continue;
-      it.title = String(it.title || '').slice(0, 400);
+      it.title = clipText(it.title || '', 400);
       store.markSeen(it.id);
       if (Date.parse(it.ts) < minTs) continue;
       // Clamp future-dated items (bad clocks) to now.

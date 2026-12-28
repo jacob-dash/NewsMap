@@ -28,6 +28,13 @@ export function updateJsonFile(file, change) {
   jsonTurns.set(file, task.catch(() => {}));
   return task;
 }
+// The first n characters of a text, never half an emoji: outside the basic plane a character takes two places in a
+// JavaScript string, and slice() can cut between them. JSON then carries a lone \ud83d, which llama.cpp refuses with a
+// 500 for the whole batch (231 times from 2026-12-19 to 2026-12-27). Every text that can reach a model is shortened here.
+export function clipText(s, n) {
+  const t = String(s ?? '').slice(0, n), last = t.charCodeAt(t.length - 1);
+  return last >= 0xD800 && last <= 0xDBFF ? t.slice(0, -1) : t;
+}
 export const hoursAgo = (h) => Date.now() - h * 3600_000;
 
 // A link the page may put in an href: http(s) only. Anything else (javascript:, data:, file:) becomes ''.

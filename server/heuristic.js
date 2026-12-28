@@ -2,6 +2,7 @@
 // Deliberately conservative: it would rather show a bit too much than miss a major event.
 import { findPlaceInText } from './gazetteer.js';
 import { INTL_RULES, INTL_BREAKING, INTL_DEATHS } from './heuristic-intl.js';
+import { clipText } from './util.js';
 
 const RULES = [
   ['conflict', 5, /\b(airstrike|air strike|missile|drone strike|shelling|artillery|invasion|offensive|ceasefire|cease-fire|troops|frontline|front line|bombard|warship|fighter jet|military strike|rocket attack|killed in strike|strikes? on)\b/i],
@@ -52,7 +53,7 @@ export function heuristicTriage(item) {
   return {
     newsworthy: score >= 45 && best.weight > 0,
     score, category: best.category, severity,
-    headline: item.title, summary: (item.text || '').slice(0, 220),
+    headline: item.title, summary: clipText(item.text, 220),
     location: place ? { name: place.name, country: place.country, lat: place.lat, lon: place.lon, precision: place.precision } : { name: null, country: null, lat: null, lon: null, precision: 'none' },
     event_id: null, is_duplicate: false,
   };

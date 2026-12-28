@@ -14,7 +14,7 @@ import { readDoc, writeDoc, writeDocSoon } from './pg/ready.js';
 import { queueOwnerAlert } from './supervisor.js';
 import { callOwner, canRing, sweepCalls } from './discordcall.js';
 import { countriesIn, countryAnchor, countryName } from './gazetteer.js';
-import { jaccard, tokens } from './util.js';
+import { jaccard, tokens, clipText } from './util.js';
 import { Reader, NEED, WEIGHTY, countriesOf, samePlace, elsewhere, enough, label, mayCall, oneEvent, WINDOW_MS, outletOf, plain, read, retracts, setLeaders, takesBack, weigh } from './huge-rule.js';
 
 const DOC = 'huge.json', MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -121,7 +121,7 @@ Answer with JSON only: {"untrue": "yes|no|unclear"}. "yes" only when they state 
 // A headline as it may appear in the message: one line, no link, mention or markdown left alive.
 export function defuse(s, max = 200) {
   let t = plain(s, 1000);
-  if (t.length > max) t = `${t.slice(0, max - 3).trimEnd()}...`;
+  if (t.length > max) t = `${clipText(t, max - 3).trimEnd()}...`;
   return t.replace(/\b([a-z][a-z0-9+.-]*):\/\//gi, '$1[:]//').replace(/@/g, '@\u200b').replace(/</g, '‹').replace(/>/g, '›').replace(/`/g, "'").replace(/([*_~|\\[\]()#])/g, '\\$1');
 }
 const linkBase = () => { const h = config.publicHosts.find((x) => x !== String(process.env.VAULT_HOST || '').toLowerCase()); return h ? `https://${h}` : config.publicUrl; };

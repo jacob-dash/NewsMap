@@ -4,6 +4,7 @@
 import { askModel, llmAvailable } from './llm.js';
 import { config } from './config.js';
 import { store } from './store.js';
+import { clipText } from './util.js';
 import { readDoc, writeDoc } from './pg/ready.js';
 import { countryName, findPlaceInText } from './gazetteer.js';
 
@@ -150,7 +151,7 @@ function eventLine(e) {
   }
   if (plain) names.unshift(plain);
   const srcs = `${e.sourceCount} src${names.length ? ` (${names.join('; ')})` : ''}`;
-  const cut = (t, n) => (t.length > n ? `${t.slice(0, n).replace(/\s+\S*$/, '')}…` : t);
+  const cut = (t, n) => (t.length > n ? `${clipText(t, n).replace(/\s+\S*$/, '')}…` : t);
   const sum = e.severity >= 4 ? e.summary || '' : e.severity === 3 ? cut(e.summary || '', 110) : '';
   const latest = e.severity >= 4 && e.updates.length ? ` | +${e.updates.length} upd, latest: ${e.updates[e.updates.length - 1].headline}` : e.updates.length ? ` | +${e.updates.length} upd` : '';
   return `- ${fmtTime(e.lastUpdate)} ${e.category} sev${e.severity} ${e.status} · ${place} · ${srcs}\n  ${e.headline}${sum ? ` — ${sum}` : ''}${latest}`;
@@ -182,7 +183,7 @@ export function autoDigest() {
   return generateDigest({ auto: true }).then(() => true);
 }
 
-export function plainBrief(t) { return String(t || '').slice(0, 12_000).replace(/!?\[([^\]\n]{0,300})\]\([^)\s]{0,2000}\)/g, '$1').replace(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi, ''); } // a declaration: also used while the module loads
+export function plainBrief(t) { return clipText(t, 12_000).replace(/!?\[([^\]\n]{0,300})\]\([^)\s]{0,2000}\)/g, '$1').replace(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi, ''); } // a declaration: also used while the module loads
 
 export function generateDigest({ auto = false } = {}) {
   if (running) return running;

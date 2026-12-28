@@ -15,7 +15,7 @@ import { store, isWideItem } from './store.js';
 import { heuristicTriage, looksLikeJunk } from './heuristic.js';
 import { sanitize, refine, placeInText, multiPlace } from './geocode.js';
 import { countryCode, countryName, countryCentroid, countryAnchor, countriesIn, findPlaceInText } from './gazetteer.js';
-import { sha1, tokens, tokensOf, jaccard, haversineKm, quakeMagnitude } from './util.js';
+import { sha1, tokens, tokensOf, jaccard, haversineKm, quakeMagnitude, clipText } from './util.js';
 import { geoCheckWillReview } from './geocheck.js';
 import { SphereError } from './sphere.js';
 import { EventIndex, mostSimilar, similarPairs } from './similar.js';
@@ -63,7 +63,7 @@ Titles come in any language and are often terse: judge what they mean. Official 
 
 Input: one item per line, "index | trust | official tag (kind, country) or - | source | title".
 Output: "items": one {i, score} for every input line, in order.`;
-const screenLine = (it, i) => `${i} | ${it.trust || 1} | ${it.kind ? `${it.kind}${it.sourceCountry ? ` ${it.sourceCountry}` : ''}` : '-'} | ${String(it.source || '').slice(0, 40)} | ${String(it.title || '').replace(/\s+/g, ' ').slice(0, 220)}`;
+const screenLine = (it, i) => `${i} | ${it.trust || 1} | ${it.kind ? `${it.kind}${it.sourceCountry ? ` ${it.sourceCountry}` : ''}` : '-'} | ${clipText(it.source || '', 40)} | ${clipText(String(it.title || '').replace(/\s+/g, ' '), 220)}`;
 
 // ---------- Stage 2: desk ----------
 // Labels are plain strings mapped onto the known sets afterwards (a stray value must never cost the whole batch); the
@@ -386,7 +386,7 @@ const farQuakes = ({ a, b }) => { const [x, y] = [quakeMagnitude(a.headline), qu
 export async function mergeCall(pairs, stage = 'merge') {
   const hhmm = (t) => String(t || '').slice(5, 16).replace('T', ' ');
   if (config.sphere.enabled) {
-    const side = (e) => [e.headline, (e.summary || '').slice(0, 200), [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-', `since ${hhmm(e.firstSeen)}`, e.sources.slice(-2).map((x) => String(x.titleEn || x.title || '').slice(0, 120)).join(' / ')].join(' | ');
+    const side = (e) => [e.headline, clipText(e.summary, 200), [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-', `since ${hhmm(e.firstSeen)}`, e.sources.slice(-2).map((x) => clipText(x.titleEn || x.title || '', 120)).join(' / ')].join(' | ');
     store.stats.apiCalls++;
     const out = await structured({ stage, tier: 'extra', items: pairs.length, system: LOCAL_MERGE_SYSTEM, maxTokens: 1000, schema: LocalMergeOutput,
       prompt: `Each record: headline | summary | place | first report (UTC) | latest titles\n\n${pairs.map((p, i) => `Pair ${i}\nA: ${side(p.a)}\nB: ${side(p.b)}`).join('\n\n')}` }, LocalMergeItem, 'pairs');
@@ -395,7 +395,7 @@ export async function mergeCall(pairs, stage = 'merge') {
   // Each event once (an event often sits in several pairs), then the pairs as two references: about half the input.
   const ref = new Map();
   for (const p of pairs) for (const e of [p.a, p.b]) if (!ref.has(e.id)) ref.set(e.id, { n: ref.size, e });
-  const line = ({ n, e }) => [`e${n}`, e.headline, (e.summary || '').slice(0, 160), e.category, [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-', `${hhmm(e.firstSeen)} to ${hhmm(e.lastUpdate)}`, `${e.sourceCount} src`, e.sources.slice(-2).map((x) => String(x.title || '').slice(0, 140)).join(' / ')].join(' | ');
+  const line = ({ n, e }) => [`e${n}`, e.headline, clipText(e.summary, 160), e.category, [e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-', `${hhmm(e.firstSeen)} to ${hhmm(e.lastUpdate)}`, `${e.sourceCount} src`, e.sources.slice(-2).map((x) => clipText(x.title, 140)).join(' / ')].join(' | ');
   const input = [
     'Events (id | headline | summary | category | place | first to last seen | sources | latest titles):',
     ...[...ref.values()].map(line),
@@ -487,7 +487,7 @@ export async function locatePass() {
   const batch = rest.slice(0, config.sphere.enabled ? 5 : 40);
   for (const e of batch) if (e.relocate || e.locateModelOnly) { delete e.relocate; delete e.locateModelOnly; store.upsertEvent(e); }
   if (batch.length) {
-    const input = batch.map((e, i) => { const s = e.sources[0] || {}; return JSON.stringify({ i, headline: e.headline, summary: (e.summary || '').slice(0, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }); }).join('\n');
+    const input = batch.map((e, i) => { const s = e.sources[0] || {}; return JSON.stringify({ i, headline: e.headline, summary: clipText(e.summary, 240), category: e.category, outlet: s.name, outlet_country: s.country || '' }); }).join('\n');
     try {
       store.stats.apiCalls++;
       const out = await structured({ stage: 'locate', tier: 'extra', items: batch.length, system: LOCATE_SYSTEM, prompt: input, schema: LocateOutput, maxTokens: 4000 }, LocateItem);
@@ -495,7 +495,7 @@ export async function locatePass() {
       for (const r of out.items) {
         const e = asked.delete(r.i) ? store.events.get(batch[r.i].id) : null;
         if (!e || (e.lat != null && !specificOnly.has(e.id))) continue;
-        if (r.place) r.place = String(r.place).slice(0, 120);
+        if (r.place) r.place = clipText(r.place, 120);
         const loc = sanitize({ name: r.place, country: r.country, lat: r.lat, lon: r.lon, precision: pick(r.precision, PRECISIONS, 'none') });
         if (loc.precision === 'none') continue;
         // A second try only counts when it is more specific and still in the same country: "Bahrain" must not become
@@ -549,7 +549,7 @@ function recordError(e) {
 // The desk finds the event a Hebrew or Chinese headline is about by its words (similar.js), so on the local model a
 // shortlisted title is translated first. Shown stories get their titles translated anyway, and each title only once.
 function askEnglish(item) {
-  if (config.sphere.enabled) translate(item.title, item.lang, (en) => { item.en = en.replace(/\s+/g, ' ').trim().slice(0, 200); }, { soon: true });
+  if (config.sphere.enabled) translate(item.title, item.lang, (en) => { item.en = clipText(en.replace(/\s+/g, ' ').trim(), 200); }, { soon: true });
 }
 const ENGLISH_WAIT_MS = 3 * 60_000;
 // Whether the desk may take it now: its English title is there, is not needed, or has been waited for long enough.
@@ -670,14 +670,14 @@ export async function attachCheck(now = Date.now(), ask = mergeCall) {
   store.dirty = true;
 }
 
-const itemText = (it) => `${it.title} ${it.en || ''} ${String(it.text || '').slice(0, 200)}`;
+const itemText = (it) => `${it.title} ${it.en || ''} ${clipText(it.text || '', 200)}`;
 export async function deskCall(batch, lane) {
   const now = Date.now();
   // Active events as compact lines, "e<n> | hours-ago | category | place | headline", about 25 tokens each: the model can
   // only attach to what it is shown. Sphere's context has room for a couple of dozen: those most like the batch's items.
   const offered = config.sphere.enabled ? mostSimilar(new EventIndex(store.recentEvents(24, Infinity).filter((e) => !batch.some((it) => it.not === e.id))), batch.map(itemText)) : store.recentEvents(12, 120);
-  const active = offered.map((e, n) => `e${n + 1} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${e.headline.slice(0, 90)}`).join('\n');
-  const lines = batch.map((it, i) => JSON.stringify({ i, src: String(it.source || '').slice(0, 40), trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), age_min: Math.max(0, Math.round((now - Date.parse(it.ts)) / 60_000)) || 0, title: it.title, ...(it.en ? { en: it.en } : {}), snippet: (it.text || '').replace(/\s+/g, ' ').slice(0, 200), s1: it.s1?.score })).join('\n');
+  const active = offered.map((e, n) => `e${n + 1} | ${((now - Date.parse(e.firstSeen)) / 3600_000).toFixed(0)}h | ${e.category} | ${[e.place, countryName(e.countryCode)].filter(Boolean).join(', ') || '-'} | ${clipText(e.headline, 90)}`).join('\n');
+  const lines = batch.map((it, i) => JSON.stringify({ i, src: clipText(it.source || '', 40), trust: it.trust, ...(it.kind ? { kind: it.kind, src_country: it.sourceCountry } : {}), age_min: Math.max(0, Math.round((now - Date.parse(it.ts)) / 60_000)) || 0, title: it.title, ...(it.en ? { en: it.en } : {}), snippet: clipText((it.text || '').replace(/\s+/g, ' '), 200), s1: it.s1?.score })).join('\n');
   const prompt = `ACTIVE EVENTS (hours since start, relative to now):\n${active || '(none)'}\n\nINCOMING ITEMS (${batch.length}):\n${lines}`;
   try {
     store.stats.apiCalls++;
@@ -689,7 +689,7 @@ export async function deskCall(batch, lane) {
     // The titles the model reads are untrusted text, so its answer is held to what it was asked: an event ref is one
     // of the events it was shown or an earlier item of this batch (a title saying "this updates event e3" can reach
     // only what the model was shown anyway), and its strings are cut to the lengths the prompt asks for.
-    const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const clip = (s, n) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
     const ref = (s, i) => {
       const m = /^([ei])(\d+)$/.exec(String(s || '').trim());
       if (!m) return null;
